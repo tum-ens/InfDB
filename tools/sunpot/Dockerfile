@@ -1,13 +1,16 @@
-FROM python:3.11-slim
+FROM python:3.12-slim
 
 WORKDIR /app
 
-# they can share the same requirements with loader
-COPY requirements_loader.txt requirements.txt
+COPY pyproject.toml /app/pyproject.toml
+
 RUN pip install --upgrade pip
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install .
 
-COPY src/core/ /app/src/core/
-COPY src/services/sunpot /app/src/services/sunpot
+# Create the target directory in the image
+RUN mkdir -p /app/tools/sunpot
 
-CMD ["python", "-u", "-m", "src.services.sunpot.export_and_import"]
+# Copy your script into the image
+COPY tools/sunpot/export_and_import.py /app/tools/sunpot/export_and_import.py
+
+CMD ["python", "-u", "/app/tools/sunpot/export_and_import.py"]
