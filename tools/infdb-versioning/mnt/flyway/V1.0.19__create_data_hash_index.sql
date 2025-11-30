@@ -1,0 +1,1 @@
+CREATE INDEX infdb_metadata_data_hash_last_updated ON infdb_metadata.data_hash (last_updated);
