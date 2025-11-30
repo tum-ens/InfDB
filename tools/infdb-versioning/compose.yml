@@ -1,0 +1,30 @@
+services:
+
+  flyway:
+    container_name: flyway
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: flyway/flyway:latest
+    env_file:
+      ../../.env
+    environment:
+      #FLYWAY_URL: jdbc:postgresql://infdb-postgres:5432/infdb
+      FLYWAY_URL: jdbc:postgresql://172.20.0.1:54328/infdb
+      FLYWAY_USER: infdb_user
+      FLYWAY_PASSWORD: infdb
+      FLYWAY_LOCATIONS: filesystem:/flyway/migrations # path within container, customize to avoid warning
+      FLYWAY_BASELINE_ON_MIGRATE: true # allows initializing flyway on existing db
+      FLYWAY_DEFAULT_SCHEMA: flyway
+    # Mount local mnt/flyway into container to load SQL scripts at /flyway/sql
+    volumes:
+      - ./mnt/flyway:/flyway/migrations:ro
+    networks:
+      - infdb-infdb-demo_network
+
+    command : migrate
+    # entry point is idle for debugging
+    #entrypoint: tail -f /dev/null
+networks:
+    infdb-infdb-demo_network:
+        external: true

@@ -1,17 +1,16 @@
 -- Create building to grid cell mapping
-CREATE TABLE {output_schema}.bld2grid AS
-    SELECT
-        b.objectid,
-        g.id,
-        g.resolution_meters
-    FROM {input_schema}.buildings_lod2 b
+INSERT INTO {output_schema}.bld2grid (objectid, id, resolution_meters)
+SELECT b.objectid,
+       g.id,
+       g.resolution_meters
+FROM {input_schema}.buildings_lod2 b
     JOIN {input_schema}.grid_cells g
-        ON ST_Intersects(ST_transform(g.geom, {EPSG}), (b.centroid));
+ON ST_Intersects(ST_transform(g.geom, {EPSG}), (b.centroid));
 
 -- Find nearest time series for each building
-CREATE TABLE {output_schema}.bld2ts AS
-SELECT bld.objectid AS bld_objectid,
-       ts_metadata.id AS ts_metadata_id,
+INSERT INTO {output_schema}.bld2ts (bld_objectid, ts_metadata_id, ts_metadata_name, dist)
+SELECT bld.objectid     AS bld_objectid,
+       ts_metadata.id   AS ts_metadata_id,
        ts_metadata.name AS ts_metadata_name,
        ts_metadata.dist
 FROM {input_schema}.buildings_lod2 bld
@@ -23,8 +22,6 @@ FROM {input_schema}.buildings_lod2 bld
     ) ts_metadata;
 
 -- Add geometry column for visualization
-ALTER TABLE {output_schema}.bld2ts
-    ADD COLUMN IF NOT EXISTS geom   geometry;
 UPDATE {output_schema}.bld2ts
 SET geom = ST_ShortestLine(bld.centroid, ST_transform(ts.geom, {EPSG}))
 FROM {input_schema}.buildings_lod2 bld, {input_schema}.openmeteo_ts_metadata ts

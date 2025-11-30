@@ -1,5 +1,4 @@
-DROP TABLE IF EXISTS {output_schema}.buildings;
-CREATE TABLE {output_schema}.buildings
+CREATE TABLE IF NOT EXISTS basedata.buildings
 (
     id                bigint PRIMARY KEY,
     feature_id        integer,
@@ -17,9 +16,9 @@ CREATE TABLE {output_schema}.buildings
     address_street_id bigint,
     street            text,
     house_number      text,
-    geom              geometry(MultiPolygon, {EPSG}),
-    centroid          geometry(Point, {EPSG})
+    geom              geometry(MultiPolygon, 25832),
+    centroid          geometry(Point, 25832)
 );
 
-CREATE INDEX IF NOT EXISTS building_geom_idx ON {output_schema}.buildings USING GIST (geom);
-CREATE INDEX IF NOT EXISTS idx_building_type_check ON {output_schema}.buildings (id, building_type, building_use);
+CREATE INDEX IF NOT EXISTS building_geom_idx ON basedata.buildings USING GIST (geom);
+CREATE INDEX IF NOT EXISTS idx_building_type_check ON basedata.buildings (id, building_type, building_use);

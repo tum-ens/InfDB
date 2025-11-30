@@ -1,4 +1,5 @@
-CREATE OR REPLACE FUNCTION {output_schema}.classify_building_use(funktion TEXT)
+-- Allow replace if it database already has it
+CREATE OR REPLACE FUNCTION basedata.classify_building_use(funktion TEXT)
     RETURNS TEXT AS
 $$
 BEGIN
@@ -327,7 +328,8 @@ END;
 $$ LANGUAGE plpgsql IMMUTABLE
                     STRICT;
 
-CREATE OR REPLACE FUNCTION {output_schema}.assign_weighted_year(
+-- Allow replace if it database already has it
+CREATE OR REPLACE FUNCTION basedata.assign_weighted_year(
     vor1919 double precision,
     a1919bis1948 double precision,
     a1949bis1978 double precision,
