@@ -10,7 +10,7 @@ INSERT INTO {output_schema}.annual_heating_demand (building_objectid, "heating:d
         bldrc.building_objectid,
         (count(ts.value)*{temp_in}-SUM(ts.value))/bldrc.resistance/3600/1000 AS "heating:demand[kWh]"
     FROM
-        {output_schema}.buildings_rc AS bldrc
+        {output_schema}.buildings_1r1c AS bldrc
     JOIN
         basedata.bld2ts
         ON bldrc.building_objectid = basedata.bld2ts.bld_objectid
