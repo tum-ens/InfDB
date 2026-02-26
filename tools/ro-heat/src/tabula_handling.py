@@ -64,12 +64,28 @@ def create_tabula_structure(tabula_rows: DataFrame) -> DataFrame:
         [obj.k_int for obj in construction_objects],
         index=constructions.index,
     )
+    constructions["k_est"] = Series(
+        [obj.k_est for obj in construction_objects],
+        index=constructions.index,
+    )
+    constructions["u_value"] = Series(
+        [obj._u_value for obj in construction_objects],
+        index=constructions.index,
+    )
     constructions["C"] = constructions["C"].fillna(0.0)
 
     return constructions
 
 
-def calculate_rc_values(tabula: DataFrame, row: Series) -> tuple[float, float]:
+def calculate_rc_values(tabula: DataFrame, row: Series, method: str) -> tuple[float, ...]:
+    if method in ["1R0C", "1R1C"]:
+        return calculate_rc_values_1r1c(row, tabula)
+    elif method in ["5R1C"]:
+        return calculate_rc_values_iso(row, tabula)
+    raise ValueError(f"Method {method} not supported")
+
+
+def calculate_rc_values_1r1c(row: Series, tabula: DataFrame) -> tuple[float, float]:
     overall_r = 0.0
     overall_c = 0.0
     components = tabula["element_name"].unique()
@@ -77,20 +93,7 @@ def calculate_rc_values(tabula: DataFrame, row: Series) -> tuple[float, float]:
         component_tabula = tabula[tabula.element_name == component]
         match = resolve_construction(component_tabula, component, row)
 
-        if component in ["Ceiling", "Floor"]:
-            area = row["floor_area"] * max(row["floor_number"] - 1, 1)
-        elif component == "InnerWall":
-            area = row["floor_area"] * max(row["floor_number"] - 1, 1) * 2.5
-        elif component == "Rooftop":
-            area = row["roof_area"]
-        elif component == "OuterWall":
-            area = row["wall_area"]
-        elif component == "Window":
-            area = row["window_area"]
-        elif component == "GroundFloor":
-            area = row["floor_area"]
-        else:
-            raise Exception(f"Unknown component: {component}")
+        area = get_component_area(component, row)
 
         # Only "OuterWall","GroundFloor", "Rooftop","Window" contribute to R value
         if component in ["OuterWall", "GroundFloor", "Rooftop", "Window"]:
@@ -98,6 +101,66 @@ def calculate_rc_values(tabula: DataFrame, row: Series) -> tuple[float, float]:
         overall_c = overall_c + (match["C"] * area)
 
     return 1 / overall_r, overall_c
+
+
+def calculate_rc_values_iso(row: Series, tabula: DataFrame) -> tuple[float, float, float, float, float, float, float]:
+    Htr_w = 0.
+    Cm = 0.
+    DenAm = 0.
+    Atot = 0.
+    Htr_op = 0.
+
+    components = tabula["element_name"].unique()
+    for component in components:
+        component_tabula = tabula[tabula.element_name == component]
+        match = resolve_construction(component_tabula, component, row)
+        area = get_component_area(component, row)
+
+        if component == "Window":
+            Htr_w += area * match.u_value
+            # Windows should not contribute to Cm, therefore continue here
+            # TODO: Check for a smarter way to do this
+            # TODO: Is there an agreement mistake? EUReCA (wall surface contains windows), inf-db (wall surface and windows separately)
+            continue
+
+        if component == 'Floor':
+            Cm += area * match.k_est
+            DenAm += area * match.k_est ** 2
+        else:
+            Cm += area * match.C
+            DenAm += area * match.C ** 2
+        Atot += area
+
+        if component in ["OuterWall", "GroundFloor", "Rooftop"]:
+            Htr_op += area * match.u_value
+
+    # Final calculation
+    htr_ms = 9.1  # heat tranfer coeff. ISO 13790 [W/(m2 K)]
+    h_is = 3.45  # heat tranfer coeff. ISO 13790 [W/(m2 K)
+    Am = Cm ** 2 / DenAm
+    Htr_ms = Am * htr_ms
+    Htr_em = 1 / (1 / Htr_op - 1 / Htr_ms)
+    Htr_is = h_is * Atot
+
+    return Htr_is, Htr_ms, Htr_w, Htr_em, Cm, Am, Atot
+
+
+def get_component_area(component, row: Series) -> float:
+    if component in ["Ceiling", "Floor"]:
+        area = row["floor_area"] * max(row["floor_number"] - 1, 1)
+    elif component == "InnerWall":
+        area = row["floor_area"] * max(row["floor_number"] - 1, 1) * 2.5
+    elif component == "Rooftop":
+        area = row["roof_area"]
+    elif component == "OuterWall":
+        area = row["wall_area"]
+    elif component == "Window":
+        area = row["window_area"]
+    elif component == "GroundFloor":
+        area = row["floor_area"]
+    else:
+        raise Exception(f"Unknown component: {component}")
+    return area
 
 
 def resolve_construction(tabula: DataFrame, component: str, row: Series) -> Series:

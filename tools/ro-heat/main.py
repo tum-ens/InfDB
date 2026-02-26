@@ -102,13 +102,14 @@ def main():
 
         infdblog.info("Writing harmonized refurbishment data to database")
         harmonized_df.to_sql(
-            f"temp_buildings_refurbished_status_{ags}", engine, if_exists="replace", schema=output_schema, method="multi",
+            f"temp_buildings_refurbished_status_{ags}", engine, if_exists="replace", schema=output_schema,
+            method="multi",
             index=False,
             index_label="building_objectid",
         )
         format_params_output_schema = {
             "output_schema": output_schema,
-                "ags": ags,
+            "ags": ags,
         }
         infdbclient_citydb.execute_sql_file(os.path.join("sql", "upsert_buildings_refurbished_status.sql"),
                                             format_params_output_schema)
@@ -121,15 +122,29 @@ def main():
 
         tabula_structure = tabula_handling.create_tabula_structure(tabula_elements)
 
-        harmonized_df[["resistance", "capacitance"]] = harmonized_df.apply(
-            lambda row: tabula_handling.calculate_rc_values(tabula_structure, row), axis=1, result_type="expand"
+        if method in ["1R0C", "1R1C"]:
+            rename_columns = {"resistance": "resistance[K W-1]", "capacitance": "capacitance[J K-1]"}
+            upsert_script = "upsert_buildings_1r1c.sql"
+            temp_table = f"temp_buildings_1r1c_{ags}"
+        elif method == "5R1C":
+            rename_columns = {"htr_is": "H_tr_is[W K-1]", "htr_ms": "H_tr_ms[W K-1]", "htr_w": "H_tr_w[W K-1]",
+                              "htr_em": "h_tr_em[W K-1]", "cm": "C_m[J K-1]",
+                              "am": "area_m[m2]", "atot": "area_tot[m2]"}
+            upsert_script = "upsert_buildings_5r1c.sql"
+            temp_table = f"temp_buildings_5r1c_{ags}"
+        else:
+            raise ValueError(f"Method {method} not supported")
+
+        columns = [key for key in rename_columns.keys()]
+        harmonized_df[columns] = harmonized_df.apply(
+            lambda row: tabula_handling.calculate_rc_values(tabula_structure, row, method), axis=1, result_type="expand"
         )
         infdblog.debug("Done with construction of building elements")
 
         infdblog.info("Writing R & C values")
-        rc_values = harmonized_df[["building_objectid", "resistance", "capacitance"]]
+        rc_values = harmonized_df[["building_objectid", *columns]]
         rc_values.to_sql(
-            f"temp_buildings_rc_{ags}",
+            temp_table,
             con=engine,
             if_exists="replace",
             schema=output_schema,
@@ -137,7 +152,7 @@ def main():
             index=False,
             index_label="building_objectid",
         )
-        infdbclient_citydb.execute_sql_file(os.path.join("sql", "upsert_buildings_rc.sql"), format_params_output_schema)
+        infdbclient_citydb.execute_sql_file(os.path.join("sql", upsert_script), format_params_output_schema)
         infdblog.debug("Done writing R & C values")
         infdblog.info(f"Running heat demand estimation with method {method}")
 
@@ -163,7 +178,7 @@ def main():
             # sql = f"CREATE TABLE IF NOT EXISTS {output_schema};"
             # infdbclient_citydb.execute_query(sql)
 
-        elif method == "1R1C":
+        elif method in ["1R1C", "5R1C"]:
             bld2ts = timedata.get_bld2ts(database_connection=engine)
 
             all_ts_df = timedata.get_all_timeseries_data(
@@ -178,7 +193,7 @@ def main():
             # Preparation for EnTiSe
             entise_input = rc_values.reset_index().rename(columns={"building_objectid": "id"})
             entise_input = entise_input.rename(
-                columns={"resistance": "resistance[K W-1]", "capacitance": "capacitance[J K-1]"}, errors=True
+                columns=rename_columns, errors=True
             )
             entise_input["hvac"] = method
             entise_input["min_temperature[C]"] = heating_setpoint
@@ -202,7 +217,7 @@ def main():
             # Summary
             summary.index.name = "building_objectid"
             summary.to_sql(
-                "temp_entise_summary",
+                f"temp_entise_summary_{ags}",
                 con=engine,
                 if_exists="replace",
                 schema=output_schema,
