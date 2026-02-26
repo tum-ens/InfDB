@@ -28,7 +28,9 @@ SELECT b.objectid                                                        AS buil
        rd.roof_surface_area                                              AS roof_area,
        -- Assume heated area = b.floor_area * b.floor_number * 0.75
        -- Assume window area to be 0.2 m² per heated area
-       b.floor_area * b.floor_number * 0.75 * 0.2                        AS window_area
+       b.floor_area * b.floor_number * 0.75 * 0.2                        AS window_area,
+       ST_Y(ST_Transform(ST_Centroid(b.centroid), 4326))                  AS lat,
+       ST_X(ST_Transform(ST_Centroid(b.centroid), 4326))                  AS lon
 FROM {input_schema}.buildings b
         LEFT JOIN wall_data wd ON b.objectid = wd.building_objectid
         LEFT JOIN roof_data rd ON b.objectid = rd.building_objectid

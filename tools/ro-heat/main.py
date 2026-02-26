@@ -128,7 +128,7 @@ def main():
             temp_table = f"temp_buildings_1r1c_{ags}"
         elif method == "5R1C":
             rename_columns = {"htr_is": "H_tr_is[W K-1]", "htr_ms": "H_tr_ms[W K-1]", "htr_w": "H_tr_w[W K-1]",
-                              "htr_em": "h_tr_em[W K-1]", "cm": "C_m[J K-1]",
+                              "htr_em": "H_tr_em[W K-1]", "cm": "C_m[J K-1]",
                               "am": "area_m[m2]", "atot": "area_tot[m2]"}
             upsert_script = "upsert_buildings_5r1c.sql"
             temp_table = f"temp_buildings_5r1c_{ags}"
@@ -136,13 +136,16 @@ def main():
             raise ValueError(f"Method {method} not supported")
 
         columns = [key for key in rename_columns.keys()]
+        lat_lon_columns_dict = {"lat": "latitude[degree]", "lon": "longitude[degree]"}
+        lat_lon_columns = [key for key in lat_lon_columns_dict.keys()]
+
         harmonized_df[columns] = harmonized_df.apply(
             lambda row: tabula_handling.calculate_rc_values(tabula_structure, row, method), axis=1, result_type="expand"
         )
         infdblog.debug("Done with construction of building elements")
 
         infdblog.info("Writing R & C values")
-        rc_values = harmonized_df[["building_objectid", *columns]]
+        rc_values = harmonized_df[["building_objectid", *columns, *lat_lon_columns]]
         rc_values.to_sql(
             temp_table,
             con=engine,
@@ -193,7 +196,7 @@ def main():
             # Preparation for EnTiSe
             entise_input = rc_values.reset_index().rename(columns={"building_objectid": "id"})
             entise_input = entise_input.rename(
-                columns=rename_columns, errors=True
+                columns=rename_columns | lat_lon_columns_dict, errors=True
             )
             entise_input["hvac"] = method
             entise_input["min_temperature[C]"] = heating_setpoint
