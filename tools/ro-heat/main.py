@@ -182,14 +182,16 @@ def main():
             # infdbclient_citydb.execute_query(sql)
 
         elif method in ["1R1C", "5R1C"]:
+            # TODO: Check bld2ts implementation: Can it handle multiple ts_metadata_id? Otherwise, think of matching strategy
             bld2ts = timedata.get_bld2ts(database_connection=engine)
-
+            # TODO: Update SQL query, get ts_metadata descriptions
             all_ts_df = timedata.get_all_timeseries_data(
                 database_connection=engine,
                 start=pd.Timestamp(start_time),
                 end=pd.Timestamp(end_time),
             )
             all_ts_df.index.name = "datetime"
+            # TODO: Map values to corresponding EnTiSe descriptions, e.g., using from entise.services.weather.openmeteo import FEATURES
             all_ts_df.rename(columns={"value": "air_temperature[C]"}, inplace=True)
             data = {x: y.sort_index().reset_index() for x, y in all_ts_df.groupby("ts_metadata_id")}
 

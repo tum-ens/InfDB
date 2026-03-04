@@ -638,6 +638,10 @@ infdb-import:
               - temperature_2m
               - wind_speed_10m
               - precipitation
+              - shortwave_radiation
+              - direct_radiation
+              - diffuse_radiation
+              - direct_normal_irradiance
         kwp-nrw:
           status: not-active
           schema: opendata
