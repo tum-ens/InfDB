@@ -1,0 +1,20 @@
+services:
+    eniano-dataloader:
+        profiles:
+            - eniano-dataloader
+        image: infdb/eniano-dataloader:latest
+        build:
+            context: .
+            dockerfile: Dockerfile
+        volumes:
+            # - ./configs:/workspaces/eniano-dataloader/configs:ro  # for production
+            - .:/workspaces/eniano-dataloader # for development only
+            - ../../src/infdb_package:/workspaces/infdb_package
+            # - /workspaces/eniano-dataloader/.venv # Exclude .venv from volume mount
+            - .vscode:/workspaces/.vscode:ro
+        extra_hosts:
+            - "host.docker.internal:host-gateway"
+        env_file:
+            - eniano-dataloader.env
+        environment:
+            - UV_LINK_MODE=copy

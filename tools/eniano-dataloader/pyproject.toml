@@ -1,0 +1,19 @@
+[project]
+name = "eniano-dataloader"
+version = "1"
+requires-python = "==3.12.*"
+dependencies = [
+    "infdb",
+    "geoalchemy2",
+    "geopandas",
+    "lxml",
+    "openpyxl",
+    "pandas",
+    "psycopg2-binary",
+    "PyYAML",
+    "requests",
+    "sqlalchemy",
+]
+
+[tool.uv.sources]
+infdb = { path = "/workspaces/infdb_package", editable = true }

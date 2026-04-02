@@ -1,0 +1,99 @@
+# ==============================================================================
+# eniano-dataloader – Configuration
+# ==============================================================================
+# Database credentials come from config-infdb.yml 
+
+eniano-dataloader:
+
+    config-infdb: "config-infdb.yml" # only filename - change path in ".env" file "CONFIG_INFDB_PATH"
+
+    # --------------------------------------------------------------------------
+    # Logging
+    # --------------------------------------------------------------------------
+    logging:
+        path: "eniano-dataloader.log"
+        level: "INFO" # ERROR, WARNING, INFO, DEBUG
+
+    # --------------------------------------------------------------------------
+    # Database connection
+    # --------------------------------------------------------------------------
+    hosts:
+        postgres:
+            user: None
+            password: None
+            db: None
+            host: None
+            exposed_port: None
+            epsg: None
+
+    # --------------------------------------------------------------------------
+    # Target schema (created by infdb, name = tool name in snake_case)
+    # --------------------------------------------------------------------------
+    data:
+        input_schema: opendata
+        output_schema: eniano_dataloader
+
+    # --------------------------------------------------------------------------
+    # Datasets – which importers are active
+    # --------------------------------------------------------------------------
+    datasets:
+        mastr:
+            enabled: true
+        pfa:
+            enabled: true
+
+    # --------------------------------------------------------------------------
+    # MaStR (Marktstammdatenregister)
+    # --------------------------------------------------------------------------
+    mastr:
+
+        # --- Import parameters ---
+
+        # Maximum records per XML file (null = all)
+        max_records_per_xml: 100
+
+        # Maximum number of tables to import (null = all)
+        table_limit: 3
+
+        # Glob filter for table names (null or empty list = all tables)
+        # Examples: [EinheitenSolar, Marktakteure, Einheiten*]
+        table_filter_patterns: null
+
+        # If true, all columns are created as nullable regardless of the XSD definition.
+        # If false, NOT NULL constraints from the XSD are enforced in the database —
+        # rows with missing required fields will cause that XML batch to fail.
+        ignore_not_null_constraints: true
+
+        # Re-download and re-import if last successful import is older than this many days.
+        # Set to 0 to always re-download on every run, regardless of last import date.
+        reload_period_days: 28
+
+        # Delete extracted XML/XSD files after successful import
+        delete_xml_after_import: true
+
+        # Delete downloaded MaStR ZIP after import
+        delete_mastr_zip_after_import: false
+
+        # --- Paths ---
+
+        base_dir: ./mastr_data
+        temp_dir: ./mastr_data/temp
+
+        # --- Download ---
+
+        docs_zip_url: "https://www.marktstammdatenregister.de/MaStRHilfe/files/gesamtdatenexport/Dokumentation%20MaStR%20Gesamtdatenexport.zip"
+        download_page_url: "https://www.marktstammdatenregister.de/MaStR/Datendownload"
+        download_url_prefix: "https://download.marktstammdatenregister.de/Gesamtdatenexport_"
+
+    # --------------------------------------------------------------------------
+    # PFA (Plattform für Abwärme) – waste heat potentials from BfEE
+    # --------------------------------------------------------------------------
+    pfa:
+        output_table: pfa_aggregiert
+        # Any table with a plz column and a geometry column can be used here
+        plz_source_table: postcodes_germany
+        landing_page_url: "https://www.bfee-online.de/SharedDocs/Downloads/BfEE/DE/Effizienzpolitik/pfa_datentabelle_excel.html?nn=1616544"
+        landing_page_version_pattern: "pfa_datentabelle_excel.xlsx?__blob=publicationFile&amp;v="
+        download_url_base: "https://www.bfee-online.de/SharedDocs/Downloads/BfEE/DE/Effizienzpolitik/pfa_datentabelle_excel.xlsx?__blob=publicationFile&v="
+        excel_filename_template: "pfa_datentabelle_excel_v{version}.xlsx"
+        excel_sheet: "Abwärmepotentiale"
