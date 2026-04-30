@@ -179,8 +179,55 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                 column_types=column_types,  # custom column types from config
             )
 
+            with infdb.connect() as conn:
+                # conn.execute_query(f"CREATE SCHEMA IF NOT EXISTS JonasSchema;")
+                # conn.execute_query(
+                #     f"""
+                #     CREATE TABLE IF NOT EXISTS opendata.JonasWarHier (
+                #         PersonID int PRIMARY KEY,
+                #         LastName varchar(255) NOT NULL,
+                #         FirstName varchar(255),
+                #         Address varchar(255),
+                #         City varchar(255)
+                #     );
+                #     """
+                # )
+
+                conn.execute_query(
+                    f"""
+                    CREATE OR REPLACE VIEW {schema}.jonas_{table_name} AS
+                    SELECT t1.geom as t1g, t2.geom as t2g
+
+                    FROM {schema}.{table_name} t1
+                    JOIN {schema}.grid_cells t2
+                    ON ST_Intersects(t1.geom, t2.geom);
+                    """
+                )
+
             log.info(f"Processed successfully {csv_path}")
 
+
+        # for i in range(10):
+        #     log.info("HALLOOOOO")
+
+        # engine = infdb.get_db_engine();
+        # with infdb.connect() as conn:
+        #     conn.execute_query(f"CREATE SCHEMA IF NOT EXISTS JonasSchema;")
+        #     conn.execute_query(
+        #         f"""
+        #         CREATE TABLE IF NOT EXISTS opendata.JonasWarHier (
+        #             PersonID int PRIMARY KEY,
+        #             LastName varchar(255) NOT NULL,
+        #             FirstName varchar(255),
+        #             Address varchar(255),
+        #             City varchar(255)
+        #         );
+        #         """
+        #     )
+        #     # conn.commit()
+
+        # for i in range(10):
+        #     log.info("BYEEEEE")
         # if we reach here without exceptions, this dataset was processed OK
         return True
 
