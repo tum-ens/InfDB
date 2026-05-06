@@ -140,6 +140,9 @@ def main() -> None:
     # Create building view
     utils.create_table_building_view(infdb=infdb)
 
+    # Create heat_deman_neuburg2bld table
+    utils.create_table_heat_demand_neuburg2bld(infdb=infdb)
+
     # Summarize successes and failures using stored results
     successful = [name for name, exitcode in process_results if exitcode == 0]
     failed = [name for name, exitcode in process_results if exitcode != 0]

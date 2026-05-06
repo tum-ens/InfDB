@@ -1144,6 +1144,29 @@ def create_table_building_view(infdb: InfDB) -> None:
         )
     log.info(f"{output_schema}.{table_name}_view completed")
 
+
+def create_table_heat_demand_neuburg2bld(infdb: InfDB) -> None:
+    log = infdb.get_worker_logger()
+
+    input_schema = infdb.get_config_value([infdb.get_toolname(), "sources", "lod2", "schema"])
+    output_schema = infdb.get_config_value([infdb.get_toolname(), "sources", "gebaeude-neuburg", "schema"])
+    heat_demand_table = infdb.get_config_value(
+        [infdb.get_toolname(), "sources", "gebaeude-neuburg", "heat_demand_table"]
+    )
+
+    with infdb.connect() as db:
+        log.info(f"heat_demand_neuburg2bld: starting {output_schema}.heat_demand_neuburg2bld")
+        db.execute_sql_file(
+            "sql/heat_demand_neuburg2bld.sql",
+            {
+                "input_schema": input_schema,
+                "output_schema": output_schema,
+                "heat_demand_table": heat_demand_table,
+            },
+        )
+
+    log.info(f"{output_schema}.heat_demand_neuburg2bld completed")
+
 # ============================== Shell helper ==============================
 
 

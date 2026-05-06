@@ -725,12 +725,14 @@ infdb-import:
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/gebaeudedaten-neuburg.gpkg"
             protocol: webdav
             username: "need-intern"
+            heat_demand_url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/NEED_Waermeabsatz.csv"
             path:
                 base: "{infdb-import/path/opendata}/gebaeude-neuburg/"
                 processed: "{infdb-import/path/processed}/gebaeude-neuburg/"
             schema: need_intern
             layer:
                 - "gebaeudedaten_neuburg"
+            heat_demand_table: "heat_demand_neuburg"
         waermeatlas-hessen-bensheim:
             status: not-active
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/BensheimWaermeatlasHessen.gpkg"
