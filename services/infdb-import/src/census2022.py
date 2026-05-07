@@ -132,7 +132,7 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
         folder_path = os.path.join(unzip_dir, dataset["table_name"])
         utils.unzip(zip_file, folder_path, infdb)
         # Export to PostGIS for each configured resolution
-        resolutions: List[str] = infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "resolutions"])
+        resolutions: Dict[str, Any] = infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "resolutions"])
 
         prefix = infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "prefix"])
         schema = infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "schema"])
@@ -140,12 +140,12 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
 
         # Export to PostGIS
         for resolution in resolutions:
-            log.info("Processing %s with %s ...", dataset["name"], resolution)
+            log.info("Processing %s with %s ...", dataset["name"], resolution["label"])
 
             # Search for corresponding CSV within the unzipped folder
-            csv_path = utils.get_file(folder_path, resolution, ".csv", infdb)
+            csv_path = utils.get_file(folder_path, resolution["label"], ".csv", infdb)
             if not csv_path:
-                log.warning(f"No file for {dataset['name']} with resolution {resolution} found")
+                log.warning(f"No file for {dataset['name']} with resolution {resolution["label"]} found")
                 continue
 
             # -------------------------
@@ -155,9 +155,9 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
             #   * COPY is much faster than per-row inserts
             #   * ST_MakePoint + ST_Transform happen inside PostGIS (C), not Python
             # -------------------------
-            x_col = f"x_mp_{resolution}"  # Zensus CSV columns for X/Y per resolution
-            y_col = f"y_mp_{resolution}"
-            table_name = f"{prefix}_{dataset['year']}_{resolution}_{dataset['table_name']}"
+            x_col = f"x_mp_{resolution["label"]}"  # Zensus CSV columns for X/Y per resolution
+            y_col = f"y_mp_{resolution["label"]}"
+            table_name = f"{prefix}_{dataset['year']}_{resolution["label"]}_{dataset['table_name']}"
 
             # column types from config
             column_types = dataset.get("types", {}) or {}
@@ -181,27 +181,17 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
 
             with infdb.connect() as conn:
 
-                # This is not really nice as it will break as soon as new resolutions are introduced.
-                # The better version would be to introduce the values in the config-infdb-import.yml
-                resolution_num = -1
-                if resolution == "100m":
-                    resolution_num = 100
-                elif resolution == "1km":
-                    resolution_num = 1000
-                elif resolution == "10km":
-                    resolution_num = 10000
-
-                column_names = ", ".join(["t1." + key for key in column_types.keys()])
+                column_names = ", ".join(["t1.\"" + key + "\"" for key in column_types.keys()])
 
                 conn.execute_query(
                     f"""
                     CREATE OR REPLACE VIEW {schema}.jonas_{table_name} AS
-                    SELECT t1.gitter_id_{resolution}, t1.x_mp_{resolution}, t1.y_mp_{resolution}, {column_names}, t2.geom
+                    SELECT t1.gitter_id_{resolution["label"]}, t1.x_mp_{resolution["label"]}, t1.y_mp_{resolution["label"]}, {column_names}, t2.geom
 
                     FROM {schema}.{table_name} t1
                     JOIN {schema}.grid_cells t2
                     ON ST_Intersects(t1.geom, t2.geom)
-                    WHERE t2.resolution_meters = {resolution_num};
+                    WHERE t2.resolution_meters = {resolution["distance_meters"]};
                     """
                 )
 
