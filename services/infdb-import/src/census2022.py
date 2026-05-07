@@ -180,55 +180,33 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
             )
 
             with infdb.connect() as conn:
-                # conn.execute_query(f"CREATE SCHEMA IF NOT EXISTS JonasSchema;")
-                # conn.execute_query(
-                #     f"""
-                #     CREATE TABLE IF NOT EXISTS opendata.JonasWarHier (
-                #         PersonID int PRIMARY KEY,
-                #         LastName varchar(255) NOT NULL,
-                #         FirstName varchar(255),
-                #         Address varchar(255),
-                #         City varchar(255)
-                #     );
-                #     """
-                # )
+
+                # This is not really nice as it will break as soon as new resolutions are introduced.
+                # The better version would be to introduce the values in the config-infdb-import.yml
+                resolution_num = -1
+                if resolution == "100m":
+                    resolution_num = 100
+                elif resolution == "1km":
+                    resolution_num = 1000
+                elif resolution == "10km":
+                    resolution_num = 10000
+
+                column_names = ", ".join(["t1." + key for key in column_types.keys()])
 
                 conn.execute_query(
                     f"""
                     CREATE OR REPLACE VIEW {schema}.jonas_{table_name} AS
-                    SELECT t1.geom as t1g, t2.geom as t2g
+                    SELECT t1.gitter_id_{resolution}, t1.x_mp_{resolution}, t1.y_mp_{resolution}, {column_names}, t2.geom
 
                     FROM {schema}.{table_name} t1
                     JOIN {schema}.grid_cells t2
-                    ON ST_Intersects(t1.geom, t2.geom);
+                    ON ST_Intersects(t1.geom, t2.geom)
+                    WHERE t2.resolution_meters = {resolution_num};
                     """
                 )
 
             log.info(f"Processed successfully {csv_path}")
 
-
-        # for i in range(10):
-        #     log.info("HALLOOOOO")
-
-        # engine = infdb.get_db_engine();
-        # with infdb.connect() as conn:
-        #     conn.execute_query(f"CREATE SCHEMA IF NOT EXISTS JonasSchema;")
-        #     conn.execute_query(
-        #         f"""
-        #         CREATE TABLE IF NOT EXISTS opendata.JonasWarHier (
-        #             PersonID int PRIMARY KEY,
-        #             LastName varchar(255) NOT NULL,
-        #             FirstName varchar(255),
-        #             Address varchar(255),
-        #             City varchar(255)
-        #         );
-        #         """
-        #     )
-        #     # conn.commit()
-
-        # for i in range(10):
-        #     log.info("BYEEEEE")
-        # if we reach here without exceptions, this dataset was processed OK
         return True
 
     except Exception as err:
