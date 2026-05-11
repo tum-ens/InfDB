@@ -203,3 +203,6 @@ jats/*
 
 # # QGIS Web Client generated configurations
 # services/qgis_webclient/volumes/config/default/*
+
+# NEED internal heat demand data
+*NEED_Waermeabsatz*
