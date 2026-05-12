@@ -38,6 +38,9 @@ def main():
     method = infdbhandler.get_config_value(["ro-heat", "data", "input", "method"])
     random_seed = infdbhandler.get_config_value(["ro-heat", "data", "input", "random_seed"])
     heating_setpoint = infdbhandler.get_config_value(["ro-heat", "data", "input", "heating_setpoint"])
+    cooling_setpoint = infdbhandler.get_config_value(["ro-heat", "data", "input", "cooling_setpoint"])
+    heating_season_start = infdbhandler.get_config_value(["ro-heat", "data", "input", "heating_season_start"])
+    heating_season_end = infdbhandler.get_config_value(["ro-heat", "data", "input", "heating_season_end"])
     heated_area_ratio = infdbhandler.get_config_value(["ro-heat", "data", "input", "Heated_Area_Ratio"])
     rng = np.random.default_rng(seed=random_seed)
 
@@ -98,7 +101,8 @@ def main():
 
         infdblog.info("Writing harmonized refurbishment data to database")
         harmonized_df.to_sql(
-            f"temp_buildings_refurbished_status_{ags}", engine, if_exists="replace", schema=output_schema, method="multi",
+            f"temp_buildings_refurbished_status_{ags}", engine, if_exists="replace", schema=output_schema,
+            method="multi",
             index=False,
             index_label="building_objectid",
         )
@@ -113,15 +117,16 @@ def main():
 
         # Calculate R & C values by constructing building elements
         infdblog.info("Starting construction of building elements")
-        
+
         full_path = os.path.join("sql", "02_get_tabula_elements.sql")
         tabula_elements = infdbclient_citydb.get_pandas_sqlfile(full_path, format_params=format_params_output_schema)
         infdblog.debug(f"Loaded {len(tabula_elements)} building elements from the database.")
         tabula_structure = tabula_handling.create_tabula_structure(tabula_elements)
         infdblog.debug("Tabula structure created")
-        
+
         harmonized_df[["resistance", "capacitance"]] = harmonized_df.apply(
-            lambda row: tabula_handling.calculate_rc_values(tabula_structure, row, heated_area_ratio), axis=1, result_type="expand"
+            lambda row: tabula_handling.calculate_rc_values(tabula_structure, row, heated_area_ratio), axis=1,
+            result_type="expand"
         )
         infdblog.debug("Done with construction of building elements")
 
@@ -182,8 +187,14 @@ def main():
                 columns={"resistance": "resistance[K W-1]", "capacitance": "capacitance[J K-1]"}, errors=True
             )
             entise_input["hvac"] = method
+            date_series = next(iter(data.values()))['datetime']
+            heating_season_mask = (date_series >= f"{simulation_year}-{heating_season_end}") & (
+                    date_series <= f"{simulation_year}-{heating_season_start}")
+            # Set the maximum heating power to 0 outside the heating period, to np.inf otherwise
+            heating_power_series = pd.Series(np.where(heating_season_mask, 0.0, np.inf), index=date_series)
+            entise_input["power_heating[W]"] = heating_power_series
             entise_input["min_temperature[C]"] = heating_setpoint
-            entise_input["max_temperature[C]"] = 24.0
+            entise_input["max_temperature[C]"] = cooling_setpoint
             entise_input["init_temperature[C]"] = heating_setpoint
             entise_input["gains_solar"] = 0.0
             entise_input["ventilation[W K-1]"] = 0.0
