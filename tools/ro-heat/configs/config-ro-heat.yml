@@ -26,7 +26,10 @@ ro-heat:
         input:
             schema: basedata
             simulation_year: 2023
+            heating_season_start: "10-01" # start of the heating season (mm-dd)
+            heating_season_end: "04-30" # end of the heating season (mm-dd)
             heating_setpoint: 20.0 # heating setpoint in °C
+            cooling_setpoint: 26.0 # cooling setpoint in °C
             random_seed: 42 # explain this value
             method: 1R0C_internal # 1R1C or 1R0C or 1R0C_internal
             Heated_Area_Ratio: 0.8 # ratio of heated area to total area (0-1)
