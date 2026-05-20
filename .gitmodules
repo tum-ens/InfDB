@@ -14,3 +14,6 @@
 	path = services/infdb-lizmap
 	url = https://github.com/tum-ens/infDB-lizmap.git
 	branch = infdb
+[submodule "tools/dhmin"]
+	path = tools/dhmin
+	url = git@gitlab.lrz.de:tum-ens/dhmin.git
