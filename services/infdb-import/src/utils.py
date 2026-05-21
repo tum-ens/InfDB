@@ -809,13 +809,11 @@ def fast_copy_points_csv(
 
         def cast_expr(c: str) -> str:
             # Always cast coordinates (usually safe)
-            log.error(f"casting: {c}")
             if c in (x_l, y_l):
                 return f'"{c}"::double precision AS "{c}"'
 
             t = column_types.get(c)
             if not t:
-                log.error("found empty")
                 return f'"{c}"'
 
             if t in ("bigint", "integer", "int"):
@@ -834,10 +832,6 @@ def fast_copy_points_csv(
                 return (
                     f"NULLIF(replace(NULLIF(NULLIF(NULLIF(\"{c}\", '-'), '–'), '—'),',', '.'), '')::{pg_t} AS \"{c}\""
                 )
-            
-            if c is "gitter_id":
-                log.error("found gitter_id")
-                return '"gitter_id" :: varchar as "gitter_id"'
 
             if t in ("text", "varchar"):
                 return f'"{c}"'
@@ -870,6 +864,8 @@ def fast_copy_points_csv(
                 """
                 log.info(f"Clipping enabled: {clip_method} method")
 
+
+        # Step 6: Create or modify final table with geometry + clipping in one SQL
         if drop_existing:
             log.info(f"Creating final table{' with clipping' if where_clause else ''}...")
             table = f'CREATE TABLE "{schema}"."{table_name}" AS'
@@ -904,57 +900,6 @@ def fast_copy_points_csv(
             else:
                 log.info("Updating spatial index...")
                 cur.execute(f'REINDEX TABLE "{schema}"."{table_name}"')
-
-        # # Step 6: Create final table with geometry + clipping in one SQL
-        # if drop_existing:
-        #     log.info(f"Creating final table{' with clipping' if where_clause else ''}...")
-        #     cur.execute(f"""
-        #         CREATE TABLE "{schema}"."{table_name}" AS
-        #         SELECT
-        #             {select_cols},
-        #             {resolution_meters} as resolution_meters,
-        #             ST_Transform(
-        #                 ST_SetSRID(
-        #                     ST_MakePoint(
-        #                         "{x_col}"::double precision,
-        #                         "{y_col}"::double precision
-        #                     ),
-        #                     {srid_src}
-        #                 ),
-        #                 {epsg}
-        #             )::geometry(Point, {epsg}) AS geom
-        #         FROM "{schema}"."{staging}"
-        #         {where_clause};
-        #     """)
-        #     # Step 8: Create spatial index
-        #     if create_spatial_index:
-        #         log.info("Creating spatial index...")
-        #         cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
-        # else:
-        #     log.info(f"Appending to existing table{' with clipping' if where_clause else ''}...")
-        #     cur.execute(f"""
-        #         INSERT INTO "{schema}"."{table_name}"
-        #         SELECT
-        #             {select_cols},
-        #             {resolution_meters} as resolution_meters,
-        #             ST_Transform(
-        #                 ST_SetSRID(
-        #                     ST_MakePoint(
-        #                         "{x_col}"::double precision,
-        #                         "{y_col}"::double precision
-        #                     ),
-        #                     {srid_src}
-        #                 ),
-        #                 {epsg}
-        #             )::geometry(Point, {epsg}) AS geom
-        #         FROM "{schema}"."{staging}"
-        #         {where_clause};
-        #     """)
-        #     # Step 8: Create spatial index
-        #     if create_spatial_index:
-        #         log.info("Updating spatial index...")
-        #         cur.execute(f'REINDEX TABLE "{schema}"."{table_name}"')
-
 
     finally:
         # Cleanup: Drop staging table

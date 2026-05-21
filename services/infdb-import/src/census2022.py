@@ -182,24 +182,24 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                 column_types=column_types,  # custom column types from config
             )
             first = False
-
-            # with infdb.connect() as conn:
-
-            #     column_names = ", ".join(["t1.\"" + key + "\"" for key in column_types.keys()])
-
-            #     conn.execute_query(
-            #         f"""
-            #         CREATE OR REPLACE VIEW {schema}.jonas_{table_name} AS
-            #         SELECT t1.gitter_id, t1.x_mp, t1.y_mp, {column_names}, t2.geom
-
-            #         FROM {schema}.{table_name} t1
-            #         JOIN {schema}.grid_cells t2
-            #         ON ST_Intersects(t1.geom, t2.geom)
-            #         WHERE t2.resolution_meters = {resolution["resolution_meters"]};
-            #         """
-            #     )
-
             log.info(f"Processed successfully {csv_path}")
+
+        with infdb.connect() as conn:
+
+            column_names = ", ".join(["cs.\"" + key + "\"" for key in column_types.keys()])
+
+            conn.execute_query(
+                f"""
+                CREATE OR REPLACE VIEW {schema}.jonas_{table_name} AS
+                SELECT cs.gitter_id, cs.x_mp, cs.y_mp, cs.resolution_meters, {column_names}, gc.geom
+
+                FROM {schema}.{table_name} cs
+                JOIN {schema}.grid_cells gc
+                ON cs.resolution_meters = gc.resolution_meters
+                    and cs.x_mp = gc.x_mp
+                    and cs.y_mp = gc.y_mp;
+                """
+            )
 
         return True
 
