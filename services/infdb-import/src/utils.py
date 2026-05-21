@@ -840,7 +840,6 @@ def fast_copy_points_csv(
 
         select_cols = ", ".join(cast_expr(c) for c in header)
 
-
         # Step 5: Get clipping WHERE clause
         where_clause = ""
         if clip_to_scope:
