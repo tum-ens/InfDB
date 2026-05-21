@@ -196,8 +196,8 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                 FROM {schema}.{table_name} cs
                 JOIN {schema}.grid_cells gc
                 ON cs.resolution_meters = gc.resolution_meters
-                    and cs.x_mp = gc.x_mp
-                    and cs.y_mp = gc.y_mp;
+                    AND cs.x_mp = gc.x_mp
+                    AND cs.y_mp = gc.y_mp;
                 """
             )
 
