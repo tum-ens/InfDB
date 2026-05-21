@@ -846,9 +846,6 @@ def fast_copy_points_csv(
 
         select_cols = ", ".join(cast_expr(c) for c in header)
 
-        log.error(column_types)
-        log.error(header)
-        log.error(select_cols)
 
         # Step 5: Get clipping WHERE clause
         where_clause = ""
@@ -878,7 +875,7 @@ def fast_copy_points_csv(
             table = f'CREATE TABLE "{schema}"."{table_name}" AS'
         else:
             log.info(f"Appending to existing table{' with clipping' if where_clause else ''}...")
-            table = f'INSERT INTO "{schema}"."{table_name}'
+            table = f'INSERT INTO "{schema}"."{table_name}"'
 
         cur.execute(f"""
             {table}
