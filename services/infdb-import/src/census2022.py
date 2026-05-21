@@ -139,6 +139,7 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
         epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")  # target DB SRID
 
         # Export to PostGIS
+        first = True
         for resolution in resolutions:
             log.info("Processing %s with %s ...", dataset["name"], resolution["label"])
 
@@ -155,9 +156,9 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
             #   * COPY is much faster than per-row inserts
             #   * ST_MakePoint + ST_Transform happen inside PostGIS (C), not Python
             # -------------------------
-            x_col = f"x_mp_{resolution["label"]}"  # Zensus CSV columns for X/Y per resolution
-            y_col = f"y_mp_{resolution["label"]}"
-            table_name = f"{prefix}_{dataset['year']}_{resolution["label"]}_{dataset['table_name']}"
+            x_col = f"x_mp"  # Zensus CSV columns for X/Y per resolution
+            y_col = f"y_mp"
+            table_name = f"{prefix}_{dataset['year']}_{dataset['table_name']}"
 
             # column types from config
             column_types = dataset.get("types", {}) or {}
@@ -171,29 +172,32 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                 table_name=table_name,
                 x_col=x_col,
                 y_col=y_col,
+                resolution_label=resolution["label"],
+                resolution_meters=resolution["resolution_meters"],
                 srid_src=3035,  # source X/Y are in EPSG:3035 in the Zensus CSV
                 epsg=epsg,  # target SRID from DB config
-                drop_existing=True,  # matches old 'replace' behavior
+                drop_existing=first,  # matches old 'replace' behavior
                 create_spatial_index=True,  # gives you good query perf right away
                 clip_to_scope=True,  # Explicit clipping (default anyway)
                 column_types=column_types,  # custom column types from config
             )
+            first = False
 
-            with infdb.connect() as conn:
+            # with infdb.connect() as conn:
 
-                column_names = ", ".join(["t1.\"" + key + "\"" for key in column_types.keys()])
+            #     column_names = ", ".join(["t1.\"" + key + "\"" for key in column_types.keys()])
 
-                conn.execute_query(
-                    f"""
-                    CREATE OR REPLACE VIEW {schema}.jonas_{table_name} AS
-                    SELECT t1.gitter_id_{resolution["label"]}, t1.x_mp_{resolution["label"]}, t1.y_mp_{resolution["label"]}, {column_names}, t2.geom
+            #     conn.execute_query(
+            #         f"""
+            #         CREATE OR REPLACE VIEW {schema}.jonas_{table_name} AS
+            #         SELECT t1.gitter_id, t1.x_mp, t1.y_mp, {column_names}, t2.geom
 
-                    FROM {schema}.{table_name} t1
-                    JOIN {schema}.grid_cells t2
-                    ON ST_Intersects(t1.geom, t2.geom)
-                    WHERE t2.resolution_meters = {resolution["distance_meters"]};
-                    """
-                )
+            #         FROM {schema}.{table_name} t1
+            #         JOIN {schema}.grid_cells t2
+            #         ON ST_Intersects(t1.geom, t2.geom)
+            #         WHERE t2.resolution_meters = {resolution["resolution_meters"]};
+            #         """
+            #     )
 
             log.info(f"Processed successfully {csv_path}")
 

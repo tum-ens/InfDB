@@ -208,11 +208,11 @@ infdb-import:
             status: active
             resolutions:
               - label: 10km
-                distance_meters: 10000
+                resolution_meters: 10000
               - label: 1km
-                distance_meters: 1000
+                resolution_meters: 1000
               - label: 100m
-                distance_meters: 100
+                resolution_meters: 100
             years:
                 - 2022
                 # - 2011
