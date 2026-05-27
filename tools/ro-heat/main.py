@@ -224,7 +224,11 @@ def main():
             entise_input["max_temperature[C]"] = cooling_setpoint
             entise_input["init_temperature[C]"] = heating_setpoint
             entise_input["gains_solar"] = 0.0
-            entise_input["ventilation[W K-1]"] = 0.0
+            # Ventilation is estimated according to TABULA/DIN EN 12831 as:
+            # (volume-specific heat capacity air) * (Air changes per hour) * volume of building
+            entise_input["ventilation[W K-1]"] = 0.34 * 0.25 * harmonized_df['height'] * harmonized_df['floor_area']
+            # 3 W/m² of reference floor area (floor_number * floor_area)
+            entise_input["gains_internal[W]"] = 3 * harmonized_df['floor_number'] * harmonized_df['floor_area']
 
             entise_input = entise_input.merge(
                 bld2ts[["bld_objectid", "ts_metadata_id"]].rename(columns={"ts_metadata_id": "weather"}),
