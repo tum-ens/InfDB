@@ -139,7 +139,7 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
         epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")  # target DB SRID
 
         # Export to PostGIS
-        first = True
+        drop_existing = True
         for resolution in resolutions:
             log.info("Processing %s with %s ...", dataset["name"], resolution["label"])
 
@@ -176,21 +176,20 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                 resolution_meters=resolution["resolution_meters"],
                 srid_src=3035,  # source X/Y are in EPSG:3035 in the Zensus CSV
                 epsg=epsg,  # target SRID from DB config
-                drop_existing=first,  # matches old 'replace' behavior
+                drop_existing=drop_existing,  # matches old 'replace' behavior
                 create_spatial_index=True,  # gives you good query perf right away
                 clip_to_scope=True,  # Explicit clipping (default anyway)
                 column_types=column_types,  # custom column types from config
             )
-            first = False
+            drop_existing = False
             log.info(f"Processed successfully {csv_path}")
 
         with infdb.connect() as conn:
-
             column_names = ", ".join(["cs.\"" + key + "\"" for key in column_types.keys()])
 
             conn.execute_query(
                 f"""
-                CREATE OR REPLACE VIEW {schema}.jonas_{table_name} AS
+                CREATE OR REPLACE VIEW {schema}.{table_name}_grid AS
                 SELECT cs.gitter_id, cs.x_mp, cs.y_mp, cs.resolution_meters, {column_names}, gc.geom
 
                 FROM {schema}.{table_name} cs
