@@ -15,7 +15,7 @@ include:
   - sunpot/docker-compose.yml
   - infdb-basedata-buildings/compose.yml
   - infdb-basedata-ways/compose.yml
-
+  - dhmin/compose.yml
 networks:
   default:
     name: ${INFDB_NETWORK:-infdb-infdb-demo_network}

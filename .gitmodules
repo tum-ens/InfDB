@@ -17,3 +17,4 @@
 [submodule "tools/dhmin"]
 	path = tools/dhmin
 	url = git@gitlab.lrz.de:tum-ens/dhmin.git
+	branch = infdb
