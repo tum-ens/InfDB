@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS {output_schema}.{output_table} (
     street_id TEXT PRIMARY KEY,
     geom GEOMETRY,
     total_heat_demand NUMERIC,
+    total_pmax NUMERIC,
     street_length NUMERIC,
     linear_heat_density NUMERIC,
     gemeindeschluessel TEXT,
@@ -35,7 +36,8 @@ WITH street_lengths AS (
 street_heat_demand AS (
     SELECT
         bts.{buildings_to_streets_ways_id_column} as street_id,
-        SUM(h.{heat_demand_column}) AS total_heat_demand
+        SUM(h.{heat_demand_column}) AS total_heat_demand,
+        SUM(h.pmax) AS total_pmax
     FROM
         {buildings_to_streets_schema}.{buildings_to_streets_table} AS bts
     JOIN
@@ -52,6 +54,7 @@ SELECT
     sl.street_id,
     sl.geom,
     COALESCE(shd.total_heat_demand, 0),
+    COALESCE(shd.total_pmax, 0),
     sl.street_length,
     -- Calculate linear heat density (heat demand per meter of street)
     CASE WHEN sl.street_length > 0 
