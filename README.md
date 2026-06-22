@@ -108,7 +108,7 @@ cd infdb
 #### Clone InfDB
 ``` bash
 # Replace "infdb-demo" by name of instance 
-git clone --recurse-submodules git@github.com:tum-ens/InfDB.git infdb-demo
+git clone --recurse-submodules https://github.com/tum-ens/InfDB.git infdb-demo
 cd infdb-demo
 ```
 
@@ -135,6 +135,19 @@ To run the Linear Heat Density demo, execute:
 uv run python3 tools/tools.py -p linear
 ```
 Additional information is available in the [Linear Heat Density](https://tum-ens.github.io/InfDB/linear-heat-density/) section of the documentation.
+
+To see the outputs of executing the tool you may, for example, review the Postgres database. If you have default configuration, you can run the following:
+```bash
+$ docker ps  # To get the ID of the container
+$ docker exec -it <container ID> bash  # Start a new shell session in the container
+$ psql --username=infdb_user -W --dbname=infdb  # Executed inside the container where password is found in config
+```
+Once inside the Postgres database within the Docker container:
+```sql
+SELECT * FROM linear_heat_density.linear_heat_density LIMIT 10;
+```
+
+You can also use pgAdmin or any other database client to connect to the database using the credentials and port specified in the configuration.
 
 <!-- # Changelog
 
