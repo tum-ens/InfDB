@@ -68,6 +68,11 @@ cmd_start() {
 
 cmd_import() {
     ensure_from_template "configs/config-infdb-import.yml" "configs/config-infdb-import.yml.template"
+
+    read -r -a selected_profiles <<< "$(read_profiles)"
+    generate_compose "${selected_profiles[@]}"
+    
+
     echo "=== Importing data ==="
     docker compose --profile "import" up "$@"
 }
@@ -131,6 +136,9 @@ EOF
             ;;
         lizmap)
             echo "services/infdb-lizmap/docker-compose.yml"
+            ;;
+        import)
+            echo  "services/infdb-import/compose.yml"
             ;;
         opencloud)
             echo "services/infdb-opencloud/docker-compose.yml"
