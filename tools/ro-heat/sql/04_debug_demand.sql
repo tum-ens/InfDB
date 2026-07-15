@@ -2,6 +2,7 @@ CREATE OR REPLACE VIEW {output_schema}.debug_demand AS
 SELECT
     ahd."heating:demand[kWh]",
     ((ahd."heating:demand[kWh]") / (brs.floor_area * brs.floor_number)) AS "heating:demand_per_area[kWh/m²]",
+    ahd."pmax[kW]",
     brc.resistance,
     brc.capacitance,
     brs.*,

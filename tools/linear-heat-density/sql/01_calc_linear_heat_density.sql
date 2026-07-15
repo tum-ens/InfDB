@@ -37,7 +37,7 @@ street_heat_demand AS (
     SELECT
         bts.{buildings_to_streets_ways_id_column} as street_id,
         SUM(h.{heat_demand_column}) AS total_heat_demand,
-        SUM(h.pmax) AS total_pmax
+        SUM(h."pmax[kW]") AS total_pmax
     FROM
         {buildings_to_streets_schema}.{buildings_to_streets_table} AS bts
     JOIN
@@ -70,6 +70,7 @@ LEFT JOIN
 ON CONFLICT (street_id) DO UPDATE SET
     geom = EXCLUDED.geom,
     total_heat_demand = EXCLUDED.total_heat_demand,
+    total_pmax = EXCLUDED.total_pmax,
     street_length = EXCLUDED.street_length,
     linear_heat_density = EXCLUDED.linear_heat_density,
     gemeindeschluessel = EXCLUDED.gemeindeschluessel,
