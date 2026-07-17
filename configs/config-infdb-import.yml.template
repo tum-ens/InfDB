@@ -20,7 +20,7 @@ infdb-import:
         - "09185149" # Neuburg a. d. Donau (BY)
         # - "09%" # Bavaria (BY)
         # - "05%" # North Rhine-Westphalia (NRW)
-    multiproccesing: 
+    multiprocessing: 
         status: active
         max_cores: 2    # max cores since of memory limitations to 2
     config-infdb: "config-infdb.yml" # only filename - change path in ".env" file "CONFIG_INFDB_PATH"

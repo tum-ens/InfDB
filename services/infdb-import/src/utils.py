@@ -119,9 +119,9 @@ def _ogr2ogr(cmd_args, infdb, env_extra=None):
 # ======================== toggles & config helpers ========================
 
 
-def if_multiprocesing(infdb: InfDB) -> bool:
-    """Returns True if multiprocessing is enabled via config (original spelling/API)."""
-    status = infdb.get_config_value([infdb.get_toolname(), "multiproccesing", "status"])
+def if_multiprocessing(infdb: InfDB) -> bool:
+    """Returns True if multiprocessing is enabled via config."""
+    status = infdb.get_config_value([infdb.get_toolname(), "multiprocessing", "status"])
     return status == "active"
 
 
@@ -635,8 +635,8 @@ def get_number_processes(infdb: InfDB) -> int:
     """Determines worker process count based on CPU count and config max_cores."""
     log = infdb.get_worker_logger()
     number_processes = 1
-    max_processes = infdb.get_config_value([infdb.get_toolname(), "multiproccesing", "max_cores"]) or 1
-    if infdb.get_config_value([infdb.get_toolname(), "multiproccesing", "status"]) == "active":
+    max_processes = infdb.get_config_value([infdb.get_toolname(), "multiprocessing", "max_cores"]) or 1
+    if infdb.get_config_value([infdb.get_toolname(), "multiprocessing", "status"]) == "active":
         number_processes = min(multiprocessing.cpu_count(), max_processes)
     log.debug("Max processes: %s, Number of processes: %s", max_processes, number_processes)
     return number_processes

@@ -56,7 +56,7 @@ def main() -> None:
     - Uses InfDB for config and centralized logging (queue listener).
     - Optionally downloads the 'opendata' package when active.
     - Drops schema 'opendata' for clean development runs.
-    - Launches the original set of processes; respects utils.if_multiprocesing() to serialize.
+    - Launches the original set of processes; respects utils.if_multiprocessing() to serialize.
     - Stops the queue listener at the end.
     """
 
@@ -116,7 +116,7 @@ def main() -> None:
 
     for process in processes:
         process.start()
-        if not utils.if_multiprocesing(infdb):
+        if not utils.if_multiprocessing(infdb):
             process.join()
             log.info("Process %s done", process.name)
     log.info("Processes started")
