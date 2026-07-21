@@ -25,3 +25,39 @@ web-urbs:
     data:
         input_schema: basedata
         output_schema: web_urbs   # needs to be snake_case
+        input:
+            municipality: # BKG open data (municipality master data), site name + coordinates are resolved from here via the AGS env variable
+                schema: opendata
+                table: bkg_vg5000_gem
+                ags-column: ags
+                name-column: gen
+                geom-column: geom
+                wgs84-epsg: 4326
+            buildings:
+                schema: basedata
+                table: buildings
+                id-column: objectid
+                gemeindeschluessel-column: gemeindeschluessel
+            heat-demand: # aggregated building heating load timeseries produced by the ro-heat tool
+                schema: ro_heat
+                data-table: entise_ts_data
+                metadata-table: entise_ts_metadata
+                series-name: ro_heat_heating_load
+                unit-divisor: 1000000.0 # W (InfDB) -> MW (urbs)
+        period: # time range of the demand timeseries to aggregate (end is exclusive)
+            start: "2023-01-01"
+            end: "2024-01-01"
+        output:
+            path: "data"
+            file: "urbs_input.json"
+    urbs: # parameters of the generated urbs JSON input file, apart from the demand timeseries and site name/location
+        global:
+            "CO2 limit": 999999999999
+            "Cost limit": 999999999999
+        site:
+            area: "NaN"
+        commodity:
+            name: "Heat" # commodity name for the demand from InfDB (always heat, never electricity)
+            type: "Demand"
+            unitR: "MW"
+            unitC: "MWh"

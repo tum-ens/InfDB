@@ -1,6 +1,7 @@
 """
 Main entry point for the web-urbs tool.
-Handles InfDB initialization, database connection, logging, and demo execution.
+Handles InfDB initialization, database connection, logging, and generation of
+the urbs JSON input file for the municipality given by the AGS env variable.
 """
 
 # Import packages
@@ -8,17 +9,17 @@ import os
 
 from pyinfdb import InfDB
 
-from src import web_urbs, demo
+from src import web_urbs
 
 
 def main():
     """
     Initializes InfDB handler, sets up logging, connects to the database,
-    and runs the demo function. Handles exceptions and logs errors.
+    and generates the urbs JSON input file. Handles exceptions and logs errors.
     """
 
     # Initialize InfDB handler
-    infdb = InfDB(tool_name="web-urbs", config_path="../configs/config-web-urbs.yml")
+    infdb = InfDB(tool_name="web-urbs", config_path="configs/config-web-urbs.yml")
     ags = infdb.get_env_variable("AGS")
 
     # Start message
@@ -27,12 +28,6 @@ def main():
     log.info("AGS environment variable: %s", ags)
 
     try:
-        # ===========================================================
-        # Start your added python code in folder "src"
-        # ===========================================================
-        log.info("Running python code ...")
-        web_urbs.example_function(variable="Hello, InfDB!")
-
         # ===========================================================
         # Start your added sql scripts in folder "sql"
         # ===========================================================
@@ -45,12 +40,11 @@ def main():
         infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)
 
         # ===========================================================
-        # Demonstrate database querying - remove or comment out if not needed
+        # Generate the urbs JSON input file for the site (AGS)
         # ===========================================================
-        log.info("Running demo ...")
-        demo.sql_demo(infdb)
-        demo.database_demo(infdb)
-        demo.database_demo_sqlalchemy()
+        log.info("Generating urbs JSON input ...")
+        web_urbs.generate_urbs_input(infdb)
+
         infdb.stop_logger()
 
     except Exception as e:
