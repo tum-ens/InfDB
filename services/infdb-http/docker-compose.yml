@@ -1,12 +1,14 @@
 services:
   infdb-http:
-    build: .
+    profiles:
+      - http
+    image: nginx:latest
     restart: unless-stopped
     ports:
-      - "8080:80"
+      - "${HTTP_PORT:-8080}:80"
     environment:
-      - BASIC_AUTH_USER=${BASIC_AUTH_USER:-infdb_user}
-      - BASIC_AUTH_PASSWORD=${BASIC_AUTH_PASSWORD:-password}
+      - BASIC_AUTH_USER=${HTTP_USER:-infdb_user}
+      - BASIC_AUTH_PASSWORD=${HTTP_PASSWORD:-password}
     volumes:
       - ./data:/usr/share/nginx/html
       # Serve the imported rasters read-only so GDAL clients can open the COGs over HTTP with /vsicurl/

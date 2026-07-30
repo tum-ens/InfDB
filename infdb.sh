@@ -142,10 +142,14 @@ EOF
         opencloud)
             echo "services/infdb-opencloud/docker-compose.yml"
             ;;
+        http)
+            echo  "services/infdb-http/docker-compose.yml"
+            ;;
         *)
             echo "Error: Unknown profile '$1'" >&2
             exit 1
             ;;
+
     esac
 }
 
