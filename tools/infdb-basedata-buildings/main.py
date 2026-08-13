@@ -23,8 +23,11 @@ def main() -> None:
     # Config
     input_schema = infdb.get_config_value([infdb.get_toolname(), "data", "input_schema"])
     output_schema = infdb.get_config_value([infdb.get_toolname(), "data", "output_schema"])
-    census_building_type_resolution = infdb.get_config_value(
-        [infdb.get_toolname(), "data", "census_building_type_resolution"]
+    census_building_type_resolution_label = infdb.get_config_value(
+        [infdb.get_toolname(), "data", "census_building_type_resolution_label"]
+    )
+    census_building_type_resolution_meters = infdb.get_config_value(
+        [infdb.get_toolname(), "data", "census_building_type_resolution_meters"]
     )
     random_seed = infdb.get_config_value([infdb.get_toolname(), "data", "random_seed"])
     epsg = infdb.get_db_parameters_dict().get("epsg")
@@ -35,7 +38,8 @@ def main() -> None:
         "output_schema": output_schema,
         "list_gemeindeschluessel": ags,
         "EPSG": epsg,
-        "census_building_type_resolution": census_building_type_resolution,
+        "census_building_type_resolution_label": census_building_type_resolution_label,
+        "census_building_type_resolution_meters": census_building_type_resolution_meters,
         "random_seed": random_seed,
         "tool_name": infdb.get_toolname(),
         "process_id": os.getpid(),
