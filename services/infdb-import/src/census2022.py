@@ -184,21 +184,6 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
             drop_existing = False
             log.info(f"Processed successfully {csv_path}")
 
-        with infdb.connect() as conn:
-            column_names = ", ".join(["cs.\"" + key + "\"" for key in column_types.keys()])
-
-            conn.execute_query(
-                f"""
-                CREATE OR REPLACE VIEW {schema}.{table_name}_grid AS
-                SELECT cs.gitter_id, cs.x_mp, cs.y_mp, cs.resolution_meters, {column_names}, gc.geom
-
-                FROM {schema}.{table_name} cs
-                JOIN {schema}.grid_cells gc
-                ON cs.resolution_meters = gc.resolution_meters
-                    AND cs.x_mp = gc.x_mp
-                    AND cs.y_mp = gc.y_mp;
-                """
-            )
 
         return True
 
