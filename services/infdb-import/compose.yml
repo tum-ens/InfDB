@@ -13,7 +13,7 @@ services:
             - ../../src/infdb_package:/workspaces/infdb_package
             # - /workspaces/infdb-import/.venv # for development only: exclude .venv from volume mount
             - .vscode:/workspaces/.vscode:ro # for development only
-            - ../../configs:/workspaces/configs:ro
+            - ../../configs:/workspaces/infdb-import/configs:ro
             # OSM loader (src/osm.py) launches the pgosm-flex container as a sibling.
             # This mounts the host Docker daemon so the import process can run it.
             - /var/run/docker.sock:/var/run/docker.sock

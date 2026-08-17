@@ -29,7 +29,7 @@ from src import (
 
 
 def _run_loader(load_fn: Callable[[InfDB], None]) -> None:
-    infdb = InfDB(tool_name="infdb-import", config_path="../configs/config-infdb-import.yml")
+    infdb = InfDB(tool_name="infdb-import", config_path="configs/config-infdb-import.yml")
     try:
         load_fn(infdb)
     except Exception as e:
@@ -64,7 +64,7 @@ def main() -> None:
     """
 
     # Bootstrap InfDB (provides package config + central logging)
-    infdb = InfDB(tool_name="infdb-import", config_path="../configs/config-infdb-import.yml")
+    infdb = InfDB(tool_name="infdb-import", config_path="configs/config-infdb-import.yml")
 
     # Root logger and the running QueueListener (started by InfdbLogger internally)
     log = infdb.get_logger()
@@ -88,18 +88,6 @@ def main() -> None:
         log.error(f"Database is not available: {str(e)}")
         raise
 
-    
-
-    # Set up Foreign Data Wrapper (FDW) if active
-    if utils.if_active("fdw", infdb):
-        log.info("Setting up Foreign Data Wrapper (FDW)...")
-        try:
-            infdb_fdw_setup.setup_fdw(infdb)
-            log.info("FDW setup completed successfully")
-        except Exception as e:
-            log.error(f"FDW setup failed: {str(e)}")
-            raise
-
     # Drop schema "opendata" and "tmp_bld" for clean development runs
     log.info("Terminating other connections to avoid deadlocks during schema drop...")
     with infdb.connect() as db:
@@ -116,6 +104,23 @@ def main() -> None:
     log.info("Setting up changelog table and function...")
     with infdb.connect() as db:
         db.execute_sql_file("sql/changelog.sql")
+
+    # Set up Foreign Data Wrapper (FDW) if active
+    # FDW is configured alongside "sources", not inside it, so it cannot use
+    # utils.if_active(), which only checks source status values.
+    fdw_active = infdb.get_config_value([infdb.get_toolname(), "fdw", "status"]) == "active"
+    if fdw_active:
+        log.info("FDW mode is active; setting up the foreign schema after local schema cleanup...")
+        try:
+            infdb_fdw_setup.setup_fdw(infdb)
+            log.info("FDW setup completed successfully")
+        except Exception as e:
+            log.error(f"FDW setup failed: {str(e)}")
+            raise
+
+        log.info("FDW mode is active; skipping all local source loaders and building-table creation.")
+        infdb.stop_logger()
+        return
 
     # Ensure that administrative areas are loaded for scope
     bkg.load(infdb)
