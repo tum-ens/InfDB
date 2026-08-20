@@ -30,7 +30,6 @@ def setup_fdw(infdb: InfDB) -> None:
     central_db = fdw_config["central_db"]["db"]
     central_user = fdw_config["central_db"]["user"]
     central_password = fdw_config["central_db"]["password"]
-    max_protocol_version = fdw_config["central_db"].get("max_protocol_version")
     foreign_schema = fdw_config["foreign_schema"]
     local_schema = fdw_config["local_schema"]
     read_only = fdw_config.get("read_only", True)
@@ -49,20 +48,14 @@ def setup_fdw(infdb: InfDB) -> None:
             # 2. Create foreign server
             server_name = "infdb_central_server"
             log.info(f"Creating foreign server '{server_name}'...")
-            server_options = [
-                f"host '{central_host}'",
-                f"port '{central_port}'",
-                f"dbname '{central_db}'",
-            ]
-            if max_protocol_version:
-                # PostgreSQL 19 beta libpq sends a protocol 3.9999 GREASE probe
-                # that some PostgreSQL proxies do not negotiate correctly.
-                server_options.append(f"max_protocol_version '{max_protocol_version}'")
-
             create_server_sql = f"""
                 CREATE SERVER IF NOT EXISTS {server_name}
                 FOREIGN DATA WRAPPER postgres_fdw
-                OPTIONS ({", ".join(server_options)});
+                OPTIONS (
+                    host '{central_host}',
+                    port '{central_port}',
+                    dbname '{central_db}'
+                );
             """
             db.execute_query(create_server_sql)
 

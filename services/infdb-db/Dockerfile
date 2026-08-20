@@ -3,7 +3,7 @@ FROM timescale/timescaledb-ha:pg17
 # Install pgRouting + GDAL
 USER root
 RUN apt-get update && \
-    apt-get install -y postgresql-17-pgrouting gdal-bin && \
+    apt-get install -y --allow-downgrades postgresql-17-pgrouting gdal-bin 'libpq5=17.*' && \
     rm -rf /var/lib/apt/lists/*
 
 # Copy 3DCityDB files and initialization script
