@@ -101,7 +101,7 @@ def _import_lod2_batch(
 ) -> bool:
     """Import one batch of GML files directly with citydb."""
     try:
-        infdb = InfDB(tool_name=tool_name, config_path="../configs/config-infdb-import.yml")
+        infdb = InfDB(tool_name=tool_name, config_path="configs/config-infdb-import.yml")
         log = infdb.get_worker_logger()
 
         if not batch_files:
