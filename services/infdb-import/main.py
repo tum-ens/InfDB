@@ -118,9 +118,10 @@ def main() -> None:
             log.error(f"FDW setup failed: {str(e)}")
             raise
 
-        log.info("FDW mode is active; skipping all local source loaders and building-table creation.")
-        infdb.stop_logger()
-        return
+        log.info(
+            "FDW mode is active; continuing with local downloads. "
+            "FDW relations remain available in opendata_fdw for provider resolution."
+        )
 
     # Ensure that administrative areas are loaded for scope
     bkg.load(infdb)
