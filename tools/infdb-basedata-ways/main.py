@@ -66,6 +66,12 @@ def main():
 
         input_schema = infdb.get_config_value([tool, "data", "input_schema"])
         output_schema = infdb.get_config_value([tool, "data", "output_schema"])
+        input_schemas = infdb.get_config_value([tool, "data", "input_schemas"])
+        if not input_schemas:
+            input_schemas = [input_schema]
+        elif isinstance(input_schemas, str):
+            input_schemas = [input_schemas]
+
         epsg = infdb.get_config_value([tool, "hosts", "postgres", "epsg"])
         if epsg is None:
         # fallback: many German datasets use EPSG:25832 (ETRS89 / UTM zone 32N)
@@ -82,6 +88,7 @@ def main():
         format_params = {
             "ags": ags,
             "input_schema": input_schema,
+            "input_schemas": input_schemas,
             "output_schema": output_schema,
             "use_address_information": str(
                infdb.get_config_value([tool, "data", "use_address_information"])
@@ -108,7 +115,7 @@ def main():
             "tool_name": infdb.get_toolname(),
             "process_id": os.getpid(),           
         }
-
+        log.info("Input schema priority: %s", input_schemas)
         log.info("Running SQL scripts ...")
         SQL_DIR = os.path.join("sql")
         infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)

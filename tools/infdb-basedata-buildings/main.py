@@ -29,9 +29,16 @@ def main() -> None:
     random_seed = infdb.get_config_value([infdb.get_toolname(), "data", "random_seed"])
     epsg = infdb.get_db_parameters_dict().get("epsg")
 
+    input_schemas = infdb.get_config_value([infdb.get_toolname(), "data", "input_schemas"])
+    if not input_schemas:
+        input_schemas = [input_schema]
+    elif isinstance(input_schemas, str):
+        input_schemas = [input_schemas]
+
     format_params: Dict[str, Any] = {
         "ags": ags,
         "input_schema": input_schema,
+        "input_schemas": input_schemas,
         "output_schema": output_schema,
         "list_gemeindeschluessel": ags,
         "EPSG": epsg,
@@ -40,8 +47,7 @@ def main() -> None:
         "tool_name": infdb.get_toolname(),
         "process_id": os.getpid(),
     }
-
-    log.info("Input schema: %s", input_schema)
+    log.info("Input schema priority: %s", input_schemas)
     log.info("Output schema: %s", output_schema)
     BUILDINGS_SQL_DIR: str = os.path.join("sql", "buildings_sql")
     # Database work (context-managed)

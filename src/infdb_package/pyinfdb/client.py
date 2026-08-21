@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -86,6 +87,74 @@ class InfdbClient:
         """Returns a human-readable description of the client."""
         return f"InfdbClient connected to {self.db_params}"
 
+    @staticmethod
+    def _quote_identifier(identifier: str) -> str:
+        return '"' + str(identifier).replace('"', '""') + '"'
+
+    def resolve_relation_schemas(self, relation_names: List[str], schemas: List[str]) -> Dict[str, str]:
+        """Resolve relations to the first available schema in priority order."""
+        relation_names = list(dict.fromkeys(relation_names))
+        schemas = list(dict.fromkeys(schemas))
+        if not relation_names:
+            return {}
+        if not schemas:
+            raise ValueError("At least one input schema is required")
+
+        schema_placeholders = ", ".join(["%s"] * len(schemas))
+        relation_placeholders = ", ".join(["%s"] * len(relation_names))
+        query = f"""
+            SELECT n.nspname, c.relname
+            FROM pg_class AS c
+            JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            WHERE n.nspname IN ({schema_placeholders})
+              AND c.relname IN ({relation_placeholders})
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'f');
+        """
+        rows = self.execute_query(query, tuple(schemas) + tuple(relation_names))
+        available = {(schema, relation) for schema, relation in rows}
+
+        resolved = {}
+        missing = []
+        for relation in relation_names:
+            for schema in schemas:
+                if (schema, relation) in available:
+                    resolved[relation] = schema
+                    break
+            else:
+                missing.append(relation)
+
+        if missing:
+            raise RuntimeError(
+                "Required input relation(s) are unavailable in the configured schemas: "
+                + ", ".join(missing)
+            )
+        return resolved
+
+    def _format_sql(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> str:
+        params = dict(format_params or {})
+        input_schemas = params.pop("input_schemas", None)
+        if isinstance(input_schemas, str):
+            input_schemas = [input_schemas]
+
+        if input_schemas:
+            input_schema_marker = "__infdb_input_schema__"
+            params["input_schema"] = input_schema_marker
+        else:
+            input_schema_marker = None
+
+        sql = sql.format(**params)
+        if not input_schemas:
+            return sql
+
+        pattern = re.compile(re.escape(input_schema_marker) + r"\.([A-Za-z_][A-Za-z0-9_]*)")
+        relations = sorted(set(pattern.findall(sql)))
+        resolved = self.resolve_relation_schemas(relations, input_schemas)
+        for relation, schema in resolved.items():
+            source = f"{input_schema_marker}.{relation}"
+            target = f"{self._quote_identifier(schema)}.{self._quote_identifier(relation)}"
+            sql = sql.replace(source, target)
+        return sql
+
     # --------------------------- Operations ------------------------------
 
     def execute_query(self, query: str, params: ParamsTuple = None) -> List[Row]:
@@ -148,8 +217,7 @@ class InfdbClient:
                     self.log.warning("File %s is empty. Skipping.", file_name)
                     continue
 
-                if format_params:
-                    sql_content = sql_content.format(**format_params)
+                sql_content = self._format_sql(sql_content, format_params)
 
                 self.cur.execute(sql_content)
                 self.conn.commit()
@@ -197,9 +265,7 @@ class InfdbClient:
     
     def get_pandas(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> Any:
         """Helper method to read SQL query results into a pandas DataFrame."""
-        if format_params:
-            sql = sql.format(**format_params)
-        
+        sql = self._format_sql(sql, format_params)
         return pd.read_sql(sql, self.get_db_engine())
 
     def get_pandas_sqlfile(self, path: str, format_params: Optional[Dict[str, Any]] = None) -> Any:

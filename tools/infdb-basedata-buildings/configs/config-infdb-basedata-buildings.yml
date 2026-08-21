@@ -13,6 +13,7 @@ infdb-basedata-buildings:
             epsg: None # 3035 (Europe)
     data:
         input_schema: opendata
+        input_schemas: [opendata, opendata_fdw]
         output_schema: basedata
         census_building_type_resolution: 1km #1km, 100m
         random_seed: 0.98 # Seed value used for the random assignment of construction periods
