@@ -1,13 +1,15 @@
 import multiprocessing as mp
 from typing import Callable, List
 
-from infdb import InfDB
+from pyinfdb import InfDB
 
 from src import (
     basemap,
     bkg,
     census2022,
+    dwd,
     gebaeude_neuburg,
+    infdb_fdw_setup,
     kwp_nrw,
     kwp_nrw_oberhausen,
     lod2,
@@ -15,6 +17,7 @@ from src import (
     nrw_opencloud,
     opendata_bavaria,
     openmeteo,
+    osm,
     plz,
     tabula,
     utils,
@@ -74,6 +77,29 @@ def main() -> None:
     # if utils.if_active("package", infdb):00
     #     package.load(infdb)
 
+    # Check whether the database is available before continuing.
+    log.info(f"Database parameters: {infdb.get_db_parameters_dict()}")
+    log.info("Checking database availability...")
+    try:
+        with infdb.connect() as db:
+            db.execute_query("SELECT 1;")
+        log.info("Database is available.")
+    except Exception as e:
+        log.error(f"Database is not available: {str(e)}")
+        raise
+
+    
+
+    # Set up Foreign Data Wrapper (FDW) if active
+    if utils.if_active("fdw", infdb):
+        log.info("Setting up Foreign Data Wrapper (FDW)...")
+        try:
+            infdb_fdw_setup.setup_fdw(infdb)
+            log.info("FDW setup completed successfully")
+        except Exception as e:
+            log.error(f"FDW setup failed: {str(e)}")
+            raise
+
     # Drop schema "opendata" and "tmp_bld" for clean development runs
     log.info("Terminating other connections to avoid deadlocks during schema drop...")
     with infdb.connect() as db:
@@ -94,8 +120,6 @@ def main() -> None:
     # Ensure that administrative areas are loaded for scope
     bkg.load(infdb)
 
-    utils.create_table_building(infdb=infdb)
-
     # Launch data loading in parallel
     mp.freeze_support()
     processes: List[mp.Process] = []
@@ -111,9 +135,11 @@ def main() -> None:
     processes.append(
         mp.Process(target=_run_loader, args=(waermeatlas_hessen_bensheim.load,), name="waermeatlas_hessen_bensheim")
     )
+    processes.append(mp.Process(target=_run_loader, args=(dwd.load,), name="dwd"))
     # processes.append(mp.Process(target=_run_loader, args=(wetterdienst.load,), name="wetterdienst"))
     processes.append(mp.Process(target=_run_loader, args=(nrw_opencloud.load,), name="nrw_opencloud"))
     processes.append(mp.Process(target=_run_loader, args=(opendata_bavaria.load,), name="opendata_bavaria"))
+    processes.append(mp.Process(target=_run_loader, args=(osm.load,), name="osm"))
     processes.append(mp.Process(target=_run_loader, args=(lod2.load,), name="lod2"))
 
     for process in processes:
@@ -134,11 +160,9 @@ def main() -> None:
         # Explicitly close the process to release resources
         process.close()
 
-    # Create building surface tables for BY and NRW
-    utils.create_building_surface_table(infdb=infdb)
-
-    # Create building view
-    utils.create_table_building_view(infdb=infdb)
+    # Create flat building tables (building_view + building_surface) directly
+    # from citydb using the fortiss method.
+    utils.create_building_tables(infdb=infdb)
 
     # Summarize successes and failures using stored results
     successful = [name for name, exitcode in process_results if exitcode == 0]

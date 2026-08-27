@@ -195,6 +195,7 @@ src/infdb_package/site
 
 .env
 configs/config-infdb-import.yml
+compose.yml
 
 docs/mkdocs/site
 
@@ -203,3 +204,6 @@ jats/*
 
 # # QGIS Web Client generated configurations
 # services/qgis_webclient/volumes/config/default/*
+
+# Graphify
+graphify-out
