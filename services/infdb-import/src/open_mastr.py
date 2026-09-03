@@ -9,22 +9,24 @@ from sqlalchemy import text
 
 def load(infdb: InfDB) -> None:
     try:
+        schema = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "schema"])
+        data = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "data"])
         log = infdb.get_worker_logger()
-        log.error("Jonas made it")
 
         infdb_engine = infdb.get_db_engine()
-
-        with infdb_engine.connect() as connection:
-            result = connection.execute(text("select * from opendata.grid_cells limit 10"))
-            for row in result:
-                log.info(row)
-            connection.execute(text("create table opendata.jonaswashere(name varchar(255))"))
 
         mas = Mastr(engine=infdb_engine)
         logging.getLogger("open-MaStR").setLevel(logging.DEBUG)
         # avaliable = mas.browse_available_downloads()
         # log.info(avaliable)
-        mas.download(data="wind")
+        mas.download(data=data)
+
+
+        # TODO: - Why are the table created in the citydb schema?
+        #       - Move the tables to a opendata.open-mastr schema
+        #       
+        #       - place some thought into not redownloading the files
+        #       - make them have ags data???
     
     except Exception as err:
         log.exception("An error occurred while processing Census: %s", str(err))

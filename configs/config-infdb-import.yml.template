@@ -811,4 +811,27 @@ infdb-import:
                 - "Gebaeude_Fortschreibung_moderat"
                 - "Gebaeude_Fortschreibung_hoch"
                 - "Gebaeude_Fortschreibung_erhoeht"
-
+        open_mastr:
+            status: active
+            jonas: was-here
+            schema: opendata.open_mastr
+            data:
+              - "wind"
+              # - "solar"
+              # - "biomass"
+              # - "hydro"
+              # - "gsgk"
+              # - "combustion"
+              # - "nuclear"
+              # - "gas"
+              # - "storage"
+              # - "storage_units"
+              # - "electricity_consumer"
+              # - "location"
+              # - "market"
+              # - "grid"
+              # - "balancing_area"
+              # - "permit"
+              # - "deleted_units"
+              # - "deleted_market_actors"
+              # - "retrofit_units"
