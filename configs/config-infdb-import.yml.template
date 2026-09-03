@@ -814,7 +814,7 @@ infdb-import:
         open_mastr:
             status: active
             jonas: was-here
-            schema: opendata.open_mastr
+            schema: open_mastr
             data:
               - "wind"
               # - "solar"
