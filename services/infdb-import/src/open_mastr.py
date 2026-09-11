@@ -15,7 +15,6 @@ def load(infdb: InfDB) -> None:
         if not utils.if_active("open_mastr", infdb):
             return
 
-
         schema = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "schema"])
         data = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "data"])
         download_path = infdb.get_config_path([infdb.get_toolname(), "sources", "open_mastr", "path"])
@@ -43,12 +42,19 @@ def load(infdb: InfDB) -> None:
 
         # TODO: - Why are the table created in the citydb schema? (most tables are in correct schema, but not all)
         #       - Move the tables to a opendata.open-mastr schema (what table were created exactly?)
+        #       - maybe actually download into sqlite and then transfer to postgres
+        #       - my wrapper makes it so that all tables are created in the correct schema, but they are empty. citydb still contains the filled ones
         #       - open-mastr logging -> ingegrate into infdb_logger  
         #        
+        #       - make them have ags data???
+        #       - creates a lot of tables
+        #       - tables are empty??? creates empty tables for everything and fills them later??
+
+
+        # DONE:
+        #       - support the import active function
         #       - place some thought into not redownloading the files and their locations(for some reason they seem to be persistant??)
         #                                                                               /root/.open-MaStR/data/xml_download
-        #       - make them have ags data???
-        #       - support the import active function
     
     except Exception as err:
         log.exception("An error occurred while processing Census: %s", str(err))
