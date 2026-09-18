@@ -89,6 +89,7 @@ def main():
             "ags": ags,
             "input_schema": input_schema,
             "input_schemas": input_schemas,
+            "scope": {"ags": [ags]} if ags else None,
             "output_schema": output_schema,
             "use_address_information": str(
                infdb.get_config_value([tool, "data", "use_address_information"])
@@ -118,7 +119,18 @@ def main():
         log.info("Input schema priority: %s", input_schemas)
         log.info("Running SQL scripts ...")
         SQL_DIR = os.path.join("sql")
-        infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)
+        # execute SQL files
+        with infdb.connect() as db:
+            db.execute_sql_files(SQL_DIR, format_params=format_params)
+            # refresh coverage metadata
+            try:
+                from pyinfdb import provider_resolver
+                provider_resolver.create_coverage_table(db)
+                for schema in input_schemas:
+                    provider_resolver.refresh_coverage_for_schema(schema, None, db)
+                log.info('Refreshed coverage metadata for schemas: %s', input_schemas)
+            except Exception as e:
+                log.warning('Failed to refresh coverage metadata: %s', e)
 
         # ===========================================================
         # Demonstrate database querying - remove or comment out if not needed

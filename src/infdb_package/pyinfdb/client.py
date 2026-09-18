@@ -2,7 +2,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Iterable
 
 import psycopg2
 import sqlalchemy
@@ -10,6 +10,8 @@ from psycopg2 import OperationalError
 import pandas as pd
 
 from .config import InfdbConfig
+from .provider_resolver import resolve_providers
+
 
 # ============================== Constants ==============================
 DB_URL_TEMPLATE: str = "postgresql://{user}:{password}@{host}:{port}/{db}"
@@ -130,6 +132,16 @@ class InfdbClient:
             )
         return resolved
 
+    def resolve_providers(self, relation_name: str, scope: Optional[Dict[str, Any]], candidate_schemas: List[str]):
+        """Resolve provider selection for a logical relation within a requested scope.
+
+        Delegates to pyinfdb.provider_resolver.resolve_providers and passes this
+        client so the resolver can run lightweight coverage probes using
+        execute_query().
+        """
+        return resolve_providers(relation_name, scope, candidate_schemas, self)
+
+
     def _format_sql(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> str:
         params = dict(format_params or {})
         input_schemas = params.pop("input_schemas", None)
@@ -148,11 +160,99 @@ class InfdbClient:
 
         pattern = re.compile(re.escape(input_schema_marker) + r"\.([A-Za-z_][A-Za-z0-9_]*)")
         relations = sorted(set(pattern.findall(sql)))
-        resolved = self.resolve_relation_schemas(relations, input_schemas)
-        for relation, schema in resolved.items():
+
+        # Build scope from known format params (prefer explicit 'scope')
+        scope = params.get("scope")
+        if not scope:
+            ags_val : Iterable[Any] = params.get("ags") or params.get("list_gemeindeschluessel")
+            if ags_val:
+                if isinstance(ags_val, str):
+                    ags_list = [ags_val]
+                else:
+                    ags_list = list(ags_val)
+                scope = {"ags": ags_list}
+
+        # If no scope or resolver cannot run, fall back to legacy schema-resolution
+        if not scope:
+            resolved = self.resolve_relation_schemas(relations, input_schemas)
+            for relation, schema in resolved.items():
+                source = f"{input_schema_marker}.{relation}"
+                target = f"{self._quote_identifier(schema)}.{self._quote_identifier(relation)}"
+                sql = sql.replace(source, target)
+            return sql
+
+        # Scoped resolution per relation
+        for relation in relations:
+            plan = None
+            try:
+                plan = self.resolve_providers(relation, scope, input_schemas)
+            except Exception:
+                plan = None
+
             source = f"{input_schema_marker}.{relation}"
-            target = f"{self._quote_identifier(schema)}.{self._quote_identifier(relation)}"
-            sql = sql.replace(source, target)
+
+            if not plan or plan.get("mode") == "legacy":
+                # Fallback to simple resolution
+                try:
+                    resolved = self.resolve_relation_schemas([relation], input_schemas)
+                    schema = resolved.get(relation)
+                    target = f"{self._quote_identifier(schema)}.{self._quote_identifier(relation)}"
+                    sql = sql.replace(source, target)
+                except Exception:
+                    # leave untouched if resolution fails
+                    continue
+                continue
+
+            mode = plan.get("mode")
+            if mode == "single":
+                # single schema covers all requested AGS
+                decisions = plan.get("decisions") or []
+                schema = decisions[0]["schema"] if decisions else None
+                if schema:
+                    target = f"{self._quote_identifier(schema)}.{self._quote_identifier(relation)}"
+                    sql = sql.replace(source, target)
+                continue
+
+            # combined or partial coverage: build UNION of per-schema filtered selects
+            per_ags = plan.get("per_ags") or {}
+            per_schema_ags = {}
+            for ags_val, sch in per_ags.items():
+                if sch:
+                    per_schema_ags.setdefault(sch, []).append(ags_val)
+
+            parts = []
+            for sch in input_schemas:
+                ags_for_sch = per_schema_ags.get(sch)
+                if not ags_for_sch:
+                    continue
+                # quote AGS literals
+                quoted_vals = ", ".join([f"'{str(a).replace("'", "''")}'" for a in ags_for_sch])
+                part = f"(SELECT * FROM {self._quote_identifier(sch)}.{self._quote_identifier(relation)} WHERE {self._quote_identifier('ags')} IN ({quoted_vals}))"
+                parts.append(part)
+
+            # If no parts constructed, try including any provider that has coverage (decisions)
+            if not parts:
+                decisions = plan.get("decisions") or []
+                for d in decisions:
+                    sch = d.get("schema")
+                    covers = d.get("covers") or set()
+                    if covers:
+                        part = f"(SELECT * FROM {self._quote_identifier(sch)}.{self._quote_identifier(relation)})"
+                        parts.append(part)
+
+            if parts:
+                union_sql = " UNION ALL ".join(parts)
+                replacement = f"({union_sql})"
+                sql = sql.replace(source, replacement)
+            else:
+                # as last resort, leave placeholder or fall back to first available schema
+                try:
+                    resolved = self.resolve_relation_schemas([relation], input_schemas)
+                    schema = resolved.get(relation)
+                    target = f"{self._quote_identifier(schema)}.{self._quote_identifier(relation)}"
+                    sql = sql.replace(source, target)
+                except Exception:
+                    continue
         return sql
 
     # --------------------------- Operations ------------------------------

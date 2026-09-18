@@ -42,6 +42,7 @@ def main() -> None:
 
     format_params: Dict[str, Any] = {
         "ags": ags,
+        "scope": {"ags": [ags]} if ags else None,
         "input_schema": input_schema,
         "input_schemas": input_schemas,
         "output_schema": output_schema,
@@ -88,6 +89,17 @@ def main() -> None:
         db.execute_sql_files(BUILDINGS_SQL_DIR, file_list=sql_files, format_params=format_params)
         end_time = time.time()
         log.info("BUILDINGS SQL scripts completed in %.2f seconds", end_time - start_time)
+
+        # Refresh coverage metadata for input_schemas to speed up resolver probes
+        try:
+            from pyinfdb import provider_resolver
+            provider_resolver.create_coverage_table(db)
+            for schema in input_schemas:
+                # Only refresh relations known for this tool by scanning schema tables
+                provider_resolver.refresh_coverage_for_schema(schema, None, db)
+            log.info('Refreshed coverage metadata for schemas: %s', input_schemas)
+        except Exception as e:
+            log.warning('Failed to refresh coverage metadata: %s', e)
 
 
     log.info("Successfully finished %s tool", infdb.get_toolname())
