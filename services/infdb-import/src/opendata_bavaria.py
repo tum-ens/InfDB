@@ -1,52 +1,149 @@
+"""Stateful loader for the OpenData Bavaria DGM1 and TN datasets."""
+
+from __future__ import annotations
+
+import hashlib
 import json
-import logging
 import multiprocessing as mp
+import os
+import re
+import shlex
+import shutil
 import subprocess
 from pathlib import Path
-import sys
+from typing import Any
+from urllib.parse import urlparse
 
 from pyinfdb import InfDB
-from sqlalchemy import text
-import shlex
+from sqlalchemy import literal, text
 
 from . import utils
+from .import_state import ImportMode, ImportStage, ImportState
 from .lod2 import _build_urls_for_region
 
-# Module logger
-log = logging.getLogger(__name__)
+
+LOADER_NAME = "opendata_bavaria"
+DGM1_NAME = "gelaendemodell_1m"
+TN_NAME = "tatsaechliche_nutzung"
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-# ====================================================================================
-# HELPER FUNCTIONS - Utilities for GDAL/OGR operations and geometry calculations
-# ====================================================================================
+# ---------------------------------------------------------------------------
+# Generic lifecycle helpers
+# ---------------------------------------------------------------------------
 
 
-def _get_gpkg_layers(gpkg: Path) -> list[str]:
-    """Lists layer names in a GPKG."""
-    try:
-        # Attempt JSON parsing (preferred method for structured output)
-        out = subprocess.check_output(["ogrinfo", "-ro", "-q", "-json", str(gpkg)], text=True)
-        data = json.loads(out)
-        return [lyr.get("name") for lyr in data.get("layers", []) if "name" in lyr]
-    except Exception:
-        # Fallback: parse text output line by line
-        # Expected format: "1: layer_name (Geometry Type)"
-        out = subprocess.check_output(["ogrinfo", "-ro", "-q", str(gpkg)], text=True, stderr=subprocess.STDOUT)
-        return [line.split(":", 1)[1].split("(")[0].strip() for line in out.splitlines() if ":" in line and "(" in line]
+def _assert_identifier(value: str, label: str) -> str:
+    if not IDENTIFIER_RE.fullmatch(value):
+        raise ValueError(f"Invalid PostgreSQL {label}: {value!r}")
+    return value
 
 
+def _write_json(path: Path, value: Any) -> None:
+    """Atomically write a loader-owned manifest."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        json.dump(value, stream, indent=2, sort_keys=True)
+    os.replace(temporary, path)
 
-def _write_file_list(file_paths: list[Path], list_path: Path) -> None:
-    """Write one file path per line for GDAL input_file_list usage."""
-    with open(list_path, "w", encoding="utf-8") as f:
-        for path in file_paths:
-            f.write(f"{path}\n")
 
-def _chunk_list(items: list, batch_size: int) -> list[list]:
-    return [
-        items[i:i + batch_size]
-        for i in range(0, len(items), batch_size)
-    ]
+def _read_json(path: Path) -> Any:
+    with path.open("r", encoding="utf-8") as stream:
+        return json.load(stream)
+
+
+def _fingerprint(value: Any) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _run_dataset_lifecycle(
+    infdb: InfDB,
+    *,
+    dataset_name: str,
+    state_file: Path,
+    setup_fn,
+    download_fn,
+    modify_fn,
+    import_fn,
+    clean_all_fn,
+    download_resumable: bool,
+) -> None:
+    """Run one configured Bavaria sub-dataset through the shared lifecycle."""
+    state_file.parent.mkdir(parents=True, exist_ok=True)
+    options = utils.get_import_options(infdb, LOADER_NAME)
+    state = ImportState(
+        path=state_file,
+        loader=f"{LOADER_NAME}:{dataset_name}",
+    )
+
+    logger = infdb.get_worker_logger()
+    logger.info("Starting %s/%s with mode '%s'.", LOADER_NAME, dataset_name, options.mode)
+
+    if options.mode == ImportMode.CLEAN:
+        clean_all_fn(state)
+        return
+
+    if options.mode == ImportMode.OVERWRITE:
+        clean_all_fn(state)
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+        state = ImportState(
+            path=state_file,
+            loader=f"{LOADER_NAME}:{dataset_name}",
+        )
+
+    utils.execute_stage(
+        stage=ImportStage.SETUP,
+        state=state,
+        options=options,
+        infdb=infdb,
+        fn=setup_fn,
+        resumable=False,
+    )
+    utils.execute_stage(
+        stage=ImportStage.DOWNLOAD,
+        state=state,
+        options=options,
+        infdb=infdb,
+        fn=download_fn,
+        resumable=download_resumable,
+    )
+    utils.execute_stage(
+        stage=ImportStage.MODIFY,
+        state=state,
+        options=options,
+        infdb=infdb,
+        fn=modify_fn,
+        resumable=True,
+    )
+    utils.execute_stage(
+        stage=ImportStage.IMPORT,
+        state=state,
+        options=options,
+        infdb=infdb,
+        fn=import_fn,
+        resumable=False,
+    )
+
+
+# ---------------------------------------------------------------------------
+# DGM1 helpers and stages
+# ---------------------------------------------------------------------------
+
+
+def _chunk_list(items: list[Any], batch_size: int) -> list[list[Any]]:
+    if batch_size < 1:
+        raise ValueError("batch_size must be at least 1")
+    return [items[index : index + batch_size] for index in range(0, len(items), batch_size)]
+
+
+def _write_file_list(values: list[str | Path], list_path: Path) -> None:
+    temporary = list_path.with_suffix(list_path.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        for value in values:
+            stream.write(f"{value}\n")
+    os.replace(temporary, list_path)
 
 
 def _convert_dgm1_tile_to_cog_worker(
@@ -54,83 +151,45 @@ def _convert_dgm1_tile_to_cog_worker(
     output_tif_str: str,
     target_res: float | None = None,
 ) -> tuple[bool, str | None, str | None]:
-    """Convert one downloaded DGM1 GeoTIFF into a Cloud Optimized GeoTIFF.
+    """Convert one TIFF and publish it atomically as a persistent COG."""
+    source_tif = Path(source_tif_str)
+    output_tif = Path(output_tif_str)
+    temporary = output_tif.with_suffix(output_tif.suffix + ".partial")
 
-    When target_res is set the tile is downsampled on the way in. Source tiles are
-    1km wide, so any resolution that divides 1000 keeps the output grid aligned with
-    the tile origin and no -tap is needed.
-    """
     try:
-        source_tif = Path(source_tif_str)
-        output_tif = Path(output_tif_str)
-
-        # Reuse an existing persistent COG file on subsequent runs.
-        if output_tif.exists() and output_tif.stat().st_size > 0:
+        if output_tif.is_file() and output_tif.stat().st_size > 0:
             return True, str(output_tif), None
 
         output_tif.parent.mkdir(parents=True, exist_ok=True)
+        temporary.unlink(missing_ok=True)
 
         if target_res:
-            # average, not bilinear: for pure decimation of a terrain model it keeps
-            # the mean elevation of the source cells instead of sampling four of them.
             cmd = [
-                "gdalwarp",
-                "-overwrite",
-                "-of",
-                "COG",
-                "-co",
-                "COMPRESS=DEFLATE",
-                "-co",
-                "PREDICTOR=2",
-                "-co",
-                "BLOCKSIZE=512",
-                "-r",
-                "average",
-                "-tr",
-                str(target_res),
-                str(target_res),
-                "-srcnodata",
-                "-9999",
-                "-dstnodata",
-                "-9999",
-                str(source_tif),
-                str(output_tif),
+                "gdalwarp", "-overwrite", "-of", "COG",
+                "-co", "COMPRESS=DEFLATE", "-co", "PREDICTOR=2",
+                "-co", "BLOCKSIZE=512", "-r", "average",
+                "-tr", str(target_res), str(target_res),
+                "-srcnodata", "-9999", "-dstnodata", "-9999",
+                str(source_tif), str(temporary),
             ]
         else:
             cmd = [
-                "gdal_translate",
-                "-of",
-                "COG",
-                "-co",
-                "COMPRESS=DEFLATE",
-                "-co",
-                "PREDICTOR=2",
-                "-co",
-                "BLOCKSIZE=512",
-                "-a_nodata",
-                "-9999",
-                str(source_tif),
-                str(output_tif),
+                "gdal_translate", "-of", "COG",
+                "-co", "COMPRESS=DEFLATE", "-co", "PREDICTOR=2",
+                "-co", "BLOCKSIZE=512", "-a_nodata", "-9999",
+                str(source_tif), str(temporary),
             ]
 
-        proc = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-        )
-
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if proc.returncode != 0:
-            output_tif.unlink(missing_ok=True)
-            return False, None, f"{cmd[0]} failed for {source_tif}: {proc.stdout}"
+            raise RuntimeError(f"{cmd[0]} failed for {source_tif}: {proc.stdout}")
+        if not temporary.is_file() or temporary.stat().st_size == 0:
+            raise RuntimeError(f"COG output is empty for {source_tif}")
 
-        if not output_tif.exists() or output_tif.stat().st_size == 0:
-            output_tif.unlink(missing_ok=True)
-            return False, None, f"COG output is empty for {source_tif}"
-
+        os.replace(temporary, output_tif)
         return True, str(output_tif), None
-
     except Exception as err:
+        temporary.unlink(missing_ok=True)
         return False, None, str(err)
 
 
@@ -143,25 +202,21 @@ def _convert_dgm1_batch_to_cogs(
 ) -> tuple[bool, list[str], list[str], int, int]:
     cog_paths: list[str] = []
     errors: list[str] = []
-
     cog_dir = Path(cog_dir_str)
 
     for source_tif_str in batch:
         source_tif = Path(source_tif_str)
-        output_tif = cog_dir / source_tif.name
-
         ok, cog_path, error = _convert_dgm1_tile_to_cog_worker(
-            source_tif_str=str(source_tif),
-            output_tif_str=str(output_tif),
-            target_res=target_res,
+            source_tif_str,
+            str(cog_dir / source_tif.name),
+            target_res,
         )
-
         if ok and cog_path:
             cog_paths.append(cog_path)
         else:
-            errors.append(error or f"Unknown error for {source_tif}")
+            errors.append(error or f"Unknown conversion error for {source_tif}")
 
-    return len(errors) == 0, cog_paths, errors, batch_idx, total_batches
+    return not errors, cog_paths, errors, batch_idx, total_batches
 
 
 def _convert_dgm1_batch_to_cogs_star(args):
@@ -172,692 +227,564 @@ def _convert_dgm1_tiles_to_cogs_in_parallel(
     infdb: InfDB,
     tile_paths: list[Path],
     cog_dir: Path,
+    *,
     batch_size: int = 200,
     processes: int | None = None,
     target_res: float | None = None,
 ) -> list[Path]:
-    """Convert selected DGM1 tiles into persistent COG files in parallel."""
-    log = infdb.get_worker_logger()
-
+    logger = infdb.get_worker_logger()
     if not tile_paths:
         return []
 
-    batches = _chunk_list([str(p) for p in tile_paths], batch_size)
-    total_batches = len(batches)
-
-    if processes is None:
-        processes = utils.get_number_processes(infdb)
-
-    processes = max(1, min(processes, total_batches))
-
-    log.info(
-        "DGM1 COG: converting %d tiles in %d batches with %d worker(s).",
-        len(tile_paths),
-        total_batches,
-        processes,
-    )
-
+    batches = _chunk_list([str(path) for path in tile_paths], batch_size)
+    processes = processes or utils.get_number_processes(infdb)
+    processes = max(1, min(processes, len(batches)))
     worker_args = [
-        (
-            batch,
-            str(cog_dir),
-            i + 1,
-            total_batches,
-            target_res,
-        )
-        for i, batch in enumerate(batches)
+        (batch, str(cog_dir), index + 1, len(batches), target_res)
+        for index, batch in enumerate(batches)
     ]
 
-    cog_paths: list[Path] = []
+    outputs: list[Path] = []
     errors: list[str] = []
-    completed_batches = 0
-
     with mp.Pool(processes=processes) as pool:
-        for ok, batch_paths, batch_errors, batch_idx, total in pool.imap_unordered(
-            _convert_dgm1_batch_to_cogs_star,
-            worker_args,
+        for completed, result in enumerate(
+            pool.imap_unordered(_convert_dgm1_batch_to_cogs_star, worker_args),
+            start=1,
         ):
-            completed_batches += 1
-
-            log.info(
-                "DGM1 COG: %d/%d batches are completed. Finished batch %d/%d with %d output file(s).",
-                completed_batches,
-                total,
-                batch_idx,
-                total,
-                len(batch_paths),
+            ok, batch_paths, batch_errors, batch_idx, total = result
+            logger.info(
+                "DGM1 COG: completed %d/%d batches (batch %d produced %d files).",
+                completed, total, batch_idx, len(batch_paths),
             )
-
-            cog_paths.extend(Path(p) for p in batch_paths)
-
+            outputs.extend(Path(path) for path in batch_paths)
             if not ok:
                 errors.extend(batch_errors)
 
     if errors:
         raise RuntimeError(
-            f"DGM1 COG: {len(errors)} tile(s) failed during conversion. First error: {errors[0]}"
+            f"DGM1 COG conversion failed for {len(errors)} tile(s); first error: {errors[0]}"
         )
-
-    return sorted(set(cog_paths))
-
-
-def _build_consolidated_overview(
-    infdb: InfDB,
-    vrt_path: Path,
-    output_path: Path,
-) -> Path | None:
-    """Build one consolidated GeoTIFF with a 9-level overview pyramid covering the whole scope.
-
-    QGIS cannot render the full-resolution mosaic when zoomed out, and the internal
-    overviews of the individual COG tiles do not help: at that zoom the cost is
-    opening every source tile, not reading pixels. Collapsing the mosaic into a
-    single file with a deep gdaladdo pyramid removes that cost while keeping full
-    detail available on zoom-in. Measured on the Neuburg/Munich scope (488 tiles):
-    full-extent read drops from ~2500 ms to ~50 ms.
-    """
-    log = infdb.get_worker_logger()
-
-    output_path.unlink(missing_ok=True)
-
-    rc = utils.do_cmd(
-        infdb,
-        [
-            "gdalwarp",
-            "-overwrite",
-            "-of",
-            "GTiff",
-            "-co",
-            "TILED=YES",
-            "-co",
-            "COMPRESS=DEFLATE",
-            "-co",
-            "PREDICTOR=2",
-            "-co",
-            "BIGTIFF=YES",
-            "-co",
-            "NUM_THREADS=ALL_CPUS",
-            "-srcnodata",
-            "-9999",
-            "-dstnodata",
-            "-9999",
-            "-multi",
-            "-wo",
-            "NUM_THREADS=ALL_CPUS",
-            str(vrt_path),
-            str(output_path),
-        ],
-    )
-
-    if rc != 0:
-        log.error("DGM1 COG OUTDB: consolidated overview generation failed.")
-        return None
-
-    if not output_path.exists() or output_path.stat().st_size == 0:
-        log.warning("DGM1 COG OUTDB: consolidated overview is empty.")
-        return None
-
-    log.info("DGM1 COG OUTDB: building overview pyramid (gdaladdo 9 levels).")
-
-    rc = utils.do_cmd(
-        infdb,
-        [
-            "gdaladdo",
-            "-r",
-            "average",
-            str(output_path),
-            "2", "4", "8", "16", "32", "64", "128", "256", "512",
-        ],
-    )
-
-    if rc != 0:
-        log.error("DGM1 COG OUTDB: gdaladdo pyramid build failed.")
-        return None
-
-    return output_path
+    return sorted(set(outputs))
 
 
-# ====================================================================================
-# MAIN ORCHESTRATION - Entry point that coordinates all dataset loaders
-# ====================================================================================
-
-
-def load(infdb: InfDB) -> bool:
-    """Main entry point for loading OpenData Bavaria datasets."""
+def _build_consolidated_overview(infdb: InfDB, vrt_path: Path, output_path: Path) -> Path:
+    """Build and atomically publish the scope-wide overview GeoTIFF."""
+    temporary = output_path.with_suffix(output_path.suffix + ".partial")
+    temporary.unlink(missing_ok=True)
     try:
-        log = infdb.get_worker_logger()
-
-        # Early exit if this module is disabled
-        if not utils.if_active("opendata_bavaria", infdb):
-            return True
-
-        # -------------------- Enable PostGIS Extensions --------------------
-        # PostGIS raster needed for DGM1 elevation data
-        with infdb.connect() as db:
-            db.execute_query("CREATE EXTENSION IF NOT EXISTS postgis_raster SCHEMA public CASCADE;")
-            log.info("PostGIS raster extension enabled")
-
-        # -------------------- Configuration Setup --------------------
-        # Get base directory for downloaded/processed files
-        base_path = Path(
-            infdb.get_config_path(
-                [infdb.get_toolname(), "sources", "opendata_bavaria", "path", "base"],
-                type="loader",
-            )
+        rc = utils.do_cmd(
+            infdb,
+            [
+                "gdalwarp", "-overwrite", "-of", "GTiff",
+                "-co", "TILED=YES", "-co", "COMPRESS=DEFLATE",
+                "-co", "PREDICTOR=2", "-co", "BIGTIFF=YES",
+                "-co", "NUM_THREADS=ALL_CPUS", "-srcnodata", "-9999",
+                "-dstnodata", "-9999", "-multi", "-wo",
+                "NUM_THREADS=ALL_CPUS", str(vrt_path), str(temporary),
+            ],
         )
-        base_path.mkdir(parents=True, exist_ok=True)
+        if rc != 0 or not temporary.is_file() or temporary.stat().st_size == 0:
+            raise RuntimeError("DGM1 consolidated overview generation failed")
 
-        # Read dataset configurations
-        datasets = infdb.get_config_value([infdb.get_toolname(), "sources", "opendata_bavaria", "datasets"]) or {}
-
-        # -------------------- Database Connection Parameters --------------------
-        db_params = infdb.get_db_parameters_dict()
-        pgurl = (
-            f"postgresql://{db_params['user']}:{db_params['password']}"
-            f"@{db_params['host']}:{db_params['exposed_port']}/{db_params['db']}"
+        rc = utils.do_cmd(
+            infdb,
+            [
+                "gdaladdo", "-r", "average", str(temporary),
+                "2", "4", "8", "16", "32", "64", "128", "256", "512",
+            ],
         )
-        target_epsg = db_params["epsg"]
-
-        # -------------------- Load DGM1 (Digital Terrain Model) --------------------
-        dgm1_cfg = datasets.get("gelaendemodell_1m", {})
-        if dgm1_cfg.get("status") == "active":
-            _load_dgm1(infdb, base_path, target_epsg)
-
-        # -------------------- Load TN (Land Use) --------------------
-        tn_cfg = datasets.get("tatsaechliche_nutzung", {})
-        if tn_cfg.get("status") == "active":
-            _load_tatsaechliche_nutzung(infdb, tn_cfg, base_path, pgurl, target_epsg)
-
-        log.info("OpenData Bavaria: complete.")
-        return True
-
-    except Exception as err:
-        log.exception(f"An error occurred in OpenData Bavaria loader: {str(err)}")
-        sys.exit(1)
+        if rc != 0:
+            raise RuntimeError("DGM1 overview pyramid generation failed")
+        os.replace(temporary, output_path)
+        return output_path
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
-# ====================================================================================
-# DGM1 LOADER - Digital Terrain Model (Elevation Raster Data)
-# COG VERSION: download selected tiles, convert them to COGs, register them out-of-db
-# ====================================================================================
-
-
-
-
-def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
-    """Load Bavaria DGM1 as persistent COG files registered out-of-db in PostGIS.
-
-    Workflow:
-      * resolve required DGM1 tile URLs for the active scopes
-      * select downloaded TIFF files belonging to the current URL list
-      * convert each selected TIFF to a persistent COG file
-      * reuse existing non-empty COG files on subsequent runs
-      * build one persistent VRT from the current scope's COG files for direct QGIS use
-      * register only the current scope's COG files directly with raster2pgsql -R
-      * create no PostGIS overview tables
-      * validate the main out-of-db raster table
-    """
-
-    log = infdb.get_worker_logger()
-
-    # ---------- 1. Read configuration ----------
-    source_cfg = [infdb.get_toolname(), "sources", "opendata_bavaria"]
-    dgm1_cfg = source_cfg + ["datasets", "gelaendemodell_1m"]
-
-    schema = infdb.get_config_value(source_cfg + ["schema"])
-    table_base = infdb.get_config_value(dgm1_cfg + ["table_name"])
-    source_srid = int(infdb.get_config_value(dgm1_cfg + ["srid"]))
-
-    # Unset (or 1m) means: keep the native DGM1 resolution and skip resampling.
-    configured_res = infdb.get_config_value(dgm1_cfg + ["target_resolution"])
+def _dgm1_config(infdb: InfDB, base_path: Path) -> dict[str, Any]:
+    root = [infdb.get_toolname(), "sources", LOADER_NAME]
+    path = root + ["datasets", DGM1_NAME]
+    configured_res = infdb.get_config_value(path + ["target_resolution"])
     target_res = float(configured_res) if configured_res else None
     if target_res == 1.0:
         target_res = None
 
-    log.info(
-        "DGM1 COG OUTDB: schema=%s table=%s srid=%s target_res=%s",
-        schema,
-        table_base,
-        source_srid,
-        f"{target_res:g}m" if target_res else "native 1m",
-    )
-
-    # ---------- 2. Working directories ----------
-    dgm1_base_dir = base_path / "gelaendemodell_1m"
-    dgm1_base_dir.mkdir(parents=True, exist_ok=True)
-
-    # Persistent COG files remain available because PostGIS stores their paths.
-    # The resolution is part of the directory name: the worker reuses any existing
-    # output file, so a shared directory would silently mix resolutions across runs.
-    cog_dir = dgm1_base_dir / (f"cogs_{target_res:g}m" if target_res else "cogs")
-    cog_dir.mkdir(parents=True, exist_ok=True)
-
-    # ---------- 3. Read tiled download config ----------
-    dgm1_region_cfg = {
-        "status": infdb.get_config_value(dgm1_cfg + ["status"]),
-        "state_prefix": infdb.get_config_value(dgm1_cfg + ["state_prefix"]),
-        "base_url": infdb.get_config_value(dgm1_cfg + ["base_url"]),
-        "tile_size_m": infdb.get_config_value(dgm1_cfg + ["tile_size_m"]),
-        "filename_template": infdb.get_config_value(dgm1_cfg + ["filename_template"]),
+    work_dir = base_path / DGM1_NAME
+    cog_dir = work_dir / (f"cogs_{target_res:g}m" if target_res else "cogs")
+    return {
+        "name": DGM1_NAME,
+        "schema": str(infdb.get_config_value(root + ["schema"])),
+        "table": str(infdb.get_config_value(path + ["table_name"])),
+        "source_srid": int(infdb.get_config_value(path + ["srid"])),
+        "target_res": target_res,
+        "region": {
+            "status": infdb.get_config_value(path + ["status"]),
+            "state_prefix": infdb.get_config_value(path + ["state_prefix"]),
+            "base_url": infdb.get_config_value(path + ["base_url"]),
+            "tile_size_m": infdb.get_config_value(path + ["tile_size_m"]),
+            "filename_template": infdb.get_config_value(path + ["filename_template"]),
+        },
+        "work_dir": work_dir,
+        "cog_dir": cog_dir,
+        "state_file": work_dir / "import_state.json",
+        "url_manifest": work_dir / "dgm1_urls.json",
+        "download_manifest": work_dir / "dgm1_downloads.json",
+        "cog_manifest": work_dir / "dgm1_cogs.json",
+        "url_list": work_dir / "dgm1_aria2_urls.txt",
+        "file_list": work_dir / "dgm1_scope_cog_files.txt",
+        "vrt": work_dir / "dgm1_scope_cogs.vrt",
+        "overview": work_dir / f"dgm1_overview_{target_res or 1:g}m.tif",
     }
 
-    # ---------- 4. Resolve all intersecting DGM1 tile URLs ----------
-    urls = _build_urls_for_region("DGM1 Bavaria", dgm1_region_cfg, infdb, log)
+
+def _setup_dgm1(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    cfg["work_dir"].mkdir(parents=True, exist_ok=True)
+    cfg["cog_dir"].mkdir(parents=True, exist_ok=True)
+    with infdb.connect() as db:
+        db.execute_query("CREATE EXTENSION IF NOT EXISTS postgis_raster SCHEMA public CASCADE;")
+
+
+def _download_dgm1(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    """Resolve the scope and resume all available DGM1 tile transfers with aria2."""
+    logger = infdb.get_worker_logger()
+    current_fingerprint = _fingerprint(cfg["region"])
+    urls: list[str]
+
+    if cfg["url_manifest"].is_file():
+        saved = _read_json(cfg["url_manifest"])
+        if saved.get("config_fingerprint") == current_fingerprint:
+            urls = saved["urls"]
+        else:
+            urls = []
+    else:
+        urls = []
 
     if not urls:
-        log.warning("DGM1 COG OUTDB: no Bavaria tiles resolved for the active scopes; skipping.")
-        return
-
-    urls = sorted(set(urls))
-    log.info("DGM1 COG OUTDB: %d unique tiles resolved.", len(urls))
-
-    # ---------- 5. Download all tiles once ----------
-    utils.download_aria2c_many(infdb, urls, output_dir=str(dgm1_base_dir))
-
-    # ---------- 6. Collect only downloaded TIFF tiles from current URL list ----------
-    tile_paths: list[Path] = []
-    missing_tile_paths: list[Path] = []
-
-    for url in urls:
-        tile_path = dgm1_base_dir / Path(url).name
-
-        if tile_path.exists() and tile_path.is_file() and tile_path.suffix.lower() in [".tif", ".tiff"]:
-            tile_paths.append(tile_path)
-        else:
-            missing_tile_paths.append(tile_path)
-
-    tile_paths = sorted(set(tile_paths))
-
-    if missing_tile_paths:
-        # Grid cells that touch the state boundary but hold no data are expected
-        # to be absent, so a missing tile must not abort the run.
-        log.warning(
-            "DGM1 COG OUTDB: %d expected TIFF files are missing. First missing file: %s",
-            len(missing_tile_paths),
-            missing_tile_paths[0],
+        urls = sorted(set(_build_urls_for_region("DGM1 Bavaria", cfg["region"], infdb, logger)))
+        if not urls:
+            raise RuntimeError("No DGM1 URLs resolved for the active scope")
+        _write_json(
+            cfg["url_manifest"],
+            {"config_fingerprint": current_fingerprint, "urls": urls},
         )
 
-    if not tile_paths:
-        log.warning("DGM1 COG OUTDB: no expected .tif files found; skipping.")
-        return
+    filenames = [Path(urlparse(url).path).name for url in urls]
+    if any(not filename for filename in filenames):
+        raise ValueError("A DGM1 URL has no filename")
+    if len(filenames) != len(set(filenames)):
+        raise ValueError("DGM1 URLs contain duplicate destination filenames")
 
-    log.info("DGM1 COG OUTDB: %d raster tiles selected for COG conversion.", len(tile_paths))
+    _write_file_list(urls, cfg["url_list"])
+    cmd = [
+        "aria2c", "-c", "--allow-overwrite=false", "--auto-file-renaming=false",
+        "--auto-save-interval=5", "--summary-interval=60",
+        "--console-log-level=warn", "--max-file-not-found=1",
+        "-x", "8", "-s", "8", "-d", str(cfg["work_dir"]),
+        "-i", str(cfg["url_list"]),
+    ]
+    rc = utils.do_cmd(infdb, cmd)
 
-    # ---------- 7. Convert selected TIFF files to persistent COG files ----------
-    cog_paths = _convert_dgm1_tiles_to_cogs_in_parallel(
-        infdb=infdb,
-        tile_paths=tile_paths,
-        cog_dir=cog_dir,
-        batch_size=200,
-        processes=utils.get_number_processes(infdb),
-        target_res=target_res,
+    # aria2 documents 3/4 as missing-resource outcomes. Boundary cells without
+    # published raster data are expected, but all other errors remain fatal.
+    if rc not in (0, 3, 4):
+        raise RuntimeError(f"DGM1 aria2 download failed with return code {rc}")
+
+    complete: list[str] = []
+    missing: list[str] = []
+    partial: list[str] = []
+    for url, filename in zip(urls, filenames):
+        target = cfg["work_dir"] / filename
+        control = Path(str(target) + ".aria2")
+        if target.is_file() and target.stat().st_size > 0 and not control.exists():
+            complete.append(str(target))
+        elif control.exists():
+            partial.append(str(target))
+        else:
+            missing.append(url)
+
+    if partial:
+        raise RuntimeError(
+            f"DGM1 download left {len(partial)} resumable transfer(s); first: {partial[0]}"
+        )
+    if not complete:
+        raise RuntimeError("DGM1 download produced no complete TIFF files")
+
+    _write_json(
+        cfg["download_manifest"],
+        {"urls": urls, "complete_files": complete, "missing_urls": missing},
+    )
+    logger.info(
+        "DGM1 download selected %d complete tiles; %d boundary URLs were unavailable.",
+        len(complete), len(missing),
     )
 
+
+def _modify_dgm1(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    manifest = _read_json(cfg["download_manifest"])
+    tile_paths = [Path(path) for path in manifest["complete_files"]]
+    invalid = [path for path in tile_paths if not path.is_file() or path.stat().st_size == 0]
+    if invalid:
+        raise FileNotFoundError(f"DGM1 source tile is missing: {invalid[0]}")
+
+    cog_paths = _convert_dgm1_tiles_to_cogs_in_parallel(
+        infdb,
+        tile_paths,
+        cfg["cog_dir"],
+        processes=utils.get_number_processes(infdb),
+        target_res=cfg["target_res"],
+    )
     if not cog_paths:
-        log.warning("DGM1 COG OUTDB: no COG files created; skipping import.")
-        return
+        raise RuntimeError("DGM1 COG conversion produced no files")
 
-    # cog_paths contains only files corresponding to URLs resolved for the active scopes.
-    # Older COG files from previous scopes may remain in cog_dir, but they are not imported.
-    cog_paths = sorted(set(cog_paths))
-    log.info("DGM1 COG OUTDB: %d COG files selected for registration.", len(cog_paths))
-
-    try:
-        size_mb = sum(p.stat().st_size for p in cog_paths) / 1_000_000
-        log.info("DGM1 COG OUTDB: selected COG data size %.1f MB", size_mb)
-    except FileNotFoundError:
-        log.error("DGM1 COG OUTDB: one or more selected COG files are missing.")
-        return
-
-    # ---------- 8. Build a persistent scope-specific VRT for direct QGIS use ----------
-    file_list_path = dgm1_base_dir / "dgm1_scope_cog_files.txt"
-    vrt_path = dgm1_base_dir / "dgm1_scope_cogs.vrt"
-
-    _write_file_list(cog_paths, file_list_path)
-
+    _write_file_list(cog_paths, cfg["file_list"])
+    temporary_vrt = cfg["vrt"].with_suffix(".vrt.partial")
+    temporary_vrt.unlink(missing_ok=True)
     rc = utils.do_cmd(
         infdb,
         [
-            "gdalbuildvrt",
-            "-overwrite",
-            "-srcnodata",
-            "-9999",
-            "-vrtnodata",
-            "-9999",
-            "-input_file_list",
-            str(file_list_path),
-            str(vrt_path),
+            "gdalbuildvrt", "-overwrite", "-srcnodata", "-9999",
+            "-vrtnodata", "-9999", "-input_file_list", str(cfg["file_list"]),
+            str(temporary_vrt),
         ],
     )
+    if rc != 0 or not temporary_vrt.is_file() or temporary_vrt.stat().st_size == 0:
+        temporary_vrt.unlink(missing_ok=True)
+        raise RuntimeError("DGM1 failed to build its scope VRT")
+    os.replace(temporary_vrt, cfg["vrt"])
 
-    if rc != 0:
-        raise RuntimeError("DGM1 COG OUTDB: failed to build VRT from selected COG files.")
-
-    if not vrt_path.exists() or vrt_path.stat().st_size == 0:
-        raise RuntimeError("DGM1 COG OUTDB: generated VRT is empty.")
-
-    log.info("DGM1 COG OUTDB: persistent QGIS VRT created: %s", vrt_path)
-
-    # ---------- 8b. Build the consolidated overview used for zoomed-out rendering ----------
-    res_label = target_res if target_res else 1.0
-    overview_path = dgm1_base_dir / f"dgm1_overview_{res_label:g}m.tif"
-
-    log.info(
-        "DGM1 COG OUTDB: building consolidated overview from %d COG files.",
-        len(cog_paths),
+    overview: str | None = None
+    try:
+        overview = str(_build_consolidated_overview(infdb, cfg["vrt"], cfg["overview"]))
+    except Exception as err:
+        # Preserve the old behavior: the full-resolution VRT and PostGIS import
+        # remain useful even if the optional zoomed-out QGIS overview fails.
+        infdb.get_worker_logger().warning(
+            "DGM1 consolidated overview could not be built: %s", err
+        )
+    _write_json(
+        cfg["cog_manifest"],
+        {
+            "source_files": [str(path) for path in tile_paths],
+            "cog_files": [str(path) for path in cog_paths],
+            "vrt": str(cfg["vrt"]),
+            "overview": overview,
+        },
     )
 
-    overview_path = _build_consolidated_overview(
-        infdb=infdb,
-        vrt_path=vrt_path,
-        output_path=overview_path,
-    )
 
-    if overview_path:
-        log.info(
-            "DGM1 COG OUTDB: consolidated overview created: %s (%.1f MB)",
-            overview_path,
-            overview_path.stat().st_size / 1_000_000,
-        )
-        log.info(
-            "DGM1 COG OUTDB: add this file to QGIS as the zoomed-out layer; "
-            "use the full-resolution mosaic only below a scale threshold."
-        )
-    else:
-        log.warning(
-            "DGM1 COG OUTDB: no consolidated overview available; "
-            "zoomed-out QGIS rendering will be slow."
-        )
-
-    # ---------- 9. Drop the previous table and legacy overview tables ----------
-    target_table = f"{schema}.{table_base}"
-
+def _clean_dgm1_database(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    schema = _assert_identifier(cfg["schema"], "schema")
+    table = _assert_identifier(cfg["table"], "table")
     with infdb.connect() as db:
-        db.execute_query(f"DROP TABLE IF EXISTS {target_table} CASCADE;")
-
-        # Remove overview tables left behind by the previous VRT-based implementation.
-        # The new COG implementation does not create overview tables.
+        db.execute_query(f'DROP TABLE IF EXISTS "{schema}"."{table}" CASCADE;')
         for factor in (4, 8, 16):
             db.execute_query(
-                f"DROP TABLE IF EXISTS {schema}.o_{factor}_{table_base} CASCADE;"
+                f'DROP TABLE IF EXISTS "{schema}"."o_{factor}_{table}" CASCADE;'
             )
 
-    # ---------- 10. Register selected COG files directly as out-of-db rasters ----------
-    pgurl = utils._pg_connstring_for_psql(infdb)
-    psql_cmd = f'psql --no-psqlrc -q -v ON_ERROR_STOP=1 -X "{pgurl}"'
 
-    # All paths cannot go on one command line: statewide Bavaria is ~70k tiles, which
-    # is ~5.5 MB of arguments against an ARG_MAX of 2 MB. Register in chunks instead,
-    # and add index/constraints once at the end rather than per chunk.
-    registration_chunk_size = 500
-    path_chunks = _chunk_list(cog_paths, registration_chunk_size)
+def _import_dgm1(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    logger = infdb.get_worker_logger()
+    schema = _assert_identifier(cfg["schema"], "schema")
+    table = _assert_identifier(cfg["table"], "table")
+    manifest = _read_json(cfg["cog_manifest"])
+    cog_paths = [Path(path) for path in manifest["cog_files"]]
+    invalid = [path for path in cog_paths if not path.is_file() or path.stat().st_size == 0]
+    if invalid:
+        raise FileNotFoundError(f"DGM1 COG is missing: {invalid[0]}")
 
-    log.info(
-        "DGM1 COG OUTDB: registering %d COG files with raster2pgsql -R into %s in %d chunk(s).",
-        len(cog_paths),
-        target_table,
-        len(path_chunks),
+    _clean_dgm1_database(infdb, cfg)
+    target = f"{schema}.{table}"
+    db_params = infdb.get_db_parameters_dict()
+    db_env = os.environ.copy()
+    db_env["PGPASSWORD"] = str(db_params["password"])
+    psql = " ".join(
+        [
+            "psql", "--no-psqlrc", "-q", "-v", "ON_ERROR_STOP=1", "-X",
+            "-h", shlex.quote(str(db_params["host"])),
+            "-p", shlex.quote(str(db_params["exposed_port"])),
+            "-U", shlex.quote(str(db_params["user"])),
+            "-d", shlex.quote(str(db_params["db"])),
+        ]
     )
+    chunks = _chunk_list(cog_paths, 500)
 
-    for chunk_idx, chunk in enumerate(path_chunks, start=1):
-        quoted_cog_paths = " ".join(shlex.quote(str(path)) for path in chunk)
-        append_flag = "" if chunk_idx == 1 else "-a "
+    for index, chunk in enumerate(chunks, start=1):
+        paths = " ".join(shlex.quote(str(path)) for path in chunk)
+        append = "" if index == 1 else "-a "
+        pipeline = (
+            f"raster2pgsql -q -s {cfg['source_srid']} -R -F {append}"
+            f"-t auto -N -9999 {paths} {shlex.quote(target)} | {psql}"
+        )
+        if utils.do_cmd(infdb, pipeline, shell=True, env=db_env) != 0:
+            raise RuntimeError(f"DGM1 registration failed for chunk {index}/{len(chunks)}")
+        if index % 10 == 0 or index == len(chunks):
+            logger.info("DGM1 registered %d/%d chunks.", index, len(chunks))
 
-        import_pipeline = (
-            f"raster2pgsql "
-            f"-q "
-            f"-s {source_srid} "
-            f"-R "
-            f"-F "
-            f"{append_flag}"
-            f"-t auto "
-            f"-N -9999 "
-            f"{quoted_cog_paths} "
-            f"{target_table} | {psql_cmd}"
+    with infdb.connect() as db:
+        db.execute_query(
+            f"SELECT AddRasterConstraints('{schema}'::name, '{table}'::name, 'rast'::name);"
+        )
+        db.execute_query(
+            f'CREATE INDEX IF NOT EXISTS "{table}_rast_gix" '
+            f'ON "{schema}"."{table}" USING GIST (ST_ConvexHull(rast));'
+        )
+        db.execute_query(f'ANALYZE "{schema}"."{table}";')
+        db.execute_query(
+            f'SELECT COUNT(*), SUM(ST_Count(rast, 1, TRUE)) FROM "{schema}"."{table}";'
         )
 
-        rc = utils.do_cmd(infdb, import_pipeline, shell=True)
 
-        if rc != 0:
-            raise RuntimeError(
-                f"DGM1 COG OUTDB: raster2pgsql -R import failed for chunk "
-                f"{chunk_idx}/{len(path_chunks)}."
-            )
+def _clean_all_dgm1(infdb: InfDB, cfg: dict[str, Any], state: ImportState) -> None:
+    logger = infdb.get_worker_logger()
+    logger.info("Cleaning all DGM1 database and local outputs.")
+    _clean_dgm1_database(infdb, cfg)
+    state.reset(remove_file=True)
+    if cfg["work_dir"].exists():
+        shutil.rmtree(cfg["work_dir"])
 
-        if chunk_idx % 10 == 0 or chunk_idx == len(path_chunks):
-            log.info(
-                "DGM1 COG OUTDB: registered %d/%d chunks.",
-                chunk_idx,
-                len(path_chunks),
-            )
 
-    finalize_sql = f"""
-        SELECT AddRasterConstraints('{schema}'::name, '{table_base}'::name, 'rast'::name);
+# ---------------------------------------------------------------------------
+# TN helpers and stages
+# ---------------------------------------------------------------------------
 
-        CREATE INDEX IF NOT EXISTS {table_base}_rast_gix
-        ON {target_table}
-        USING GIST (ST_ConvexHull(rast));
 
-        ANALYZE {target_table};
-    """
-
-    rc = utils.do_cmd(infdb, f'{psql_cmd} -c "{finalize_sql}"', shell=True)
-
-    if rc != 0:
-        raise RuntimeError("DGM1 COG OUTDB: constraint/index creation failed.")
-
-    log.info("DGM1 COG OUTDB: direct raster2pgsql -R import finished.")
-
-    # ---------- 11. Validate raster metadata ----------
-    metadata_sql = f"""
-        SELECT
-            r_table_name,
-            srid,
-            scale_x,
-            scale_y,
-            blocksize_x,
-            blocksize_y,
-            same_alignment,
-            regular_blocking,
-            num_bands,
-            pixel_types,
-            nodata_values,
-            out_db
-        FROM raster_columns
-        WHERE r_table_schema = '{schema}'
-          AND r_table_name = '{table_base}';
-    """
-
-    log.info("DGM1 COG OUTDB: checking raster_columns metadata for the main table.")
-    rc = utils.do_cmd(
-        infdb,
-        f'{psql_cmd} -c "{metadata_sql}"',
-        shell=True,
-    )
-
-    if rc != 0:
-        raise RuntimeError("DGM1 COG OUTDB: raster_columns metadata query failed.")
-
-    # ---------- 12. Validate that PostgreSQL can read the COG rasters ----------
-    read_validation_sql = f"""
-        SELECT
-            COUNT(*) AS raster_count,
-            MIN(ST_Width(rast)) AS min_width,
-            MAX(ST_Width(rast)) AS max_width,
-            MIN(ST_Height(rast)) AS min_height,
-            MAX(ST_Height(rast)) AS max_height,
-            MIN(ST_ScaleX(rast)) AS min_scalex,
-            MAX(ST_ScaleX(rast)) AS max_scalex,
-            MIN(ST_ScaleY(rast)) AS min_scaley,
-            MAX(ST_ScaleY(rast)) AS max_scaley,
-            SUM(ST_Count(rast, 1, TRUE)) AS valid_pixels
-        FROM {target_table};
-    """
-
-    log.info("DGM1 COG OUTDB: validating that PostgreSQL can read the registered COG rasters.")
-    rc = utils.do_cmd(
-        infdb,
-        f'{psql_cmd} -c "{read_validation_sql}"',
-        shell=True,
-    )
-
-    if rc != 0:
-        raise RuntimeError(
-            "DGM1 COG OUTDB: PostgreSQL could not read the registered out-of-db COG rasters. "
-            "Check that the DB container can read the COG paths and that out-db raster access is enabled."
+def _get_gpkg_layers(gpkg: Path) -> list[str]:
+    """List layer names in a GeoPackage using structured output when available."""
+    try:
+        output = subprocess.check_output(
+            ["ogrinfo", "-ro", "-q", "-json", str(gpkg)], text=True
         )
+        data = json.loads(output)
+        return [layer["name"] for layer in data.get("layers", []) if layer.get("name")]
+    except Exception:
+        output = subprocess.check_output(
+            ["ogrinfo", "-ro", "-q", str(gpkg)],
+            text=True,
+            stderr=subprocess.STDOUT,
+        )
+        return [
+            line.split(":", 1)[1].split("(", 1)[0].strip()
+            for line in output.splitlines()
+            if ":" in line and "(" in line
+        ]
 
-    log.info("DGM1 COG OUTDB: PostgreSQL successfully read the registered COG rasters.")
 
-    # ---------- 13. Show the first few registered COG paths ----------
-    path_check_sql = f"""
-        SELECT
-            rid,
-            filename,
-            ST_BandPath(rast, 1) AS registered_path,
-            ST_Width(rast) AS width,
-            ST_Height(rast) AS height,
-            ST_ScaleX(rast) AS scalex,
-            ST_ScaleY(rast) AS scaley
-        FROM {target_table}
-        ORDER BY rid
-        LIMIT 10;
-    """
+def _tn_config(infdb: InfDB, base_path: Path) -> dict[str, Any]:
+    root = [infdb.get_toolname(), "sources", LOADER_NAME]
+    path = root + ["datasets", TN_NAME]
+    work_dir = base_path / TN_NAME
+    url = str(infdb.get_config_value(path + ["url"]))
+    filename = Path(urlparse(url).path).name or "Nutzung_kreis.gpkg"
+    dataset_cfg = infdb.get_config_value(root + ["datasets"]) or {}
+    raw = dataset_cfg.get(TN_NAME, {})
+    return {
+        "name": TN_NAME,
+        "schema": str(raw.get("schema") or infdb.get_config_value(root + ["schema"])),
+        "table": str(infdb.get_config_value(path + ["table_name"])),
+        "url": url,
+        "work_dir": work_dir,
+        "gpkg": work_dir / filename,
+        "state_file": work_dir / "import_state.json",
+        "layer_manifest": work_dir / "tn_layers.json",
+    }
 
-    log.info("DGM1 COG OUTDB: checking the first registered COG paths.")
-    rc = utils.do_cmd(
-        infdb,
-        f'{psql_cmd} -c "{path_check_sql}"',
-        shell=True,
+
+def _setup_tn(cfg: dict[str, Any]) -> None:
+    cfg["work_dir"].mkdir(parents=True, exist_ok=True)
+
+
+def _download_tn(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    downloaded = utils.download_files(cfg["url"], str(cfg["work_dir"]), infdb)
+    if not downloaded:
+        raise RuntimeError("TN downloader returned no file")
+    actual = Path(downloaded[0])
+    if actual != cfg["gpkg"]:
+        raise RuntimeError(f"TN downloader returned unexpected path: {actual}")
+    if not actual.is_file() or actual.stat().st_size == 0:
+        raise RuntimeError(f"TN GeoPackage is missing or empty: {actual}")
+
+
+def _modify_tn(cfg: dict[str, Any]) -> None:
+    layers = _get_gpkg_layers(cfg["gpkg"])
+    if not layers:
+        raise RuntimeError(f"TN GeoPackage contains no layers: {cfg['gpkg']}")
+    _write_json(
+        cfg["layer_manifest"],
+        {
+            "gpkg": str(cfg["gpkg"]),
+            "size": cfg["gpkg"].stat().st_size,
+            "layers": layers,
+        },
     )
 
-    if rc != 0:
-        log.warning("DGM1 COG OUTDB: could not inspect registered COG paths.")
 
-    log.info("DGM1 COG OUTDB: COG-based out-of-db import finished successfully.")
+def _clean_tn_database(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    utils.clean_target(
+        infdb,
+        schema=_assert_identifier(cfg["schema"], "schema"),
+        target=_assert_identifier(cfg["table"], "table"),
+        target_type="table",
+        cascade=True,
+    )
 
 
-# ====================================================================================
-# LAND USE (TN) LOADER - Vector Polygon Data for Actual Land Usage
-# ====================================================================================
+def _normalise_view_suffix(value: str) -> str:
+    substitutions = {
+        "und ": "", " ": "_", "-": "", "/": "_",
+        "Ã¤": "ae", "Ã¶": "oe", "Ã¼": "ue", "ÃŸ": "ss", ",": "",
+        "Ã„": "Ae", "Ã–": "Oe", "Ãœ": "Ue",
+    }
+    result = value
+    for old, new in substitutions.items():
+        result = result.replace(old, new)
+    result = re.sub(r"[^A-Za-z0-9_]", "", result).strip("_").lower()
+    return result or "unbekannt"
 
 
-def _load_tatsaechliche_nutzung(infdb: InfDB, cfg: dict, base_path: Path, pgurl: str, target_epsg: int):
-    """Loads land use (TN) from Nutzung_kreis.gpkg into PostGIS."""
+def _tn_view_name(table: str, nutzart: str, used: set[str]) -> str:
+    base = f"{table}_{_normalise_view_suffix(nutzart)}"
+    candidate = base[:63]
+    if candidate in used or len(base) > 63:
+        digest = hashlib.sha1(nutzart.encode("utf-8")).hexdigest()[:8]
+        candidate = f"{base[:54]}_{digest}"
+    if candidate in used:
+        raise RuntimeError(f"TN view-name collision for {nutzart!r}")
+    used.add(candidate)
+    return candidate
 
-    url = cfg["url"]
-    schema = cfg.get("schema", "opendata")
-    table = cfg.get("table_name", "tatsaechliche_nutzung")
 
-    tn_dir = base_path / "tatsaechliche_nutzung"
-    tn_dir.mkdir(parents=True, exist_ok=True)
-    gpkg_path = tn_dir / "Nutzung_kreis.gpkg"
+def _import_tn(infdb: InfDB, cfg: dict[str, Any], target_epsg: int) -> None:
+    logger = infdb.get_worker_logger()
+    schema = _assert_identifier(cfg["schema"], "schema")
+    table = _assert_identifier(cfg["table"], "table")
+    manifest = _read_json(cfg["layer_manifest"])
+    layers = manifest["layers"]
 
-    # ==================== 2. DOWNLOAD GPKG ====================
-    # Check if we have a valid cached copy (> 1GB indicates complete download)
-    if gpkg_path.exists() and gpkg_path.stat().st_size > 1_000_000_000:
-        log.info(f"TN: using existing {gpkg_path.stat().st_size / 1e9:.1f} GB GPKG")
-    else:
-        log.info(f"TN: downloading TN dataset from {url}")
-        utils.download_aria2c(
-            infdb=infdb,
-            url=url,
-            output_dir=tn_dir,
-            output_filename="Nutzung_kreis.gpkg",
-            connections=4,
-            max_connection_per_server=4,
-        )
-
-    # ==================== 3. SCHEMA SETUP ====================
-    # Ensure target schema exists in database
-    engine = infdb.get_db_engine()
-
-    with engine.connect() as conn:
-        conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema};"))
-        conn.commit()
-
-    # ==================== 4. SCOPE GEOMETRY CHECK ====================
-    # Verify we have a scope polygon for spatial filtering
-    clip_wkt, _, _ = utils.get_clip_geometry(target_crs=target_epsg, infdb=infdb, state_prefix="09")
+    if not cfg["gpkg"].is_file() or cfg["gpkg"].stat().st_size != manifest["size"]:
+        raise RuntimeError("TN GeoPackage no longer matches its layer manifest")
+    clip_wkt, _, _ = utils.get_clip_geometry(
+        target_crs=target_epsg,
+        infdb=infdb,
+        state_prefix="09",
+    )
     if not clip_wkt:
-        log.warning("TN: No scope geometry found; skipping TN import.")
-        return
-    else:
-        log.info("TN: scope geometry available will use it for spatial filtering via ogr2ogr.")
+        raise RuntimeError("TN scope geometry is unavailable")
 
-    # ==================== 5. LAYER DISCOVERY ====================
-    # Enumerate all thematic layers in the GeoPackage
-    layer_names = _get_gpkg_layers(gpkg_path)
-    if not layer_names:
-        raise RuntimeError(f"TN: no layers found in {gpkg_path}")
-
-    log.info(f"TN: Nutzung_kreis.gpkg contains {len(layer_names)} layers.")
-
-    # ==================== 6. IMPORT ALL LAYERS INTO ONE TABLE ====================
-    # Import all thematic layers from the GeoPackage into a single target table.
-    # Spatial filtering by scope is handled inside utils.import_layers.
-    log.info(
-        "TN: importing all %d layers into %s.%s (clipped to scope)...",
-        len(layer_names),
-        schema,
-        table,
-    )
-
-    # Map every source layer name to the same destination table name
-    dest_names = [table] * len(layer_names)
+    _clean_tn_database(infdb, cfg)
+    with infdb.connect() as db:
+        db.execute_query(f'CREATE SCHEMA IF NOT EXISTS "{schema}";')
 
     utils.import_layers(
-        input_file=str(gpkg_path),
-        layers=layer_names,  # all source layers at once
+        input_file=str(cfg["gpkg"]),
+        layers=layers,
         schema=schema,
         infdb=infdb,
-        layer_names=dest_names,  # each layer -> same table
-        scope=True,  # apply scope clipping
-        overwrite=True,  # overwrite existing table before import
+        layer_names=[table] * len(layers),
+        scope=True,
+        overwrite=True,
     )
-    # ==================== 7. Create Views ====================
-    # Create vies for each nutzart to simplify querying. Each view filters the main table for one nutzart.
-    nutzart_name_dict = {"und ": "", " ": "_", "-": "", "/": "_", "ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", ",": ""}
-    
-    with engine.connect() as conn:
-        nutzarten = conn.execute(text(f"SELECT DISTINCT nutzart FROM {schema}.{table}")).scalars().all()
 
+    engine = infdb.get_db_engine()
+    with engine.begin() as connection:
+        nutzarten = connection.execute(
+            text(f'SELECT DISTINCT nutzart FROM "{schema}"."{table}" WHERE nutzart IS NOT NULL')
+        ).scalars().all()
+
+        used: set[str] = set()
         for nutzart in nutzarten:
-            nutzart_name = nutzart
-            for o_word, n_word in nutzart_name_dict.items():
-                nutzart_name = nutzart_name.replace(o_word, n_word)
-            
-            view_name = f"{table}_{nutzart_name}"
-            conn.execute(
-                text(
-                    f"""
-                    CREATE OR REPLACE VIEW {schema}.{view_name} AS
-                    SELECT *
-                    FROM {schema}.{table}
-                    WHERE nutzart = '{nutzart}';
-                    """
+            nutzart = str(nutzart)
+            view = _tn_view_name(table, nutzart, used)
+            # PostgreSQL does not permit a bind parameter in a stored view
+            # definition. Compile the value through SQLAlchemy's literal renderer.
+            literal_value = str(
+                literal(nutzart).compile(
+                    dialect=connection.dialect,
+                    compile_kwargs={"literal_binds": True},
                 )
             )
-        conn.commit()
+            connection.exec_driver_sql(
+                f'CREATE OR REPLACE VIEW "{schema}"."{view}" AS '
+                f'SELECT * FROM "{schema}"."{table}" WHERE nutzart = {literal_value}'
+            )
 
-    # ==================== 8. FINALIZATION ====================
-    # Get final row count and create spatial index if there is data
-    total_rows_imported = 0
-    with engine.connect() as conn:
-        try:
-            total_rows_imported = conn.execute(text(f"SELECT COUNT(*) FROM {schema}.{table}")).scalar() or 0
-        except Exception:
-            total_rows_imported = 0
-
-        if total_rows_imported > 0:
-            conn.execute(text(f"CREATE INDEX IF NOT EXISTS {table}_geom_gix ON {schema}.{table} USING GIST(geom);"))
-            conn.commit()
-
-    if total_rows_imported > 0:
-        log.info(
-            "TN: import finished for %s.%s. Total rows after import: %,d.",
-            schema,
-            table,
-            total_rows_imported,
+        total = connection.execute(
+            text(f'SELECT COUNT(*) FROM "{schema}"."{table}"')
+        ).scalar_one()
+        if total <= 0:
+            raise RuntimeError(f"TN imported no rows into {schema}.{table}")
+        connection.exec_driver_sql(
+            f'CREATE INDEX IF NOT EXISTS "{table}_geom_gix" '
+            f'ON "{schema}"."{table}" USING GIST (geom)'
         )
-    else:
-        log.warning("TN: no TN features were imported into %s.%s.", schema, table)
+
+    logger.info("TN imported %s rows into %s.%s.", f"{total:,}", schema, table)
+
+
+def _clean_all_tn(infdb: InfDB, cfg: dict[str, Any], state: ImportState) -> None:
+    logger = infdb.get_worker_logger()
+    logger.info("Cleaning all TN database and local outputs.")
+    _clean_tn_database(infdb, cfg)
+    state.reset(remove_file=True)
+    if cfg["work_dir"].exists():
+        shutil.rmtree(cfg["work_dir"])
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+
+def load(infdb: InfDB) -> bool:
+    """Load active OpenData Bavaria datasets using the staged import lifecycle.
+
+    The loader has three user-facing modes resolved by ``get_import_options``:
+    RESUME (default), OVERWRITE, and CLEAN. Each active sub-dataset has its own
+    state file and manifests; no additional YAML configuration is required.
+    """
+    logger = infdb.get_worker_logger()
+    if not utils.if_active(LOADER_NAME, infdb):
+        return True
+
+    try:
+        root = [infdb.get_toolname(), "sources", LOADER_NAME]
+        base_path = Path(infdb.get_config_path(root + ["path", "base"], type="loader"))
+        datasets = infdb.get_config_value(root + ["datasets"]) or {}
+        target_epsg = int(infdb.get_db_parameters_dict()["epsg"])
+
+        dgm1_raw = datasets.get(DGM1_NAME, {})
+        if dgm1_raw.get("status") == "active":
+            cfg = _dgm1_config(infdb, base_path)
+            _run_dataset_lifecycle(
+                infdb,
+                dataset_name=DGM1_NAME,
+                state_file=cfg["state_file"],
+                setup_fn=lambda: _setup_dgm1(infdb, cfg),
+                download_fn=lambda: _download_dgm1(infdb, cfg),
+                modify_fn=lambda: _modify_dgm1(infdb, cfg),
+                import_fn=lambda: _import_dgm1(infdb, cfg),
+                clean_all_fn=lambda state: _clean_all_dgm1(infdb, cfg, state),
+                download_resumable=True,
+            )
+
+        tn_raw = datasets.get(TN_NAME, {})
+        if tn_raw.get("status") == "active":
+            cfg = _tn_config(infdb, base_path)
+            _run_dataset_lifecycle(
+                infdb,
+                dataset_name=TN_NAME,
+                state_file=cfg["state_file"],
+                setup_fn=lambda: _setup_tn(cfg),
+                download_fn=lambda: _download_tn(infdb, cfg),
+                modify_fn=lambda: _modify_tn(cfg),
+                import_fn=lambda: _import_tn(infdb, cfg, target_epsg),
+                clean_all_fn=lambda state: _clean_all_tn(infdb, cfg, state),
+                download_resumable=True,
+            )
+
+        logger.info("OpenData Bavaria data loaded successfully.")
+        return True
+    except Exception as err:
+        logger.exception("An error occurred in OpenData Bavaria loader: %s", err)
+        raise

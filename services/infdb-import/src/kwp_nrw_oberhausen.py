@@ -1,76 +1,193 @@
-import os
-import sys
-from typing import List, Sequence
+"""KWP NRW Oberhausen: resumable ZIP download and restartable shapefile import."""
+
+import json
+import re
+import shutil
+import stat
+from pathlib import Path
+from zipfile import ZipFile
 
 from pyinfdb import InfDB
+from sqlalchemy import MetaData, Table
+from sqlalchemy.schema import CreateSchema
 
 from . import utils
+from .import_state import ImportMode, ImportStage, ImportState
 
 NAME = "kwp-nrw-oberhausen"
+LOADER_NAME = NAME
 
 
-def load(infdb: InfDB) -> None:
-    """Entry point to download, validate, and process KWP NRW datasets from heat atlas NRW.
+def _identifier(value, label: str) -> str:
+    value = str(value)
+    if not re.fullmatch(r"[A-Za-z0-9_]+", value):
+        raise ValueError(f"Invalid {label}: {value!r}")
+    return value
 
-    Behavior preserved:
-    - Respects `utils.if_active("kwp-nrw-oberhausen", infdb)`.
-    - Validates page links vs YAML list and logs differences.
-    - Creates schema if missing.
-    - Spawns a process pool with a per-process logger initializer.
+
+def _get_config(infdb: InfDB) -> dict:
+    source = [infdb.get_toolname(), "sources", NAME]
+    layers = infdb.get_config_value(source + ["layer"]) or []
+    if isinstance(layers, str):
+        layers = [layers]
+    if not layers or any(not isinstance(layer, str) or not layer for layer in layers):
+        raise ValueError("Oberhausen requires non-empty layer selectors")
+    if len(set(layers)) != len(layers):
+        raise ValueError("Duplicate Oberhausen layer selectors")
+
+    prefix = str(infdb.get_config_value(source + ["prefix"]) or "")
+    # Match GDAL PostgreSQL's default laundering for these configured names.
+    tables = [(f"{prefix}_{layer}" if prefix else layer).lower().replace("-", "_").replace("#", "_") for layer in layers]
+    for table in tables:
+        _identifier(table, "target table")
+    if len(set(tables)) != len(tables) or any(len(table.encode()) > 63 for table in tables):
+        raise ValueError("Oberhausen target names collide or exceed 63 bytes")
+
+    schema = _identifier(infdb.get_config_value(source + ["schema"]), "schema")
+    zip_base = Path(infdb.get_config_path(source + ["path", "zip"], type="loader"))
+    unzip_base = Path(infdb.get_config_path(source + ["path", "unzip"], type="loader"))
+    work = zip_base / "oberhausen_downloads"
+    extracted = unzip_base / "oberhausen_extracted"
+
+    if work.resolve() == extracted.resolve() or work.resolve().is_relative_to(extracted.resolve()) or extracted.resolve().is_relative_to(work.resolve()):
+        raise ValueError("Oberhausen working directories must not overlap")
+
+    return {
+        "key": NAME, "work": work, "archive": work / "source.zip",
+        "extracted": extracted, "state_file": work / "import_state.json",
+        "selection_file": work / "selection.json",
+        "url": infdb.get_config_value(source + ["url"]),
+        "layers": list(layers), "tables": tables, "schema": schema,
+        "epsg": (infdb.get_db_parameters_dict() or {}).get("epsg"),
+    }
+
+
+def _setup(config: dict) -> None:
+    config["work"].mkdir(parents=True, exist_ok=True)
+
+
+def _check_selection(config: dict, state: ImportState) -> None:
+    selection = {key: config[key] for key in ("url", "layers", "tables", "schema", "epsg")}
+    path = config["selection_file"]
+    if path.exists():
+        if json.loads(path.read_text(encoding="utf-8")) != selection:
+            raise ValueError("Dataset configuration changed; clean the old configuration before changing targets, then use OVERWRITE")
+    else:
+        if state.state.get("stages"):
+            raise ValueError("Dataset selection file is missing; use OVERWRITE")
+        temporary = path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(selection, indent=2), encoding="utf-8")
+        temporary.replace(path)
+
+
+def _download(infdb: InfDB, config: dict) -> None:
+    utils.download_files([config["url"]], str(config["archive"]), infdb, destination_is_file=True)
+    if not config["archive"].is_file() or config["archive"].stat().st_size == 0:
+        raise IOError(f"Missing or empty ZIP for {config['key']}")
+
+
+def _shapefiles(config: dict) -> list[Path]:
+    candidates = sorted(path for path in config["extracted"].rglob("*")
+                        if path.is_file() and path.suffix.lower() == ".shp")
+    selected = []
+    for layer in config["layers"]:
+        # Preserve case-sensitive substring matching, but match the filename
+        # stem rather than unrelated parent directories. Never choose arbitrarily.
+        matches = [path for path in candidates if layer in path.stem]
+        if len(matches) != 1:
+            raise ValueError(f"Oberhausen selector {layer!r} matched {len(matches)} shapefiles; expected one")
+        path = matches[0]
+        siblings = {p.name.lower(): p for p in path.parent.iterdir() if p.is_file()}
+        for extension in (".shp", ".shx", ".dbf", ".prj"):
+            component = siblings.get((path.stem + extension).lower())
+            if component is None or component.stat().st_size == 0:
+                raise ValueError(f"Missing/empty shapefile component: {path.stem}{extension}")
+        selected.append(path)
+    if len(set(selected)) != len(selected):
+        raise ValueError("Multiple Oberhausen selectors matched the same shapefile")
+    return selected
+
+
+def _cleanup_modify(config: dict) -> None:
+    if config["extracted"].exists():
+        shutil.rmtree(config["extracted"])
+
+
+def _modify(config: dict) -> None:
+    # Never reuse partially extracted shapefiles. Unlike utils.unzip(), ZIP errors
+    # propagate and cannot mark this stage completed.
+    _cleanup_modify(config)
+    root = config["extracted"]
+    root.mkdir(parents=True, exist_ok=True)
+    with ZipFile(config["archive"]) as archive:
+        for member in archive.infolist():
+            target = (root / member.filename).resolve()
+            if not target.is_relative_to(root.resolve()) or stat.S_ISLNK(member.external_attr >> 16):
+                raise ValueError(f"Unsafe ZIP member: {member.filename}")
+        bad_member = archive.testzip()
+        if bad_member is not None:
+            raise ValueError(f"ZIP CRC check failed: {bad_member}")
+        archive.extractall(root)
+    _shapefiles(config)
+
+
+def _clean_database_target(infdb: InfDB, config: dict) -> None:
+    metadata = MetaData(schema=config["schema"])
+    with infdb.get_db_engine().begin() as connection:
+        for name in config["tables"]:
+            Table(name, metadata).drop(connection, checkfirst=True)
+
+
+def _import(infdb: InfDB, config: dict) -> None:
+    paths = _shapefiles(config)
+    # Validate every input with GDAL before any target cleanup.
+    for path in paths:
+        if utils.do_cmd(infdb, ["ogrinfo", "-ro", "-so", str(path), path.stem]) != 0:
+            raise RuntimeError(f"Cannot read Oberhausen shapefile: {path}")
+    _clean_database_target(infdb, config)
+    with infdb.get_db_engine().begin() as connection:
+        connection.execute(CreateSchema(config["schema"], if_not_exists=True))
+    for path, target in zip(paths, config["tables"], strict=True):
+        utils.import_layers(str(path), [path.stem], config["schema"], infdb,
+                            prefix="", layer_names=[target], scope=True, overwrite=True)
+
+
+def _clean_all(infdb: InfDB, config: dict, state: ImportState) -> None:
+    _clean_database_target(infdb, config)
+    _cleanup_modify(config)
+    state.reset(remove_file=True)
+    # This directory is loader-owned; includes ZIP, HTTP sidecars and selection.
+    if config["work"].exists():
+        shutil.rmtree(config["work"])
+
+
+def load(infdb: InfDB) -> bool:
+    """RESUME / OVERWRITE / CLEAN, using the existing YAML keys.
+
+    SETUP prepares local state; DOWNLOAD resumes ZIP bytes; MODIFY validates
+    and extracts shapefiles; IMPORT replaces all configured target tables.
+    An interrupted import restarts as a whole, without duplicate appends.
     """
-    file_path: str | None = None  # for safe logging if errors occur before assignment
-    try:
-        log = infdb.get_worker_logger()
-        if not utils.if_active(NAME, infdb):
-            return
-
-        # create data folders if not existent
-        # Zip path
-        zip_path = infdb.get_config_path([infdb.get_toolname(), "sources", NAME, "path", "zip"], type="loader")
-        log.debug("zip_path=%s", zip_path)
-        os.makedirs(zip_path, exist_ok=True)
-        # Unzip path
-        unzip_path = infdb.get_config_path([infdb.get_toolname(), "sources", NAME, "path", "unzip"], type="loader")
-        log.debug("unzip_path=%s", unzip_path)
-        os.makedirs(unzip_path, exist_ok=True)
-
-        url: str = infdb.get_config_value([infdb.get_toolname(), "sources", NAME, "url"])
-        log.debug("url=%s", url)
-
-        filename, *_ = utils.get_file_from_url(url)
-
-        # Download INTO the zip directory and use the returned file path
-        zip_file = os.path.join(zip_path, filename)
-        log.debug(f"Downloading {NAME} data from %s to %s", url, zip_file)
-        utils.download_files(url, zip_path, infdb)
-
-        # Unzip using the real file path
-        unzip_dir = infdb.get_config_path([infdb.get_toolname(), "sources", NAME, "path", "unzip"], type="loader")
-        utils.unzip(zip_file, unzip_dir, infdb)
-        file_path = os.path.join(unzip_dir, filename.replace(".zip", ""))
-
-        schema: str = infdb.get_config_value([infdb.get_toolname(), "sources", NAME, "schema"])
-        # Ensure schema exists using InfdbClient
-        with infdb.connect() as db:
-            db.execute_query(f"CREATE SCHEMA IF NOT EXISTS {schema};")
-
-        prefix: str = infdb.get_config_value([infdb.get_toolname(), "sources", NAME, "prefix"])
-        layers: Sequence[str] = infdb.get_config_value([infdb.get_toolname(), "sources", NAME, "layer"])
-
-        shp_files: List[str] = utils.get_all_files(unzip_dir, ending=".shp")
-        for layer in layers:
-            # Find the .shp file in shp_files where layer is a substring
-            file_path = next((shp for shp in shp_files if layer in shp), None)
-            if file_path is None:
-                log.warning(f"No .shp file found for layer '{layer}' in {shp_files}")
-                continue
-            log.info(f"Loading {NAME} data from %s to postGIS", file_path)
-            layer_str = os.path.splitext(os.path.basename(file_path))[0]  # get layer name = file name without extension
-            utils.import_layers(file_path, [layer_str], schema, infdb, prefix=prefix, layer_names=[layer], scope=True)
-
-        log.info(f"{NAME} data loaded successfully")
-        sys.exit(0)
-
-    except Exception as err:
-        log.exception("An error occurred while processing KWP-NRW-Oberhausen: %s", str(err))
-        sys.exit(1)
+    if not utils.if_active(NAME, infdb):
+        return True
+    config = _get_config(infdb)
+    options = utils.get_import_options(infdb, NAME)
+    _setup(config)
+    state = ImportState(path=config["state_file"], loader=NAME)
+    if options.mode in (ImportMode.CLEAN, ImportMode.OVERWRITE):
+        _clean_all(infdb, config, state)
+        if options.mode == ImportMode.CLEAN:
+            return True
+        _setup(config)
+        state = ImportState(path=config["state_file"], loader=NAME)
+    _check_selection(config, state)
+    for stage, fn, cleanup, resumable in (
+        (ImportStage.SETUP, lambda: _setup(config), None, False),
+        (ImportStage.DOWNLOAD, lambda: _download(infdb, config), None, True),
+        (ImportStage.MODIFY, lambda: _modify(config), lambda: _cleanup_modify(config), False),
+        (ImportStage.IMPORT, lambda: _import(infdb, config), None, False),
+    ):
+        utils.execute_stage(stage=stage, state=state, options=options, infdb=infdb,
+                            fn=fn, cleanup_fn=cleanup, resumable=resumable)
+    infdb.get_worker_logger().info("KWP NRW Oberhausen data loaded successfully.")
+    return True

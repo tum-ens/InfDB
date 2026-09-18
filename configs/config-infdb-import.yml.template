@@ -20,6 +20,7 @@ infdb-import:
         - "09185149" # Neuburg a. d. Donau (BY)
         # - "09%" # Bavaria (BY)
         # - "05%" # North Rhine-Westphalia (NRW)
+    import_mode: resume
     multiproccesing: 
         status: active
         max_cores: 2    # max cores since of memory limitations to 2
@@ -61,6 +62,7 @@ infdb-import:
                 processed: "{infdb-import/path/opendata}"
         need:
             status: not-active
+            import_mode: "{infdb-import/import_mode}"
             host: "ds1.need.energy"
             database: need
             port: 5431
@@ -71,6 +73,7 @@ infdb-import:
 
         opendata_bavaria:
             status: active
+            import_mode: "{infdb-import/import_mode}"
             schema: opendata
             prefix: bavaria
             path: 
@@ -94,6 +97,7 @@ infdb-import:
                     url: "https://geodaten.bayern.de/odd/m/3/daten/tn/Nutzung_kreis.gpkg"
         osm:
             status: active
+            import_mode: "{infdb-import/import_mode}"
             staging_schema: osm      # pgosm-flex target (whole subregion); persists across runs
             schema: opendata         # scope-clipped result
             prefix: osm              # target tables -> opendata.osm_<table>
@@ -105,6 +109,7 @@ infdb-import:
             ram: 8                   # GB of RAM for osm2pgsql tuning
         lod2:
             status: active
+            import_mode: "{infdb-import/import_mode}"
             import-mode: skip
             object_id_prefix: "DE"
             table_name: building
@@ -175,6 +180,7 @@ infdb-import:
 
         basemap:
             status: active
+            import_mode: "{infdb-import/import_mode}"
             url: "https://basemap.de/dienste/opendata/basisviews/"
             ending: ".gpkg"
             filter:
@@ -219,6 +225,7 @@ infdb-import:
                 # - weitere_nutzung_flaeche
         plz:
             status: active
+            import_mode: "{infdb-import/import_mode}"
             url: "https://hub.arcgis.com/api/download/v1/items/5b203df4357844c8a6715d7d411a8341/geojson?layers=0"
             filename: "plz-5stellig.geojson"
             path:
@@ -230,6 +237,7 @@ infdb-import:
                 - plz-5stellig
         tabula:
             status: active
+            import_mode: "{infdb-import/import_mode}"
             url:
                 - "https://raw.githubusercontent.com/RWTH-EBC/TEASER/refs/heads/main/teaser/data/input/inputdata/TypeElements_TABULA_DE.json"
                 - "https://raw.githubusercontent.com/RWTH-EBC/TEASER/refs/heads/main/teaser/data/input/inputdata/MaterialTemplates.json"
@@ -239,6 +247,7 @@ infdb-import:
             prefix: tabula
         zensus_2022:
             status: active
+            import_mode: "{infdb-import/import_mode}"
             resolutions:
                 - 10km
                 - 1km
@@ -553,6 +562,7 @@ infdb-import:
 
                 - name: Energietraeger
                   status: active
+
                   table_name: energietraeger
                   year: 2022
                   url: https://www.destatis.de/static/DE/zensus/gitterdaten/Zensus2022_Energietraeger.zip
@@ -666,6 +676,7 @@ infdb-import:
                   url: https://www.destatis.de/static/DE/zensus/2011_gitterdaten/Shapefile_Zensus2011.zip
         openmeteo:
           status: active
+          import_mode: "{infdb-import/import_mode}"
           schema: opendata
           prefix: openmeteo
           path:
@@ -676,12 +687,14 @@ infdb-import:
               end_time: "2024-12-31"
               temporal: hourly  # options: hourly, daily
           grid_resolution: 1km
+          table_name: openmeteo_ts_data
           data:
               - temperature_2m
               - wind_speed_10m
               - precipitation
         kwp-nrw:
           status: not-active
+          import_mode: "{infdb-import/import_mode}"
           schema: opendata
           prefix: kwp_nrw
           path:
@@ -733,6 +746,7 @@ infdb-import:
                   - "FF_Solarthermie_Flur_NRW"
         kwp-nrw-oberhausen:
           status: not-active
+          import_mode: "{infdb-import/import_mode}"
           url: https://www.opengeodata.nrw.de/produkte/umwelt_klima/energie/kwp/KWP-NRW_05119000_Oberhausen_EPSG25832_Shape.zip
           schema: opendata
           prefix: kwp_nrw_oberhausen
@@ -752,9 +766,9 @@ infdb-import:
             - "Potenzial-TG-Raster"
             - "Potenzial-ONG-MTG-Baublock"
             - "Potenzial-FF-Solarthermie-Flur"
-
         gebaeude-neuburg:
             status: not-active
+            import_mode: "{infdb-import/import_mode}"
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/gebaeudedaten-neuburg.gpkg"
             protocol: webdav
             username: "need-intern"
@@ -768,6 +782,7 @@ infdb-import:
             # DWD (Deutscher Wetterdienst) GeoPackage from the NEED cloud (WebDAV).
             # All layers are discovered from the file and imported into 'schema'.
             status: active
+            import_mode: "{infdb-import/import_mode}"
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/dwd-waether_enhanced.gpkg"
             protocol: webdav
             username: "need-intern"
@@ -779,6 +794,7 @@ infdb-import:
             scope: false # scope filtering does NOT work for this dataset, so it is disabled
         waermeatlas-hessen-bensheim:
             status: not-active
+            import_mode: "{infdb-import/import_mode}"
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/BensheimWaermeatlasHessen.gpkg"
             protocol: webdav
             username: "need-intern"
@@ -797,6 +813,7 @@ infdb-import:
                 - "Flurstuecke"
         nrw-opencloud:
             status: not-active
+            import_mode: "{infdb-import/import_mode}"
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/Waermebedarf_NRW-allTables.gpkg"
             protocol: webdav
             # username: "need-intern"

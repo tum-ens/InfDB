@@ -1,152 +1,331 @@
-import logging
+"""Stateful OpenStreetMap loader using pgosm-flex and scope clipping."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
 import subprocess
+import tempfile
 import time
+from pathlib import Path
+from typing import Any
 
 from pyinfdb import InfDB
 from sqlalchemy import text
 
 from . import utils
-
-log = logging.getLogger(__name__)
-
-
-# ====================================================================================
-# OpenStreetMap loader
-# ====================================================================================
-#   1. DOWNLOAD + FULL IMPORT (only if missing)
-#      Launches the pgosm-flex container (osm2pgsql under the hood) as a
-#      SIBLING container via the host Docker daemon. pgosm-flex downloads the WHOLE
-#      subregion (e.g. Bavaria) from Geofabrik and imports it - in external Postgres
-#      mode - directly into a STAGING schema (default "osm") of the infdb database.
-#
-#   2. SCOPE CLIP (every run)
-#      Copies ONLY the features inside the configured scope from the staging schema into
-#      the 'opendata' schema (opendata.osm_<table>).
-# ====================================================================================
-
-_PGOSM_IMAGE = "rustprooflabs/pgosm-flex"
-_PGOSM_CONTAINER = "infdb_pgosm"
-_PGOSM_VOLUME = "pgosm-data"  # caches the downloaded .osm.pbf between runs
+from .import_state import ImportMode, ImportStage, ImportState
 
 
-# ------------------------------------------------------------------------------------
-# Staging import (pgosm-flex) helpers
-# ------------------------------------------------------------------------------------
+LOADER_NAME = "osm"
+PGOSM_IMAGE = "rustprooflabs/pgosm-flex"
+PGOSM_CONTAINER = "infdb_pgosm"
+PGOSM_VOLUME = "pgosm-data"
+IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+STAGE_ORDER = (
+    ImportStage.SETUP,
+    ImportStage.DOWNLOAD,
+    ImportStage.MODIFY,
+    ImportStage.IMPORT,
+)
 
 
-def _staging_is_populated(conn, schema: str) -> bool:
-    """True once pgosm-flex has finished: it writes a metadata table <schema>.pgosm_flex."""
+# Generic helpers
+def _identifier(value: str, label: str) -> str:
+    if not IDENTIFIER_RE.fullmatch(value):
+        raise ValueError(f"Invalid PostgreSQL {label}: {value!r}")
+    return value
+
+def _quote_identifier(value: str) -> str:
+    return '"' + value.replace('"', '""') + '"'
+
+def _write_json(path: Path, value: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        json.dump(value, stream, indent=2, sort_keys=True)
+    os.replace(temporary, path)
+
+def _read_json(path: Path) -> Any:
+    with path.open("r", encoding="utf-8") as stream:
+        return json.load(stream)
+
+def _fingerprint(value: Any) -> str:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+def _invalidate_from(
+    state: ImportState,
+    stage: ImportStage,
+    infdb: InfDB,
+    reason: str,
+) -> None:
+    """Invalidate one lifecycle stage and all of its dependants."""
+    stages = state.state.setdefault("stages", {})
+    changed = False
+    for candidate in STAGE_ORDER[STAGE_ORDER.index(stage) :]:
+        if stages.pop(str(candidate), None) is not None:
+            changed = True
+    if changed:
+        state.state["last_completed_stage"] = None
+        state.save()
+        infdb.get_worker_logger().warning(
+            "OSM: invalidated state from '%s': %s", stage, reason
+        )
+
+def _get_config(infdb: InfDB) -> dict[str, Any]:
+    tool = infdb.get_toolname()
+    source = [tool, "sources", LOADER_NAME]
+    state_dir = Path(
+        infdb.get_config_path([tool, "path", "opendata"], type="loader")
+    ) / LOADER_NAME
+
+    cfg: dict[str, Any] = {
+        "staging_schema": str(
+            infdb.get_config_value(source + ["staging_schema"]) or "osm"
+        ),
+        "target_schema": str(
+            infdb.get_config_value(source + ["schema"]) or "opendata"
+        ),
+        "prefix": str(infdb.get_config_value(source + ["prefix"]) or "osm"),
+        "srid": int(infdb.get_config_value(source + ["srid"]) or 25832),
+        "region": str(
+            infdb.get_config_value(source + ["region"]) or "europe/germany"
+        ),
+        "subregion": str(
+            infdb.get_config_value(source + ["subregion"]) or "bayern"
+        ),
+        "layerset": str(
+            infdb.get_config_value(source + ["layerset"]) or "everything"
+        ),
+        "ram": infdb.get_config_value(source + ["ram"]) or 8,
+        "scope": infdb.get_config_value([tool, "scope"]) or [],
+        "state_dir": state_dir,
+        "state_file": state_dir / "import_state.json",
+        "staging_manifest": state_dir / "staging_manifest.json",
+        "clip_manifest": state_dir / "clip_manifest.json",
+    }
+
+    _identifier(cfg["staging_schema"], "staging schema")
+    _identifier(cfg["target_schema"], "target schema")
+    _identifier(cfg["prefix"], "table prefix")
+    if cfg["staging_schema"] == cfg["target_schema"]:
+        raise ValueError("OSM staging_schema and schema must be different")
+    if cfg["staging_schema"] in {"public", "pg_catalog", "information_schema"}:
+        raise ValueError(f"Unsafe OSM staging schema: {cfg['staging_schema']!r}")
+    return cfg
+
+def _staging_signature(cfg: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "staging_schema": cfg["staging_schema"],
+        "srid": cfg["srid"],
+        "region": cfg["region"],
+        "subregion": cfg["subregion"],
+        "layerset": cfg["layerset"],
+    }
+
+def _clip_signature(cfg: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "staging": _staging_signature(cfg),
+        "target_schema": cfg["target_schema"],
+        "prefix": cfg["prefix"],
+        "srid": cfg["srid"],
+        "scope": cfg["scope"],
+    }
+
+
+# pgosm-flex staging import
+def _staging_is_populated(connection, schema: str) -> bool:
     return bool(
-        conn.execute(
+        connection.execute(
             text(
                 """
-                SELECT 1 FROM information_schema.tables
-                WHERE table_schema = :s AND table_name = 'pgosm_flex'
+                SELECT 1
+                FROM information_schema.tables
+                WHERE table_schema = :schema
+                  AND table_name = 'pgosm_flex'
                 """
             ),
-            {"s": schema},
+            {"schema": schema},
         ).scalar()
     )
 
-
-def _wait_for_internal_pg(name: str, log, tries: int = 45, delay: int = 2) -> None:
-    """Wait until the pgosm container's internal Postgres is up (needed before exec)."""
+def _wait_for_internal_postgres(
+    container: str,
+    logger,
+    *,
+    tries: int = 45,
+    delay_seconds: int = 2,
+) -> None:
     for _ in range(tries):
-        rc = subprocess.run(
-            ["docker", "exec", name, "pg_isready", "-q"],
+        result = subprocess.run(
+            ["docker", "exec", container, "pg_isready", "-q"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-        ).returncode
-        if rc == 0:
+        )
+        if result.returncode == 0:
             return
-        time.sleep(delay)
-    log.warning("OSM: pgosm internal Postgres not ready after %ds; proceeding anyway.", tries * delay)
+        time.sleep(delay_seconds)
+    raise TimeoutError(
+        f"OSM: pgosm internal PostgreSQL was not ready after "
+        f"{tries * delay_seconds} seconds"
+    )
 
+def _remove_helper_container() -> None:
+    """Remove the known helper container without logging a harmless not-found error."""
+    subprocess.run(
+        ["docker", "rm", "-f", PGOSM_CONTAINER],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
 
-def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
-    """Run the two-step pgosm-flex workflow against the infdb database (external mode)."""
-    log = infdb.get_worker_logger()
-    p = infdb.get_db_parameters_dict()
+def _write_docker_env_file(work_dir: Path, db_parameters: dict[str, Any]) -> Path:
+    values = {
+        "POSTGRES_HOST": db_parameters["host"],
+        "POSTGRES_PORT": db_parameters["exposed_port"],
+        "POSTGRES_DB": db_parameters["db"],
+        "POSTGRES_USER": db_parameters["user"],
+        "POSTGRES_PASSWORD": db_parameters["password"],
+    }
+    for key, value in values.items():
+        if "\n" in str(value) or "\r" in str(value):
+            raise ValueError(f"OSM: database value {key} contains a newline")
 
-    staging_schema = cfg["staging_schema"]
+    handle = tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        prefix="pgosm-env-",
+        suffix=".tmp",
+        dir=work_dir,
+        delete=False,
+    )
+    try:
+        for key, value in values.items():
+            handle.write(f"{key}={value}\n")
+    finally:
+        handle.close()
+    path = Path(handle.name)
+    path.chmod(0o600)
+    return path
 
-    # Remove any stale container left over from a previous failed run.
-    utils.do_cmd(infdb, ["docker", "rm", "-f", _PGOSM_CONTAINER])
-
-    # Step 1: start pgosm-flex (boots its internal Postgres, stays alive for exec).
-    # POSTGRES_HOST != localhost => pgosm-flex will NOT drop/create the DB; it writes
-    # into the already-running infdb database.
-    run_cmd = [
-        "docker", "run", "-d", "--name", _PGOSM_CONTAINER,
-        # Let the container reach a host-published database via
-        # 'host.docker.internal'; ignored when POSTGRES_HOST is a real IP.
-        "--add-host", "host.docker.internal:host-gateway",
-        "-e", f"POSTGRES_HOST={p['host']}",
-        "-e", f"POSTGRES_PORT={p['exposed_port']}",
-        "-e", f"POSTGRES_DB={p['db']}",
-        "-e", f"POSTGRES_USER={p['user']}",
-        "-e", f"POSTGRES_PASSWORD={p['password']}",
-        "-v", f"{_PGOSM_VOLUME}:/app/output",
-        _PGOSM_IMAGE,
-    ]
-    if utils.do_cmd(infdb, run_cmd) != 0:
-        raise RuntimeError("OSM: failed to start pgosm-flex container")
+def _run_pgosm_import(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    """Download/cache the PBF and import the full subregion into staging."""
+    logger = infdb.get_worker_logger()
+    env_file = _write_docker_env_file(
+        cfg["state_dir"], infdb.get_db_parameters_dict()
+    )
+    _remove_helper_container()
 
     try:
-        _wait_for_internal_pg(_PGOSM_CONTAINER, log)
+        run_cmd = [
+            "docker", "run", "-d", "--name", PGOSM_CONTAINER,
+            "--add-host", "host.docker.internal:host-gateway",
+            "--env-file", str(env_file),
+            "-v", f"{PGOSM_VOLUME}:/app/output",
+            PGOSM_IMAGE,
+        ]
+        if utils.do_cmd(infdb, run_cmd) != 0:
+            raise RuntimeError("OSM: failed to start the pgosm-flex container")
 
-        # Step 2: run the import (downloads the whole subregion, imports into staging).
+        _wait_for_internal_postgres(PGOSM_CONTAINER, logger)
+        logger.info(
+            "OSM: importing the complete %s/%s subregion into staging schema '%s'.",
+            cfg["region"],
+            cfg["subregion"],
+            cfg["staging_schema"],
+        )
         exec_cmd = [
-            "docker", "exec", _PGOSM_CONTAINER,
+            "docker", "exec", PGOSM_CONTAINER,
             "python3", "docker/pgosm_flex.py",
             f"--ram={cfg['ram']}",
             f"--region={cfg['region']}",
             f"--subregion={cfg['subregion']}",
             f"--layerset={cfg['layerset']}",
-            f"--schema-name={staging_schema}",
+            f"--schema-name={cfg['staging_schema']}",
             f"--srid={cfg['srid']}",
         ]
-        log.info(
-            "OSM: staging schema '%s' missing -> importing whole %s/%s via pgosm-flex "
-            "(this downloads the full subregion and can take a while)...",
-            staging_schema,
-            cfg["region"],
-            cfg["subregion"],
-        )
         if utils.do_cmd(infdb, exec_cmd) != 0:
             raise RuntimeError("OSM: pgosm_flex.py import failed")
     finally:
-        # Always remove the helper container; the .osm.pbf stays cached in the volume.
-        utils.do_cmd(infdb, ["docker", "rm", "-f", _PGOSM_CONTAINER])
+        _remove_helper_container()
+        env_file.unlink(missing_ok=True)
+
+def _clean_staging_schema(infdb: InfDB, schema: str) -> None:
+    schema = _identifier(schema, "staging schema")
+    with infdb.connect() as db:
+        db.execute_query(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE;')
+
+def _setup(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    cfg["state_dir"].mkdir(parents=True, exist_ok=True)
+    with infdb.connect() as db:
+        db.execute_query(
+            f'CREATE SCHEMA IF NOT EXISTS "{cfg["target_schema"]}";'
+        )
+
+def _download_and_stage(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    """Run the inseparable pgosm download plus staging-database import."""
+    logger = infdb.get_worker_logger()
+    engine = infdb.get_db_engine()
+    signature = _staging_signature(cfg)
+    signature_hash = _fingerprint(signature)
+
+    with engine.connect() as connection:
+        populated = _staging_is_populated(connection, cfg["staging_schema"])
+
+    if populated:
+        if cfg["staging_manifest"].is_file():
+            saved = _read_json(cfg["staging_manifest"])
+            if saved.get("fingerprint") != signature_hash:
+                raise RuntimeError(
+                    "OSM staging configuration changed. Run in overwrite mode "
+                    "to rebuild the staging schema and cached download."
+                )
+        else:
+            logger.warning(
+                "OSM: adopting an existing staging schema created before state tracking."
+            )
+        _write_json(
+            cfg["staging_manifest"],
+            {"fingerprint": signature_hash, "configuration": signature},
+        )
+        return
+
+    # A schema without pgosm_flex is an interrupted/invalid staging import.
+    _clean_staging_schema(infdb, cfg["staging_schema"])
+    _run_pgosm_import(infdb, cfg)
+
+    with engine.connect() as connection:
+        if not _staging_is_populated(connection, cfg["staging_schema"]):
+            raise RuntimeError("OSM staging import completed without pgosm_flex metadata")
+
+    _write_json(
+        cfg["staging_manifest"],
+        {"fingerprint": signature_hash, "configuration": signature},
+    )
 
 
-# ------------------------------------------------------------------------------------
-# Scope clip helpers
-# ------------------------------------------------------------------------------------
-
-
-def _list_base_tables(conn, schema: str) -> list[str]:
-    """Return all base table names in the given schema (materialized views excluded)."""
+# Scope selection manifest
+def _list_base_tables(connection, schema: str) -> list[str]:
     return list(
-        conn.execute(
+        connection.execute(
             text(
                 """
                 SELECT table_name
                 FROM information_schema.tables
-                WHERE table_schema = :schema AND table_type = 'BASE TABLE'
+                WHERE table_schema = :schema
+                  AND table_type = 'BASE TABLE'
                 ORDER BY table_name
                 """
             ),
             {"schema": schema},
-        )
-        .scalars()
-        .all()
+        ).scalars().all()
     )
 
-
-def _spatial_columns(conn, schema: str) -> dict[str, tuple[str, int]]:
-    """Map every spatial table to its (geometry_column, srid) via geometry_columns."""
-    rows = conn.execute(
+def _spatial_columns(connection, schema: str) -> dict[str, tuple[str, int]]:
+    rows = connection.execute(
         text(
             """
             SELECT f_table_name, f_geometry_column, srid
@@ -156,148 +335,377 @@ def _spatial_columns(conn, schema: str) -> dict[str, tuple[str, int]]:
         ),
         {"schema": schema},
     ).all()
-    return {r[0]: (r[1], int(r[2])) for r in rows}
+    return {row[0]: (row[1], int(row[2])) for row in rows}
 
+def _build_clip_manifest(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    engine = infdb.get_db_engine()
+    with engine.connect() as connection:
+        if not _staging_is_populated(connection, cfg["staging_schema"]):
+            raise RuntimeError("OSM staging schema is unavailable")
+        tables = _list_base_tables(connection, cfg["staging_schema"])
+        spatial = _spatial_columns(connection, cfg["staging_schema"])
 
-# ------------------------------------------------------------------------------------
-# Entry point
-# ------------------------------------------------------------------------------------
+    if not tables:
+        raise RuntimeError("OSM staging schema contains no base tables")
 
+    clip_wkt, _, _ = utils.get_clip_geometry(
+        target_crs=cfg["srid"],
+        infdb=infdb,
+    )
+    if not clip_wkt:
+        raise RuntimeError("OSM scope geometry could not be resolved")
 
-def load(infdb: InfDB) -> bool:
-    """Ensure OSM data is present (download whole subregion if missing), then clip to scope."""
-    log = infdb.get_worker_logger()
-
-    try:
-        if not utils.if_active("osm", infdb):
-            return True
-
-        source_cfg = [infdb.get_toolname(), "sources", "osm"]
-        cfg = {
-            "staging_schema": infdb.get_config_value(source_cfg + ["staging_schema"]) or "osm",
-            "schema": infdb.get_config_value(source_cfg + ["schema"]) or "opendata",
-            "prefix": infdb.get_config_value(source_cfg + ["prefix"]) or "osm",
-            "srid": int(infdb.get_config_value(source_cfg + ["srid"]) or 25832),
-            "region": infdb.get_config_value(source_cfg + ["region"]) or "europe/germany",
-            "subregion": infdb.get_config_value(source_cfg + ["subregion"]) or "bayern",
-            "layerset": infdb.get_config_value(source_cfg + ["layerset"]) or "everything",
-            "ram": infdb.get_config_value(source_cfg + ["ram"]) or 8,
-        }
-        staging_schema = cfg["staging_schema"]
-        target_schema = cfg["schema"]
-        prefix = cfg["prefix"]
-        srid = cfg["srid"]
-
-        engine = infdb.get_db_engine()
-
-        # ---------- 1. Download + import the whole subregion if not present yet ----------
-        with engine.connect() as conn:
-            already_present = _staging_is_populated(conn, staging_schema)
-
-        if not already_present:
-            _run_pgosm_import(infdb, cfg)
-            with engine.connect() as conn:
-                if not _staging_is_populated(conn, staging_schema):
-                    log.warning("OSM: staging schema '%s' still not populated after import; skipping.", staging_schema)
-                    return True
-        else:
-            log.info("OSM: staging schema '%s' already present; skipping download.", staging_schema)
-
-        # ---------- 2. Resolve scope geometry (uses global config 'scope:' list) ----------
-        clip_wkt, _, _ = utils.get_clip_geometry(target_crs=srid, infdb=infdb)
-        if not clip_wkt:
-            log.warning("OSM: no scope geometry resolved; skipping OSM scope clip.")
-            return True
-
-        # ---------- 3. Materialize scope geometry once (indexed) for fast joins ----------
-        scope_table = f"_{prefix}_scope"
-        with engine.connect() as conn:
-            conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {target_schema};"))
-            conn.execute(text(f"DROP TABLE IF EXISTS {target_schema}.{scope_table};"))
-            conn.execute(
-                text(f"CREATE TABLE {target_schema}.{scope_table} (geom geometry(Geometry, {srid}));")
-            )
-            conn.execute(
-                text(
-                    f"INSERT INTO {target_schema}.{scope_table} (geom) "
-                    f"VALUES (ST_GeomFromText(:wkt, {srid}));"
-                ),
-                {"wkt": clip_wkt},
-            )
-            conn.execute(text(f"CREATE INDEX ON {target_schema}.{scope_table} USING GIST (geom);"))
-            conn.commit()
-
-            tables = _list_base_tables(conn, staging_schema)
-            spatial = _spatial_columns(conn, staging_schema)
-
-        log.info(
-            "OSM: %d staging tables in '%s' (%d spatial) -> clipping into '%s'.",
-            len(tables),
-            staging_schema,
-            len(spatial),
-            target_schema,
+    mappings = []
+    for table in tables:
+        geometry = spatial.get(table)
+        mappings.append(
+            {
+                "source": table,
+                "destination": f"{cfg['prefix']}_{table}",
+                "geometry_column": geometry[0] if geometry else None,
+                "geometry_srid": geometry[1] if geometry else None,
+            }
         )
 
-        # ---------- 4. Copy each table into the target schema ----------
-        clipped, copied = 0, 0
-        for tbl in tables:
-            dest = f"{prefix}_{tbl}"
-            with engine.connect() as conn:
-                conn.execute(text(f'DROP TABLE IF EXISTS {target_schema}."{dest}";'))
+    _write_json(
+        cfg["clip_manifest"],
+        {
+            "fingerprint": _fingerprint(_clip_signature(cfg)),
+            "staging_schema": cfg["staging_schema"],
+            "target_schema": cfg["target_schema"],
+            "prefix": cfg["prefix"],
+            "srid": cfg["srid"],
+            "scope_wkt": clip_wkt,
+            "tables": mappings,
+        },
+    )
 
-                if tbl in spatial:
-                    geom_col, tsrid = spatial[tbl]
-                    # Keep only features intersecting the scope. Everything was
-                    # imported with --srid, but some pgosm tables (e.g.
-                    # place_polygon_nested) declare SRID 0 in geometry_columns.
-                    # - unknown (0) or already == srid: label the staged geom as
-                    #   `srid` and compare against the scope directly.
-                    # - a different, valid SRID: transform the scope to it.
-                    if tsrid and tsrid > 0 and tsrid != srid:
-                        t_geom = f't."{geom_col}"'
-                        s_geom = f"ST_Transform(s.geom, {tsrid})"
+def _cleanup_modify(cfg: dict[str, Any]) -> None:
+    cfg["clip_manifest"].unlink(missing_ok=True)
+
+
+# Scoped target import
+def _owned_targets_from_manifest(cfg: dict[str, Any]) -> tuple[str, list[str]]:
+    if not cfg["clip_manifest"].is_file():
+        return cfg["target_schema"], []
+    manifest = _read_json(cfg["clip_manifest"])
+    schema = str(manifest.get("target_schema") or cfg["target_schema"])
+    targets = [
+        str(item["destination"])
+        for item in manifest.get("tables", [])
+        if item.get("destination")
+    ]
+    return schema, targets
+
+def _clean_scoped_targets(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    """Drop exact manifested targets plus current-prefix targets from the DB."""
+    engine = infdb.get_db_engine()
+    schemas_and_tables: dict[str, set[str]] = {}
+
+    manifest_schema, manifest_tables = _owned_targets_from_manifest(cfg)
+    schemas_and_tables.setdefault(manifest_schema, set()).update(manifest_tables)
+
+    current_schema = cfg["target_schema"]
+    escaped_prefix = (
+        cfg["prefix"].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    )
+    with engine.connect() as connection:
+        current = connection.execute(
+            text(
+                """
+                SELECT table_name
+                FROM information_schema.tables
+                WHERE table_schema = :schema
+                  AND table_type = 'BASE TABLE'
+                  AND table_name LIKE :pattern ESCAPE '\\'
+                """
+            ),
+            {
+                "schema": current_schema,
+                "pattern": escaped_prefix + "\\_%",
+            },
+        ).scalars().all()
+    schemas_and_tables.setdefault(current_schema, set()).update(current)
+
+    for schema, tables in schemas_and_tables.items():
+        _identifier(schema, "target schema")
+        if not tables:
+            continue
+        with engine.begin() as connection:
+            for table in sorted(tables):
+                connection.exec_driver_sql(
+                    f"DROP TABLE IF EXISTS {_quote_identifier(schema)}."
+                    f"{_quote_identifier(table)} CASCADE"
+                )
+
+    scope_table = f"_{cfg['prefix']}_scope"
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            f"DROP TABLE IF EXISTS {_quote_identifier(current_schema)}."
+            f"{_quote_identifier(scope_table)} CASCADE"
+        )
+
+def _import_scoped_tables(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    logger = infdb.get_worker_logger()
+    if not cfg["clip_manifest"].is_file():
+        raise FileNotFoundError(f"OSM clip manifest is missing: {cfg['clip_manifest']}")
+    manifest = _read_json(cfg["clip_manifest"])
+    if manifest.get("fingerprint") != _fingerprint(_clip_signature(cfg)):
+        raise RuntimeError("OSM clip manifest does not match the current configuration")
+
+    staging_schema = _identifier(manifest["staging_schema"], "staging schema")
+    target_schema = _identifier(manifest["target_schema"], "target schema")
+    srid = int(manifest["srid"])
+    mappings = manifest["tables"]
+    scope_table = f"_{cfg['prefix']}_scope"
+    engine = infdb.get_db_engine()
+
+    with engine.connect() as connection:
+        if not _staging_is_populated(connection, staging_schema):
+            raise RuntimeError("OSM staging schema disappeared before scoped import")
+
+    _clean_scoped_targets(infdb, cfg)
+
+    with engine.begin() as connection:
+        connection.exec_driver_sql(
+            f"CREATE SCHEMA IF NOT EXISTS {_quote_identifier(target_schema)}"
+        )
+        connection.exec_driver_sql(
+            f"CREATE TABLE {_quote_identifier(target_schema)}."
+            f"{_quote_identifier(scope_table)} (geom geometry(Geometry, {srid}))"
+        )
+        connection.execute(
+            text(
+                f"INSERT INTO {_quote_identifier(target_schema)}."
+                f"{_quote_identifier(scope_table)} (geom) "
+                f"VALUES (ST_GeomFromText(:wkt, {srid}))"
+            ),
+            {"wkt": manifest["scope_wkt"]},
+        )
+        connection.exec_driver_sql(
+            f"CREATE INDEX ON {_quote_identifier(target_schema)}."
+            f"{_quote_identifier(scope_table)} USING GIST (geom)"
+        )
+
+    clipped = 0
+    copied = 0
+    try:
+        for item in mappings:
+            source = item["source"]
+            destination = item["destination"]
+            geom_col = item.get("geometry_column")
+            geom_srid = item.get("geometry_srid")
+
+            source_ref = (
+                f"{_quote_identifier(staging_schema)}.{_quote_identifier(source)}"
+            )
+            destination_ref = (
+                f"{_quote_identifier(target_schema)}.{_quote_identifier(destination)}"
+            )
+            scope_ref = (
+                f"{_quote_identifier(target_schema)}.{_quote_identifier(scope_table)}"
+            )
+
+            with engine.begin() as connection:
+                if geom_col:
+                    quoted_geom = _quote_identifier(geom_col)
+                    if geom_srid and int(geom_srid) > 0 and int(geom_srid) != srid:
+                        target_geom = f"t.{quoted_geom}"
+                        scope_geom = f"ST_Transform(s.geom, {int(geom_srid)})"
                     else:
-                        t_geom = f'ST_SetSRID(t."{geom_col}", {srid})'
-                        s_geom = "s.geom"
-                    conn.execute(
-                        text(
-                            f'CREATE TABLE {target_schema}."{dest}" AS '
-                            f'SELECT t.* FROM {staging_schema}."{tbl}" t '
-                            f'JOIN {target_schema}.{scope_table} s '
-                            f"ON ST_Intersects({t_geom}, {s_geom});"
-                        )
+                        target_geom = f"ST_SetSRID(t.{quoted_geom}, {srid})"
+                        scope_geom = "s.geom"
+                    connection.exec_driver_sql(
+                        f"CREATE TABLE {destination_ref} AS "
+                        f"SELECT t.* FROM {source_ref} AS t "
+                        f"JOIN {scope_ref} AS s "
+                        f"ON ST_Intersects({target_geom}, {scope_geom})"
                     )
-                    conn.execute(
-                        text(f'CREATE INDEX ON {target_schema}."{dest}" USING GIST ("{geom_col}");')
+                    connection.exec_driver_sql(
+                        f"CREATE INDEX ON {destination_ref} USING GIST ({quoted_geom})"
                     )
                     clipped += 1
                 else:
-                    # Non-spatial metadata / lookup tables: copy in full.
-                    conn.execute(
-                        text(
-                            f'CREATE TABLE {target_schema}."{dest}" AS '
-                            f'SELECT * FROM {staging_schema}."{tbl}";'
-                        )
+                    connection.exec_driver_sql(
+                        f"CREATE TABLE {destination_ref} AS SELECT * FROM {source_ref}"
                     )
                     copied += 1
-                conn.commit()
+    finally:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                f"DROP TABLE IF EXISTS {_quote_identifier(target_schema)}."
+                f"{_quote_identifier(scope_table)}"
+            )
 
-        # ---------- 5. Clean up helper objects ----------
-        with engine.connect() as conn:
-            conn.execute(text(f"DROP TABLE IF EXISTS {target_schema}.{scope_table};"))
-            # pgosm-flex auto-creates the 'pgosm' schema (routing reference table);
-            # routing is currently not used, so drop it.
-            conn.execute(text("DROP SCHEMA IF EXISTS pgosm CASCADE;"))
-            conn.commit()
+    with infdb.connect() as db:
+        db.execute_query("DROP SCHEMA IF EXISTS pgosm CASCADE;")
 
-        log.info(
-            "OSM: done. %d spatial tables clipped, %d non-spatial copied into '%s'.",
-            clipped,
-            copied,
-            target_schema,
+    logger.info(
+        "OSM: %d spatial tables clipped and %d non-spatial tables copied into '%s'.",
+        clipped,
+        copied,
+        target_schema,
+    )
+
+def _target_import_is_complete(infdb: InfDB, cfg: dict[str, Any]) -> bool:
+    if not cfg["clip_manifest"].is_file():
+        return False
+    manifest = _read_json(cfg["clip_manifest"])
+    expected = {item["destination"] for item in manifest.get("tables", [])}
+    if not expected:
+        return False
+    engine = infdb.get_db_engine()
+    with engine.connect() as connection:
+        actual = set(_list_base_tables(connection, manifest["target_schema"]))
+    return expected.issubset(actual)
+
+
+# Mode handling and entry point
+def _repair_state(infdb: InfDB, cfg: dict[str, Any], state: ImportState) -> None:
+    """Invalidate completed stages when their external artifacts disappeared."""
+    engine = infdb.get_db_engine()
+    if state.is_complete(ImportStage.DOWNLOAD):
+        with engine.connect() as connection:
+            staging_ok = _staging_is_populated(connection, cfg["staging_schema"])
+        if not staging_ok or not cfg["staging_manifest"].is_file():
+            _invalidate_from(
+                state,
+                ImportStage.DOWNLOAD,
+                infdb,
+                "staging schema or staging manifest is missing",
+            )
+        else:
+            saved = _read_json(cfg["staging_manifest"])
+            if saved.get("fingerprint") != _fingerprint(_staging_signature(cfg)):
+                raise RuntimeError(
+                    "OSM staging configuration changed. Use overwrite mode to rebuild it."
+                )
+
+    if state.is_complete(ImportStage.MODIFY):
+        valid_manifest = cfg["clip_manifest"].is_file()
+        if valid_manifest:
+            saved = _read_json(cfg["clip_manifest"])
+            valid_manifest = saved.get("fingerprint") == _fingerprint(
+                _clip_signature(cfg)
+            )
+        if not valid_manifest:
+            _invalidate_from(
+                state,
+                ImportStage.MODIFY,
+                infdb,
+                "scope/configuration changed or clip manifest is missing",
+            )
+
+    if state.is_complete(ImportStage.IMPORT) and not _target_import_is_complete(
+        infdb, cfg
+    ):
+        _invalidate_from(
+            state,
+            ImportStage.IMPORT,
+            infdb,
+            "one or more scoped target tables are missing",
         )
+
+def _clean_all(infdb: InfDB, cfg: dict[str, Any], state: ImportState) -> None:
+    logger = infdb.get_worker_logger()
+    logger.info("OSM: cleaning database targets, staging data, cache, and state.")
+
+    _remove_helper_container()
+    _clean_scoped_targets(infdb, cfg)
+
+    staging_schemas = {cfg["staging_schema"]}
+    if cfg["staging_manifest"].is_file():
+        old = _read_json(cfg["staging_manifest"]).get("configuration", {})
+        if old.get("staging_schema"):
+            staging_schemas.add(str(old["staging_schema"]))
+    for schema in staging_schemas:
+        _clean_staging_schema(infdb, schema)
+
+    with infdb.connect() as db:
+        db.execute_query("DROP SCHEMA IF EXISTS pgosm CASCADE;")
+
+    # The named volume is owned by this loader and contains the cached .osm.pbf.
+    subprocess.run(
+        ["docker", "volume", "rm", "-f", PGOSM_VOLUME],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    state.reset(remove_file=True)
+    if cfg["state_dir"].exists():
+        shutil.rmtree(cfg["state_dir"])
+    logger.info("OSM: cleanup completed.")
+
+def load(infdb: InfDB) -> bool:
+    """Load OSM through SETUP, DOWNLOAD, MODIFY, and IMPORT stages.
+
+    User-facing modes are RESUME (default), OVERWRITE, and CLEAN. The pgosm-flex
+    program combines the remote PBF download and staging import; consequently,
+    DOWNLOAD is non-resumable as a database stage. Its named Docker volume is
+    retained after failures so pgosm-flex can reuse its cached download.
+    """
+    logger = infdb.get_worker_logger()
+    if not utils.if_active(LOADER_NAME, infdb):
         return True
 
+    try:
+        cfg = _get_config(infdb)
+        cfg["state_dir"].mkdir(parents=True, exist_ok=True)
+        options = utils.get_import_options(infdb, LOADER_NAME)
+        state = ImportState(path=cfg["state_file"], loader=LOADER_NAME)
+        logger.info("Starting OSM loader with mode '%s'.", options.mode)
+
+        if options.mode == ImportMode.CLEAN:
+            _clean_all(infdb, cfg, state)
+            return True
+
+        if options.mode == ImportMode.OVERWRITE:
+            _clean_all(infdb, cfg, state)
+            cfg["state_dir"].mkdir(parents=True, exist_ok=True)
+            state = ImportState(path=cfg["state_file"], loader=LOADER_NAME)
+        else:
+            _repair_state(infdb, cfg, state)
+
+        utils.execute_stage(
+            stage=ImportStage.SETUP,
+            state=state,
+            options=options,
+            infdb=infdb,
+            fn=lambda: _setup(infdb, cfg),
+            resumable=False,
+        )
+        utils.execute_stage(
+            stage=ImportStage.DOWNLOAD,
+            state=state,
+            options=options,
+            infdb=infdb,
+            fn=lambda: _download_and_stage(infdb, cfg),
+            cleanup_fn=lambda: _clean_staging_schema(
+                infdb, cfg["staging_schema"]
+            ),
+            resumable=False,
+        )
+        utils.execute_stage(
+            stage=ImportStage.MODIFY,
+            state=state,
+            options=options,
+            infdb=infdb,
+            fn=lambda: _build_clip_manifest(infdb, cfg),
+            cleanup_fn=lambda: _cleanup_modify(cfg),
+            resumable=False,
+        )
+        utils.execute_stage(
+            stage=ImportStage.IMPORT,
+            state=state,
+            options=options,
+            infdb=infdb,
+            fn=lambda: _import_scoped_tables(infdb, cfg),
+            cleanup_fn=lambda: _clean_scoped_targets(infdb, cfg),
+            resumable=False,
+        )
+
+        logger.info("OSM data loaded successfully.")
+        return True
     except Exception as err:
-        log.exception("An error occurred while processing OSM data: %s", str(err))
-        return False
+        logger.exception("An error occurred while processing OSM data: %s", err)
+        raise

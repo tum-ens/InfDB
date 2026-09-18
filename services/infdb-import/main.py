@@ -88,8 +88,6 @@ def main() -> None:
         log.error(f"Database is not available: {str(e)}")
         raise
 
-    
-
     # Set up Foreign Data Wrapper (FDW) if active
     if utils.if_active("fdw", infdb):
         log.info("Setting up Foreign Data Wrapper (FDW)...")
@@ -99,18 +97,6 @@ def main() -> None:
         except Exception as e:
             log.error(f"FDW setup failed: {str(e)}")
             raise
-
-    # Drop schema "opendata" and "tmp_bld" for clean development runs
-    log.info("Terminating other connections to avoid deadlocks during schema drop...")
-    with infdb.connect() as db:
-        db.execute_query("""SELECT pg_terminate_backend(pid)
-                            FROM pg_stat_activity
-                            WHERE pid <> pg_backend_pid() ;""")
-
-    log.info("Dropping schemas for clean development run...")
-    with infdb.connect() as db:  # InfdbClient context
-        db.execute_query("DROP SCHEMA IF EXISTS opendata CASCADE;")
-        db.execute_query("DROP SCHEMA IF EXISTS tmp_bld CASCADE;")
 
     # Run sql script to create changelog table and function
     log.info("Setting up changelog table and function...")
@@ -123,7 +109,7 @@ def main() -> None:
     # Launch data loading in parallel
     mp.freeze_support()
     processes: List[mp.Process] = []
-    processes.append(mp.Process(target=_run_loader, args=(need.load,), name="need"))
+    processes.append(mp.Process(target=_run_loader, args=(need.load,), name="need")) 
     processes.append(mp.Process(target=_run_loader, args=(tabula.load,), name="tabula"))
     processes.append(mp.Process(target=_run_loader, args=(plz.load,), name="plz"))
     processes.append(mp.Process(target=_run_loader, args=(basemap.load,), name="basemap"))
@@ -132,15 +118,13 @@ def main() -> None:
     processes.append(mp.Process(target=_run_loader, args=(kwp_nrw.load,), name="kwp_nrw"))
     processes.append(mp.Process(target=_run_loader, args=(kwp_nrw_oberhausen.load,), name="kwp_nrw_oberhausen"))
     processes.append(mp.Process(target=_run_loader, args=(gebaeude_neuburg.load,), name="gebaeude-neuburg"))
-    processes.append(
-        mp.Process(target=_run_loader, args=(waermeatlas_hessen_bensheim.load,), name="waermeatlas_hessen_bensheim")
-    )
+    processes.append(mp.Process(target=_run_loader, args=(waermeatlas_hessen_bensheim.load,), name="waermeatlas_hessen_bensheim"))
     processes.append(mp.Process(target=_run_loader, args=(dwd.load,), name="dwd"))
     # processes.append(mp.Process(target=_run_loader, args=(wetterdienst.load,), name="wetterdienst"))
-    processes.append(mp.Process(target=_run_loader, args=(nrw_opencloud.load,), name="nrw_opencloud"))
-    processes.append(mp.Process(target=_run_loader, args=(opendata_bavaria.load,), name="opendata_bavaria"))
-    processes.append(mp.Process(target=_run_loader, args=(osm.load,), name="osm"))
-    processes.append(mp.Process(target=_run_loader, args=(lod2.load,), name="lod2"))
+    processes.append(mp.Process(target=_run_loader, args=(nrw_opencloud.load,), name="nrw_opencloud")) 
+    processes.append(mp.Process(target=_run_loader, args=(opendata_bavaria.load,), name="opendata_bavaria")) 
+    processes.append(mp.Process(target=_run_loader, args=(osm.load,), name="osm")) 
+    processes.append(mp.Process(target=_run_loader, args=(lod2.load,), name="lod2")) 
 
     for process in processes:
         process.start()
@@ -159,10 +143,6 @@ def main() -> None:
         process_results.append((process.name, exitcode))
         # Explicitly close the process to release resources
         process.close()
-
-    # Create flat building tables (building_view + building_surface) directly
-    # from citydb using the fortiss method.
-    utils.create_building_tables(infdb=infdb)
 
     # Summarize successes and failures using stored results
     successful = [name for name, exitcode in process_results if exitcode == 0]

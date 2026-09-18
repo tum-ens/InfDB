@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Iterable, List, Optional, Union
+from typing import Any, Callable, Iterable, List, Optional, Union
 from urllib.parse import urljoin, urlparse
 from zipfile import BadZipFile, ZipFile
 
@@ -20,6 +20,7 @@ import requests
 from bs4 import BeautifulSoup
 from pyinfdb import InfDB
 from pySmartDL import SmartDL
+from .import_state import ImportOptions, ImportStage, ImportState, ImportMode
 
 # ============================== Constants ==============================
 HTTP_TIMEOUT_SECONDS: int = 60
@@ -180,124 +181,283 @@ def _requests_download(
     url: str,
     dest_dir: str,
     infdb: InfDB,
-    username: str,
-    access_token: str,
-    timeout=60,
-    max_retries=5,
-    backoff_base=1.5,
-    chunk=1024 * 1024,
+    username: str | None = None,
+    access_token: str | None = None,
+    timeout: int = 60,
+    max_retries: int = 5,
+    backoff_base: float = 1.5,
+    chunk: int = 1024 * 1024,
+    *,
+    filename: str | None = None,
 ) -> str:
-    """Fetches HEAD (size if available) → streamed GET with retries/backoff."""
-    os.makedirs(dest_dir, exist_ok=True)
+    """Resume HTTP/WebDAV downloads using byte ranges and verified lengths.
 
-    # filename from URL path
-    filename = os.path.basename(urlparse(url).path) or "download"
-    dest = os.path.join(dest_dir, filename)
+    Partial bytes and response metadata persist across process restarts. Strong
+    ETags (or Last-Modified) protect against appending a changed representation.
+    Without validators, size-based resume assumes the remote content is stable.
+    Do not run concurrent writers for the same destination.
+    """
+    import hashlib
+    import re
+
+    if chunk <= 0 or max_retries < 0:
+        raise ValueError("chunk must be positive and max_retries non-negative")
+
+    filename = filename or os.path.basename(urlparse(url).path) or "download"
+    if Path(filename).name != filename or filename in (".", ".."):
+        raise ValueError("filename must be a basename")
+
+    destination = Path(dest_dir) / filename
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    part = Path(str(destination) + ".part")
+    metadata_path = Path(str(destination) + ".download.json")
+    metadata_tmp = Path(str(metadata_path) + ".tmp")
+    source_id = hashlib.sha256(url.encode()).hexdigest()
     log = infdb.get_worker_logger()
 
-    auth = (username, access_token)
-    session = requests.Session()
-    session.auth = auth
-
-    # HEAD: get size if available
-    size = None
-    try:
-        with session.head(url, allow_redirects=True, timeout=timeout) as r:
-            if r.ok and "content-length" in r.headers:
-                size = int(r.headers["content-length"])
-    except Exception as exc:
-        log.exception("Exception occurred during _requests_download(): %s", exc)
-
-    # short-circuit if already present with same size
-    if size and os.path.exists(dest) and os.path.getsize(dest) == size:
-        log.info("File %s already exists (size match).", dest)
-        return dest
-    if os.path.exists(dest):
-        log.info("File %s already exists (size unknown); skipping re-download.", dest)
-        return dest
-
-    # GET with retries
-    for attempt in range(max_retries + 1):
+    def read_metadata():
         try:
-            with session.get(url, stream=True, timeout=timeout) as resp:
-                resp.raise_for_status()
-                tmp = dest + ".part"
-                with open(tmp, "wb") as f:
-                    for b in resp.iter_content(chunk_size=chunk):
-                        if b:
-                            f.write(b)
-                if size and os.path.getsize(tmp) != size:
-                    raise IOError(f"Size mismatch: expected {size}, got {os.path.getsize(tmp)}")
-                os.replace(tmp, dest)
-                log.info("Downloaded %s", dest)
-                return dest
-        except Exception as e:
-            if attempt >= max_retries:
-                # don’t leak creds in logs
-                log.error("Download failed for %s: %s", url, e.__class__.__name__)
-                raise
-            sleep_s = (backoff_base**attempt) + random.uniform(0, 0.25 * backoff_base)
-            log.warning("Retry %d/%d for %s in %.1fs", attempt + 1, max_retries, url, sleep_s)
-            time.sleep(sleep_s)
+            value = json.loads(metadata_path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
-    session.close()
+    def save_metadata(value):
+        metadata_tmp.write_text(json.dumps(value), encoding="utf-8")
+        metadata_tmp.replace(metadata_path)
+
+    def length(headers):
+        value = headers.get("Content-Length")
+        if value is None:
+            return None
+        result = int(value)
+        if result < 0:
+            raise ValueError("Negative Content-Length")
+        return result
+
+    def validator(headers):
+        etag = headers.get("ETag")
+        if etag and not etag.startswith("W/"):
+            return etag
+        return headers.get("Last-Modified")
+
+    metadata = read_metadata()
+    with requests.Session() as session:
+        session.headers.update({"Accept-Encoding": "identity", "User-Agent": "Mozilla/5.0"})
+        if username is not None or access_token is not None:
+            if not username or not access_token:
+                raise ValueError("Both username and access_token are required")
+            session.auth = (username, access_token)
+        last_error = None
+        for attempt in range(max_retries + 1):
+            try:
+                total, current_validator = None, None
+                try:
+                    with session.head(url, allow_redirects=True, timeout=timeout) as head:
+                        head.raise_for_status()
+                        if head.headers.get("Content-Encoding", "identity").lower() == "identity":
+                            total = length(head.headers)
+                            current_validator = validator(head.headers)
+                except (requests.RequestException, ValueError):
+                    # HEAD is optional. A GET may still support byte ranges.
+                    pass
+
+                same_source = metadata.get("source") in (None, source_id)
+                changed = not same_source or (
+                    metadata.get("validator") is not None
+                    and current_validator is not None
+                    and metadata["validator"] != current_validator
+                ) or (
+                    metadata.get("total") is not None and total is not None
+                    and metadata["total"] != total
+                )
+                if changed:
+                    part.unlink(missing_ok=True)
+                    metadata = {"source": source_id, "validator": current_validator,
+                                "total": total, "complete": False}
+                    save_metadata(metadata)
+                elif metadata.get("complete", not metadata) and destination.is_file() and total is not None and destination.stat().st_size == total:
+                    log.info("Download already complete: %s (%d bytes)", destination, total)
+                    return str(destination)
+
+                # Old helpers wrote directly to the destination. Adopt a shorter
+                # legacy file only when HEAD supplies a usable expected size.
+                if not changed and metadata.get("complete", not metadata) and not part.exists() and destination.is_file() and total is not None:
+                    if 0 < destination.stat().st_size < total:
+                        destination.replace(part)
+                offset = part.stat().st_size if part.exists() else 0
+                if total is not None and offset > total:
+                    part.unlink()
+                    offset = 0
+                # Do not finalize solely from file size: the last response may
+                # have failed validation. A range request confirms EOF below.
+                headers = {}
+                if offset:
+                    headers["Range"] = f"bytes={offset}-"
+                    saved_validator = metadata.get("validator")
+                    if saved_validator:
+                        headers["If-Range"] = saved_validator
+                    log.info("Resuming %s from byte %d", destination.name, offset)
+
+                with session.get(url, headers=headers, stream=True, timeout=timeout) as response:
+                    if response.status_code == 416 and offset:
+                        match = re.fullmatch(r"bytes \*/(\d+)", response.headers.get("Content-Range", ""))
+                        response_validator = validator(response.headers)
+                        validator_changed = (metadata.get("validator") and response_validator
+                                             and metadata["validator"] != response_validator)
+                        if match and int(match[1]) == offset and not validator_changed and (total is None or total == offset):
+                            part.replace(destination)
+                            save_metadata({"source": source_id, "validator": response_validator or current_validator or metadata.get("validator"), "total": offset, "complete": True})
+                            return str(destination)
+                        part.unlink(missing_ok=True)
+                        metadata = {}
+                        raise IOError("Unsatisfied range; retrying the download from zero")
+                    response.raise_for_status()
+                    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                        raise IOError("Server ignored identity encoding; byte resume is unsafe")
+                    body_length = length(response.headers)
+                    response_validator = validator(response.headers)
+                    if response.status_code == 206:
+                        match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
+                        if not match:
+                            raise IOError("Missing or invalid Content-Range")
+                        start, end, response_total = map(int, match.groups())
+                        if start != offset or end < start or end >= response_total:
+                            raise IOError("Unexpected Content-Range bounds")
+                        if total is not None and total != response_total:
+                            part.unlink(missing_ok=True)
+                            metadata = {}
+                            raise IOError("Remote size changed during resume")
+                        if offset and metadata.get("validator") and response_validator and metadata["validator"] != response_validator:
+                            part.unlink(missing_ok=True)
+                            metadata = {}
+                            raise IOError("Remote validator changed during resume")
+                        expected_body = end - start + 1
+                        if body_length is not None and body_length != expected_body:
+                            raise IOError("Content-Length disagrees with Content-Range")
+                        total = response_total
+                        mode = "ab" if offset else "wb"
+                    elif response.status_code == 200:
+                        # A server may ignore Range or return a new representation
+                        # after If-Range. Never append a full response.
+                        offset, mode = 0, "wb"
+                        expected_body = body_length
+                        if body_length is not None:
+                            total = body_length  # GET is authoritative over HEAD.
+                        elif current_validator and response_validator and current_validator != response_validator:
+                            total = None  # HEAD described an older representation.
+                    else:
+                        raise IOError(f"Unexpected download status {response.status_code}")
+                    metadata = {"source": source_id, "validator": response_validator, "total": total, "complete": False}
+                    # Truncate before updating metadata for a new representation.
+                    with part.open(mode) as output:
+                        save_metadata(metadata)
+                        received = 0
+
+                        progress_interval = 15.0  # seconds
+                        started_at = time.monotonic()
+                        last_progress = started_at
+
+                        for block in response.iter_content(chunk_size=chunk):
+                            if not block:
+                                continue
+
+                            if expected_body is not None and received + len(block) > expected_body:
+                                raise IOError("Response exceeds its declared length")
+
+                            output.write(block)
+                            received += len(block)
+
+                            now = time.monotonic()
+                            if now - last_progress >= progress_interval:
+                                elapsed = max(now - started_at, 0.001)
+
+                                # Bytes transferred during this HTTP response.
+                                speed_mib = received / elapsed / (1024 * 1024)
+
+                                # Includes bytes already downloaded before a resumed request.
+                                current_bytes = offset + received
+                                current_mib = current_bytes / (1024 * 1024)
+
+                                if total is not None and total > 0:
+                                    log.info(
+                                        "Download progress %s: %.1f%% "
+                                        "(%.1f / %.1f MiB, %.1f MiB/s)",
+                                        filename,
+                                        min(current_bytes / total * 100, 100.0),
+                                        current_mib,
+                                        total / (1024 * 1024),
+                                        speed_mib,
+                                    )
+                                else:
+                                    log.info(
+                                        "Download progress %s: %.1f MiB downloaded "
+                                        "(%.1f MiB/s, total size unknown)",
+                                        filename,
+                                        current_mib,
+                                        speed_mib,
+                                    )
+
+                                last_progress = now
+
+                    if expected_body is not None and received != expected_body:
+                        raise IOError("Response ended before its declared length")
+                    if total is not None and part.stat().st_size != total:
+                        raise IOError("Download is not yet complete")
+                part.replace(destination)
+                metadata["complete"] = True
+                save_metadata(metadata)
+                return str(destination)
+            except (requests.RequestException, OSError, ValueError) as exc:
+                last_error = exc
+                # Avoid logging signed URLs or credentials embedded in exceptions.
+                log.warning("Download attempt %d failed for %s (%s)", attempt + 1, destination.name, type(exc).__name__)
+                if attempt < max_retries:
+                    time.sleep(min(backoff_base ** attempt, 30))
+        raise RuntimeError(f"Unable to download {destination.name} after {max_retries + 1} attempts") from last_error
 
 
 def download_files(
-    urls, file_path: str, infdb: InfDB, protocol: str = "http", username: str = None, access_token: str = None
+    urls, file_path: str, infdb: InfDB, protocol: str = "http",
+    username: str = None, access_token: str = None,
+    *, destination_is_file: bool | None = None,
 ) -> list[str]:
-    """Downloads files using either the requests library (WebDAV) or SmartDL.
+    """Use shared resumable requests for HTTP(S)/WebDAV.
 
-    If `webdav` provided → use requests (supports WebDAV basic auth).
-    Else → use SmartDL (your current async flow).
+    A directory downloads URL basenames. A file destination requires one URL.
+    Explicit destination_is_file resolves extensionless files/dotted directories;
+    otherwise the existing extension-based convention is retained.
+    Non-HTTP URLs retain the SmartDL backend. HTTP downloads run sequentially.
     """
-    # Create base path if base_path is supposed to be a directory
-    filename, name, extension = get_file_from_url(file_path)
-    log = infdb.get_worker_logger()
-    if extension:
-        base_path = os.path.dirname(file_path)
-    else:
-        base_path = file_path
-    os.makedirs(base_path, exist_ok=True)
-
     url_list = _ensure_list(urls)
-
-    # Auth path (WebDAV or protected HTTP)
+    if not url_list:
+        return []
+    destination = Path(file_path)
+    if destination_is_file is None:
+        destination_is_file = not destination.is_dir() and bool(destination.suffix)
+    if destination_is_file and len(url_list) != 1:
+        raise ValueError("A file destination requires exactly one URL")
+    base = destination.parent if destination_is_file else destination
+    base.mkdir(parents=True, exist_ok=True)
     if protocol == "webdav":
-        if not username:
-            username = os.getenv("WEBDAV_NEED_INTERNAL_USERNAME")
-            log.debug("Using username from environment: %s", username)
-        if not access_token:
-            access_token = os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN")
-            log.debug("Using access token from environment: %s", access_token)
-        
+        username = username or os.getenv("WEBDAV_NEED_INTERNAL_USERNAME")
+        access_token = access_token or os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN")
         if not username or not access_token:
-            log.error("WebDAV protocol requires username and access_token for authentication.")
-
-        results = []
-        for url in url_list:
-            results.append(_requests_download(url, base_path, infdb, username=username, access_token=access_token))
-        return results
-
-    # Original SmartDL path (no auth)
-    objs = []
-    files = []
-    for url in url_list:
-        obj = SmartDL(url, file_path, progress_bar=WGET_PROGRESS_BAR)
-        target_path = obj.get_dest()
-        if os.path.exists(target_path):
-            log.info("File %s already exists.", target_path)
+            raise ValueError("WebDAV requires username and access_token")
+    names = [destination.name if destination_is_file else os.path.basename(urlparse(u).path) or "download" for u in url_list]
+    if len(set(names)) != len(names):
+        raise ValueError("Download URLs have colliding destination filenames")
+    results = []
+    for url, name in zip(url_list, names, strict=True):
+        if urlparse(url).scheme.lower() in ("http", "https"):
+            results.append(_requests_download(url, str(base), infdb, username, access_token, filename=name))
         else:
-            log.info("File %s downloading ...", target_path)
-            obj.start(blocking=False)
-
-        objs.append(obj)
-
-    files: list[str] = []
-    for obj in objs:
-        obj.wait()
-        files.append(obj.get_dest())
-    return files
+            obj = SmartDL(url, str(base / name), progress_bar=WGET_PROGRESS_BAR)
+            obj.start(blocking=True)
+            if not obj.isSuccessful():
+                raise RuntimeError(f"Download failed: {name}")
+            results.append(obj.get_dest())
+    return results
 
 
 def unzip(zip_files, unzip_dir: str, infdb: InfDB) -> None:
@@ -341,7 +501,7 @@ def download_aria2c(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     # Build command
-    cmd_parts: list[str] = ["aria2c"]
+    cmd_parts: list[str] = ["aria2c", "--auto-save-interval=5", "--always-resume=false"]
 
     # Connection settings
     if continue_download:
@@ -354,11 +514,9 @@ def download_aria2c(
         cmd_parts.extend(["-s", str(max_connection_per_server)])
 
     # Overwrite behavior
-    if not allow_overwrite:
-        cmd_parts.append("--allow-overwrite=false")
+    cmd_parts.append(f"--allow-overwrite={str(allow_overwrite).lower()}")
 
-    if not auto_file_renaming:
-        cmd_parts.append("--auto-file-renaming=false")
+    cmd_parts.append(f"--auto-file-renaming={str(auto_file_renaming).lower()}")
 
     # Logging
     if quiet:
@@ -374,7 +532,9 @@ def download_aria2c(
     cmd_parts.append(url)
 
     # Execute: pass argv list so subprocess can find `aria2c`
-    do_cmd(infdb, cmd_parts)
+    return_code = do_cmd(infdb, cmd_parts)
+    if return_code != 0:
+        raise RuntimeError(f"aria2c download failed with return code {return_code}")
 
 
 def download_aria2c_many(
@@ -390,6 +550,10 @@ def download_aria2c_many(
 
     Much faster than calling aria2c once per file.
     """
+    if not urls:
+        return
+    if any("\n" in u or "\r" in u for u in urls):
+        raise ValueError("aria2 URLs must not contain newlines")
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -399,7 +563,7 @@ def download_aria2c_many(
         for u in urls:
             f.write(u.strip() + "\n")
 
-    cmd_parts: list[str] = ["aria2c"]
+    cmd_parts: list[str] = ["aria2c", "--auto-save-interval=5", "--always-resume=false", "--auto-file-renaming=false", "--allow-overwrite=false"]
 
     if continue_download:
         cmd_parts.append("-c")
@@ -410,7 +574,9 @@ def download_aria2c_many(
 
     cmd_parts.extend(["-d", str(output_dir), "-i", str(url_file)])
 
-    do_cmd(infdb, cmd_parts)
+    return_code = do_cmd(infdb, cmd_parts)
+    if return_code != 0:
+        raise RuntimeError(f"aria2c download failed with return code {return_code}")
 
 
 def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False) -> int:
@@ -423,6 +589,18 @@ def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False) -> int:
     if isinstance(cmd, str) and not shell:
         cmd = shlex.split(cmd)
     return infdb_do_cmd(infdb, cmd, is_shell_interpreted=shell)
+
+def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False, env: dict | None = None) -> int:
+    """Executes a shell command.
+
+    - If `cmd` is a string and shell=False: split into argv via shlex.split (safe).
+    - If `cmd` is a string and shell=True: pass directly to shell (needed for pipes, redirections).
+    - If `cmd` is a list: passed as-is.
+    """
+    if isinstance(cmd, str) and not shell:
+        cmd = shlex.split(cmd)
+
+    return infdb_do_cmd(infdb, cmd, is_shell_interpreted=shell, env=env)
 
 
 # =================== geospatial / DB import helpers ===================
@@ -1047,11 +1225,11 @@ def create_building_tables(infdb: InfDB) -> None:
             log.info(f"{output_schema}.building_surface completed")
     except Exception:
         infdb.get_logger().exception(f"{output_schema}.building_view / building_surface failed")
+        raise
 
 # ============================== Shell helper ==============================
 
-
-def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool = False) -> int:
+def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool = False, env: dict | None = None) -> int:
     """
     Executes a shell command, streaming output to the logger.
 
@@ -1082,6 +1260,7 @@ def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool 
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
+        env=env,
     )
     if process.stdout:
         for line in process.stdout:
@@ -1092,3 +1271,193 @@ def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool 
     else:
         log.error("Command failed with return code %s", return_code)
     return return_code
+
+# ============================== Stateful Import helpers ==============================
+
+def get_import_options(
+    infdb: InfDB,
+    source: str,
+    *,
+    clean: bool | None = None,
+    overwrite: bool | None = None,
+    resume: bool | None = None,
+) -> ImportOptions:
+    """Resolve the loader's three-mode import behavior.
+
+    Resolution order:
+    1. Source-specific ``import_mode``.
+    2. Global ``infdb-import.import_mode``.
+    3. ``resume`` as the default.
+
+    Explicit keyword arguments are primarily useful for tests and internal
+    callers. Enabling one explicitly disables the other two modes.
+    """
+    tool_name = infdb.get_toolname()
+
+    configured_mode = infdb.get_config_value(
+        [tool_name, "sources", source, "import_mode"]
+    )
+
+    if configured_mode is None:
+        configured_mode = infdb.get_config_value(
+            [tool_name, "import_mode"]
+        )
+
+    mode_text = str(configured_mode or ImportMode.RESUME).strip().lower()
+
+    try:
+        mode = ImportMode(mode_text)
+    except ValueError as exc:
+        valid_modes = ", ".join(item.value for item in ImportMode)
+        raise ValueError(
+            f"Invalid import_mode {configured_mode!r} for loader "
+            f"{source!r}. Expected one of: {valid_modes}."
+        ) from exc
+
+    flags = {
+        "clean": mode == ImportMode.CLEAN,
+        "overwrite": mode == ImportMode.OVERWRITE,
+        "resume": mode == ImportMode.RESUME,
+    }
+
+    explicit = {
+        "clean": clean,
+        "overwrite": overwrite,
+        "resume": resume,
+    }
+
+    explicitly_enabled = [
+        name for name, value in explicit.items() if value is True
+    ]
+
+    if len(explicitly_enabled) > 1:
+        raise ValueError(
+            "Only one import mode may be explicitly enabled."
+        )
+
+    if explicitly_enabled:
+        selected = explicitly_enabled[0]
+        flags = {
+            "clean": selected == "clean",
+            "overwrite": selected == "overwrite",
+            "resume": selected == "resume",
+        }
+    else:
+        for name, value in explicit.items():
+            if value is False:
+                flags[name] = False
+
+    return ImportOptions(**flags)
+
+def clean_target(infdb: InfDB, schema: str, target: str | None = None, *, target_type: str = "table", cascade: bool = True,) -> None:
+    """Remove an imported target from the database."""
+
+    log = infdb.get_worker_logger()
+
+    if target_type == "schema":
+        statement = f'DROP SCHEMA IF EXISTS "{schema}" CASCADE;'
+        target_name = schema
+    elif target_type == "table":
+        if not target:
+            raise ValueError("target is required when target_type='table'")
+
+        cascade_sql = " CASCADE" if cascade else ""
+        statement = (
+            f'DROP TABLE IF EXISTS "{schema}"."{target}"{cascade_sql};'
+        )
+        target_name = f"{schema}.{target}"
+    else:
+        raise ValueError(f"Unsupported target type: {target_type}")
+
+    log.info("Cleaning import target %s (%s)", target_name, target_type)
+
+    with infdb.connect() as db:
+        db.execute_query(statement)
+
+def execute_stage(
+    *,
+    stage: ImportStage,
+    state: ImportState,
+    options: ImportOptions,
+    infdb: InfDB,
+    fn: Callable[..., Any],
+    cleanup_fn: Callable[[], None] | None = None,
+    resumable: bool = False,
+    **kwargs,
+) -> Any:
+    """
+    Executes a loader stage with resume/overwrite handling.
+    Parameters
+    ----------
+    stage:
+        Current import stage.
+    state:
+        ImportState instance.
+    options:
+        ImportOptions instance.
+    infdb:
+        Current InfDB instance.
+    fn:
+        Function implementing the stage.
+    cleanup_fn:
+        Optional cleanup function executed before a non-resumable stage
+        is restarted.
+    resumable:
+        Whether the stage can resume from partial progress.
+    kwargs:
+        Passed directly to fn().
+    """
+    log = infdb.get_worker_logger()
+
+    # Resume mode
+    if options.resume and state.is_complete(stage):
+        log.info(
+            "Skipping stage '%s' because it is already completed.",
+            stage,
+        )
+        return None
+    
+    # Overwrite mode
+    if options.overwrite:
+        if cleanup_fn:
+            log.info(
+                "Overwrite enabled; cleaning stage '%s'.",
+                stage,
+            )
+            cleanup_fn()
+
+    # Resume handling for non-resumable stages
+    elif options.resume and not resumable:
+        stage_info = (
+            state.state
+            .get("stages", {})
+            .get(str(stage), {})
+        )
+
+        if stage_info.get("status") in (
+            "failed",
+            "interrupted",
+            "running",
+        ):
+            if cleanup_fn:
+                log.info("Restarting non-resumable stage '%s' from scratch.", stage)
+                cleanup_fn()
+
+    # Execute
+    log.info("Starting stage '%s'.", stage)
+    state.start(stage)
+
+    try:
+        result = fn(**kwargs)
+        state.complete(stage)
+        log.info("Completed stage '%s'.", stage)
+        return result
+
+    except Exception as exc:
+        state.fail(stage, exc)
+        log.exception(
+            "Stage '%s' failed: %s",
+            stage,
+            exc,
+        )
+        raise
