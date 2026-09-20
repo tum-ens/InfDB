@@ -135,3 +135,19 @@ pages:
   artifacts:
     paths:
       - public
+
+# Manual connectivity test for the dedicated Proxmox runner V2
+proxmox-runner-smoke:
+  stage: setup
+  tags:
+    - infdb-proxmox
+  before_script: []
+  script:
+    - echo "Hostname:"
+    - hostname
+    - echo "User:"
+    - whoami
+    - docker version
+    - docker compose version
+    - docker run --rm hello-world
+  when: manual
