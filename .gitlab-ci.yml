@@ -159,6 +159,7 @@ readme-install-smoke:
   before_script: []
   script:
     - rm -f .env compose.yml
+    - docker volume rm infdb-import-data 2>/dev/null || true
     - bash infdb.sh start
     - docker compose ps
     - docker compose config --quiet
