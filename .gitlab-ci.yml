@@ -151,3 +151,17 @@ proxmox-runner-smoke:
     - docker compose version
     - docker run --rm hello-world
   when: manual
+
+  readme-install-smoke:
+  stage: setup
+  tags:
+    - infdb-proxmox
+  before_script: []
+  script:
+    - rm -f .env compose.yml
+    - bash infdb.sh start
+    - docker compose ps
+    - docker compose config --quiet
+  after_script:
+    - bash infdb.sh stop
+  when: manual
