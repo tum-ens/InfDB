@@ -152,7 +152,7 @@ proxmox-runner-smoke:
     - docker run --rm hello-world
   when: manual
 
-  readme-install-smoke:
+readme-install-smoke:
   stage: setup
   tags:
     - infdb-proxmox
