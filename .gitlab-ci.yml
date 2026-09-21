@@ -228,6 +228,10 @@ linear-heat-density-demo:
 
   after_script:
     - bash infdb.sh stop
+  
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $RUN_WEEKLY_LINEAR_HEAT == "true"'
+    - when: manual
+      allow_failure: true
 
-  when: manual
   timeout: 4h
