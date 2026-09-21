@@ -186,7 +186,32 @@ linear-heat-density-demo:
     - bash infdb.sh import
 
     # Exakt die auf der Website angegebene Toolchain ausführen
-    - uv run python3 tools/tools.py -p linear
+    - |
+      echo "Starting Linear Heat Density tool..."
+
+      heartbeat() {
+        while true; do
+          echo "[$(date --iso-8601=seconds)] Linear Heat Density processing is still running..."
+          sleep 60
+        done
+      }
+
+      heartbeat &
+      HEARTBEAT_PID=$!
+
+      cleanup_heartbeat() {
+        kill "$HEARTBEAT_PID" 2>/dev/null || true
+        wait "$HEARTBEAT_PID" 2>/dev/null || true
+      }
+
+      trap cleanup_heartbeat EXIT
+
+      uv run python3 tools/tools.py -p linear
+
+      cleanup_heartbeat
+      trap - EXIT
+
+      echo "Linear Heat Density tool completed successfully."
 
     # Ergebnis wie auf der Website beschrieben in PostgreSQL kontrollieren
     - |
