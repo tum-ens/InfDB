@@ -166,3 +166,67 @@ readme-install-smoke:
   after_script:
     - bash infdb.sh stop
   when: manual
+
+linear-heat-density-demo:
+  stage: test
+  tags:
+    - infdb-proxmox
+
+  before_script:
+    - which uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+    - export PATH="$HOME/.local/bin:$PATH"
+
+  script:
+    # InfDB starten
+    - rm -f .env compose.yml
+    - bash infdb.sh start --wait --wait-timeout 120
+
+    # OpenData gemäß Repository-Konfiguration importieren
+    - bash infdb.sh import
+
+    # Exakt die auf der Website angegebene Toolchain ausführen
+    - uv run python3 tools/tools.py -p linear
+
+    # Ergebnis wie auf der Website beschrieben in PostgreSQL kontrollieren
+    - |
+      set -a
+      source .env
+      set +a
+
+      docker compose exec -T postgres \
+        psql \
+        --username="$SERVICES_POSTGRES_USER" \
+        --dbname="$SERVICES_POSTGRES_DB" \
+        --set=ON_ERROR_STOP=1 \
+        --command="
+          SELECT *
+          FROM linear_heat_density.linear_heat_density
+          LIMIT 10;
+        "
+
+    # Zusätzlich eine kompakte fachliche Zusammenfassung ausgeben
+    - |
+      docker compose exec -T postgres \
+        psql \
+        --username="$SERVICES_POSTGRES_USER" \
+        --dbname="$SERVICES_POSTGRES_DB" \
+        --set=ON_ERROR_STOP=1 \
+        --command="
+          SELECT
+            gemeindeschluessel,
+            COUNT(*) AS street_segments,
+            ROUND(SUM(street_length), 2) AS total_street_length,
+            ROUND(SUM(total_heat_demand), 2) AS total_heat_demand,
+            ROUND(MIN(linear_heat_density), 2) AS min_density,
+            ROUND(AVG(linear_heat_density), 2) AS avg_density,
+            ROUND(MAX(linear_heat_density), 2) AS max_density
+          FROM linear_heat_density.linear_heat_density
+          GROUP BY gemeindeschluessel
+          ORDER BY gemeindeschluessel;
+        "
+
+  after_script:
+    - bash infdb.sh stop
+
+  when: manual
+  timeout: 4h
