@@ -169,6 +169,7 @@ readme-install-smoke:
 
 linear-heat-density-demo:
   stage: test
+  needs: []
   tags:
     - infdb-proxmox
 
