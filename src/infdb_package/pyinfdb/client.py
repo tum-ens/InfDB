@@ -215,20 +215,44 @@ class InfdbClient:
 
             # combined or partial coverage: build UNION of per-schema filtered selects
             per_ags = plan.get("per_ags") or {}
+            ags_columns = plan.get("ags_columns") or {}
+
+            uncovered = sorted(a for a, sch in per_ags.items() if not sch)
+            if uncovered:
+                self.log.warning(
+                    "No input schema of %s provides %s for AGS %s",
+                    input_schemas, relation, ", ".join(uncovered),
+                )
+
             per_schema_ags = {}
-            for ags_val, sch in per_ags.items():
-                if sch:
-                    per_schema_ags.setdefault(sch, []).append(ags_val)
+            for sch in input_schemas:
+                for ags_val, chosen in per_ags.items():
+                    if chosen == sch:
+                        per_schema_ags.setdefault(sch, []).append(ags_val)
 
             parts = []
+            unfiltered_schema = None
             for sch in input_schemas:
                 ags_for_sch = per_schema_ags.get(sch)
                 if not ags_for_sch:
                     continue
+                # Relations without an AGS column cannot be filtered per provider, and
+                # a UNION of unfiltered relations would duplicate rows.
+                ags_col = ags_columns.get(sch)
+                if not ags_col:
+                    unfiltered_schema = max(
+                        per_schema_ags, key=lambda s: len(per_schema_ags[s])
+                    )
+                    break
                 # quote AGS literals
                 quoted_vals = ", ".join([f"'{str(a).replace("'", "''")}'" for a in ags_for_sch])
-                part = f"(SELECT * FROM {self._quote_identifier(sch)}.{self._quote_identifier(relation)} WHERE {self._quote_identifier('ags')} IN ({quoted_vals}))"
+                part = f"(SELECT * FROM {self._quote_identifier(sch)}.{self._quote_identifier(relation)} WHERE {self._quote_identifier(ags_col)} IN ({quoted_vals}))"
                 parts.append(part)
+
+            if unfiltered_schema:
+                target = f"{self._quote_identifier(unfiltered_schema)}.{self._quote_identifier(relation)}"
+                sql = sql.replace(source, target)
+                continue
 
             # If no parts constructed, try including any provider that has coverage (decisions)
             if not parts:
