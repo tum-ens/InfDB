@@ -149,4 +149,3 @@ readme-install-smoke:
   after_script:
     - bash infdb.sh stop
   when: manual
-    - pytest --cov=src --cov-report=xml --cov-report=html
