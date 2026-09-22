@@ -135,13 +135,18 @@ pages:
   artifacts:
     paths:
 
-runner-smoke:
-  stage: test
+readme-install-smoke:
+  stage: setup
   tags:
     - infdb-proxmox
+  before_script: []
   script:
-    - docker info
-    - docker compose version
-    - uv sync --group=test
-    - source .venv/bin/activate
+    - rm -f .env compose.yml
+    - docker volume rm infdb-import-data 2>/dev/null || true
+    - bash infdb.sh start
+    - docker compose ps
+    - docker compose config --quiet
+  after_script:
+    - bash infdb.sh stop
+  when: manual
     - pytest --cov=src --cov-report=xml --cov-report=html
