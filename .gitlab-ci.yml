@@ -134,4 +134,15 @@ pages:
       - ~/.cache/ 
   artifacts:
     paths:
+
+runner-smoke:
+  tags:
+    - infdb-proxmox
+  before_script: []
+  script:
+    - echo "Branch: $CI_COMMIT_REF_NAME"
+    - echo "Commit: $CI_COMMIT_SHA"
+    - whoami
+    - docker version
+    - docker compose version
       - public
