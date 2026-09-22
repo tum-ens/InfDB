@@ -136,13 +136,12 @@ pages:
     paths:
 
 runner-smoke:
+  stage: test
   tags:
     - infdb-proxmox
-  before_script: []
   script:
-    - echo "Branch: $CI_COMMIT_REF_NAME"
-    - echo "Commit: $CI_COMMIT_SHA"
-    - whoami
-    - docker version
+    - docker info
     - docker compose version
-      - public
+    - uv sync --group=test
+    - source .venv/bin/activate
+    - pytest --cov=src --cov-report=xml --cov-report=html
