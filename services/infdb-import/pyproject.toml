@@ -23,7 +23,7 @@ dependencies = [
     "marshmallow>=3.13,<4",
     "charset-normalizer",
     "pyinfdb",
-    "open-mastr",
+    "open-mastr==1.0.0",
 ]
 
 [tool.uv.sources]
