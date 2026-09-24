@@ -6,7 +6,7 @@ from open_mastr import Mastr, format_mastr_table_to_db_table
 from . import utils
 from pyinfdb import InfDB
 
-from sqlalchemy import event, text
+from sqlalchemy import text
 
 
 def load(infdb: InfDB) -> None:
@@ -29,6 +29,7 @@ def load(infdb: InfDB) -> None:
             connection.commit()
 
         infdb_engine = infdb.get_db_engine()
+        os.environ["OUTPUT_PATH"] = download_path
         mas = Mastr(engine=infdb_engine)
 
         # Generate SQLAlchemy table definitions without creating the tables
@@ -69,7 +70,6 @@ def load(infdb: InfDB) -> None:
         #       - open-mastr logging -> ingegrate into infdb_logger  
         #       - maybe actually download into sqlite and then transfer to postgres
         #       - my wrapper makes it so that all tables are created in the correct schema, but they are empty. citydb still contains the filled ones
-        #       - open-mastr logging -> ingegrate into infdb_logger  
         #        
         #       - support the import active function
         #       - make them have ags data???
