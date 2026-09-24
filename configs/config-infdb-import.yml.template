@@ -813,6 +813,7 @@ infdb-import:
                 - "Gebaeude_Fortschreibung_erhoeht"
         open_mastr:
             status: active
+            path: "{infdb-import/path/opendata}/open_mastr/"
             jonas: was-here
             schema: open_mastr
             data:
