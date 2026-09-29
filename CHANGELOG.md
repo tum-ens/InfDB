@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   these columns stay in `opendata.postcodes_germany` but are empty.
 - PLZ download: keeps the file only if it is a GeoJSON FeatureCollection. ArcGIS Hub answers with a
   "Pending" status while it regenerates the export; that response was cached as the data file.
+- OSM import on ARM hosts (e.g. Apple Silicon): the amd64-only pgosm-flex image now runs under amd64 emulation
+  instead of failing with "no matching manifest"; the Docker CLI in the import image matches the build architecture.
 
 ## [4.1.4] - 2026-06-09
 
