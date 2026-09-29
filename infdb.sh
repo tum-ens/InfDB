@@ -73,9 +73,19 @@ cmd_import() {
     generate_compose "${selected_profiles[@]}" "import"
 
     echo "=== Importing data ==="
-    docker compose --profile "import" up --remove-orphans "$@" 
+    # Start the selected services except the importer in the background, then run only the importer
+    # in the foreground: --exit-code-from implies --abort-on-container-exit, which stops every
+    # service that `up` covers.
+    local background_profiles
+    background_profiles=$(printf '%s\n' "${selected_profiles[@]}" | grep -vx "import" | paste -sd, -)
+    if [[ -n "$background_profiles" ]]; then
+        COMPOSE_PROFILES="$background_profiles" docker compose up -d --remove-orphans
+    fi
+    local exit_code=0
+    docker compose --profile "import" up --exit-code-from infdb-import "$@" infdb-import || exit_code=$?
 
     generate_compose "${selected_profiles[@]}"
+    return "$exit_code"
 }
 
 cmd_stop() {

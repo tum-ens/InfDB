@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   download or loader no longer wipes the tables of the other sources. Some loaders still empty their own table before
   the new data is complete (openmeteo, the census COPY). `import_layers` now overwrites every distinct target table once instead
   of appending all layers after the first. Tables of sources that were switched off are no longer removed automatically.
+- `infdb.sh import` and `tools/tools.py` exit non-zero when an import loader or a tool container fails, so CI and
+  scripts can detect failures. `infdb.sh import` no longer accepts `-d`, and extra `up` options (e.g.
+  `--no-recreate`) apply only to the importer, not to the services it starts in the background.
 
 ## [4.1.4] - 2026-06-09
 

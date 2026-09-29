@@ -62,7 +62,8 @@ case "$1" in
         docker compose -f "$(dirname "$0")/compose.yml" \
             -p "$PROJECT" \
             --profile "$NAME" up\
-            --remove-orphans
+            --remove-orphans --abort-on-container-failure
+        exit_code=$?
         
         # Stop and remove containers, networks, images, and volumes created by up
         docker compose -f "$(dirname "$0")/compose.yml" \
@@ -74,7 +75,8 @@ case "$1" in
         echo "Running tool: $NAME"
         
         # Start the specified tool without dependencies
-        docker compose -f "$(dirname "$0")/compose.yml" -p "$PROJECT" up --no-deps --remove-orphans $OPTIONS "$NAME"
+        docker compose -f "$(dirname "$0")/compose.yml" -p "$PROJECT" up --no-deps --remove-orphans --exit-code-from "$NAME" $OPTIONS "$NAME"
+        exit_code=$?
 
         # Stop and remove containers, networks, images, and volumes created by up
         docker compose -f "$(dirname "$0")/compose.yml" -p "$PROJECT" down --volumes --remove-orphans "$NAME"
@@ -84,3 +86,5 @@ case "$1" in
         usage
         ;;
 esac
+
+exit "$exit_code"
