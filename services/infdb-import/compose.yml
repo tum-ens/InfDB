@@ -26,4 +26,4 @@ services:
 
 volumes:
     infdb-import-data:
-        name: infdb-import-data
+        name: ${IMPORT_DATA_VOLUME:-infdb-import-data}
