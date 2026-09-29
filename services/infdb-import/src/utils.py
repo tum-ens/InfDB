@@ -735,13 +735,13 @@ def import_layers(
                 clipsrc_opt = []
 
     # Import each layer
-    first = True
+    written = set()
     for src_layer, dst_name in zip(layers, layer_names, strict=True):
         log.info(f"Importing '{src_layer}' → {schema}.{dst_name}")
 
-        # Only the first layer uses -overwrite; subsequent ones append
-        layer_overwrite = overwrite and first
-        first = False
+        # Overwrite each destination table once; further layers into the same table append
+        layer_overwrite = overwrite and dst_name not in written
+        written.add(dst_name)
 
         args = (
             [
