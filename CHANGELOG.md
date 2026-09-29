@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - OSM import on ARM hosts (e.g. Apple Silicon): the amd64-only pgosm-flex image now runs under amd64 emulation
   instead of failing with "no matching manifest"; the Docker CLI in the import image matches the build architecture.
+- LoD2: corrupted or truncated CityGML tiles (from segmented aria2c downloads or the local cache) are detected by an
+  XML check and downloaded again individually, instead of breaking the citydb import.
 
 ## [4.1.4] - 2026-06-09
 
