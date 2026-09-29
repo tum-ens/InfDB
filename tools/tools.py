@@ -269,3 +269,6 @@ if __name__ == "__main__":
             log.error(f"Construction year state-level fallback exceeds 10%: {share:.2%}")
     except Exception as exc:
         log.warning(f"Could not determine construction year fallback share: {exc}")
+
+    if failed_ags:
+        sys.exit(1)

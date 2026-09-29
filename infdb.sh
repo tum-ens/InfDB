@@ -73,9 +73,11 @@ cmd_import() {
     generate_compose "${selected_profiles[@]}" "import"
 
     echo "=== Importing data ==="
-    docker compose --profile "import" up --remove-orphans "$@" 
+    local exit_code=0
+    docker compose --profile "import" up --remove-orphans --exit-code-from infdb-import "$@" || exit_code=$?
 
     generate_compose "${selected_profiles[@]}"
+    return "$exit_code"
 }
 
 cmd_stop() {

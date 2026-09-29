@@ -1,4 +1,5 @@
 import multiprocessing as mp
+import sys
 from typing import Callable, List
 
 from pyinfdb import InfDB
@@ -191,6 +192,10 @@ def main() -> None:
     import time
 
     time.sleep(0.1)
+
+    # Exit non-zero so docker compose and CI can detect failed loaders
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
