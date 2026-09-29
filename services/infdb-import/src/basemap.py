@@ -27,9 +27,10 @@ def load(infdb: InfDB) -> None:
 
         # make sure schema exists
         with infdb.connect() as db:
-            # db.execute_query(f"DROP SCHEMA IF EXISTS {schema} CASCADE;") # done in main.py
             db.execute_query(f"CREATE SCHEMA IF NOT EXISTS {schema};")
 
+        # Download all files first so a failed download keeps the existing tables
+        gpkg_files: List[str] = []
         for flt in filters:
             urls: List[str] = utils.get_links(site_url, ending, flt, infdb)
             if len(urls) != 1:
@@ -46,12 +47,14 @@ def load(infdb: InfDB) -> None:
             log.info("Basemap: downloading to path %s", expected_monthly_path)
             utils.download_files(url, expected_monthly_path, infdb)
 
-            download_file = utils.get_file(base_path, flt, ".gpkg", infdb)
+            gpkg_files.append(utils.get_file(base_path, flt, ".gpkg", infdb))
 
+        # First file replaces the tables, the following files append to them
+        layers = [layer + "_bdlm" for layer in layer_names]
+        for i, download_file in enumerate(gpkg_files):
             log.info("Basemap: importing %s into schema %s", download_file, schema)
-            layers = [layer + "_bdlm" for layer in layer_names]
             utils.import_layers(
-                download_file, layers, schema, infdb, prefix=prefix, layer_names=layer_names, overwrite=False
+                download_file, layers, schema, infdb, prefix=prefix, layer_names=layer_names, overwrite=(i == 0)
             )
 
         with infdb.connect() as db:

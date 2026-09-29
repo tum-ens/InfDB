@@ -30,7 +30,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - OSM import on ARM hosts (e.g. Apple Silicon): the amd64-only pgosm-flex image now runs under amd64 emulation
   instead of failing with "no matching manifest"; the Docker CLI in the import image matches the build architecture.
 - LoD2: corrupted or truncated CityGML tiles (from segmented aria2c downloads or the local cache) are detected by an
-  XML check and downloaded again individually, instead of breaking the citydb import.
+  XML check and downloaded again individually, instead of breaking the citydb import. This covers the direct `.gml`
+  downloads (NRW, Bavaria); GML files extracted from ZIP archives (Baden-Württemberg, Hesse) are not checked yet.
+- Import no longer drops the `opendata` schema before loading; each loader replaces only its own tables, so a failed
+  download or loader no longer wipes the tables of the other sources. Some loaders still empty their own table before
+  the new data is complete (openmeteo, the census COPY). `import_layers` now overwrites every distinct target table once instead
+  of appending all layers after the first. Tables of sources that were switched off are no longer removed automatically.
 
 ## [4.1.4] - 2026-06-09
 

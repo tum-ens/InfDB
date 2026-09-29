@@ -53,12 +53,12 @@ def _run_loader(load_fn: Callable[[InfDB], None]) -> None:
 
 
 def main() -> None:
-    """Bootstraps loader, drops dev schema, and spawns data-loading processes.
+    """Bootstraps loader and spawns data-loading processes.
 
     Behavior preserved:
     - Uses InfDB for config and centralized logging (queue listener).
     - Optionally downloads the 'opendata' package when active.
-    - Drops schema 'opendata' for clean development runs.
+    - Keeps schema 'opendata'; each loader replaces its own tables.
     - Launches the original set of processes; respects utils.if_multiprocesing() to serialize.
     - Stops the queue listener at the end.
     """
@@ -100,16 +100,16 @@ def main() -> None:
             log.error(f"FDW setup failed: {str(e)}")
             raise
 
-    # Drop schema "opendata" and "tmp_bld" for clean development runs
-    log.info("Terminating other connections to avoid deadlocks during schema drop...")
+    log.info("Terminating other connections to avoid deadlocks during table replacement...")
     with infdb.connect() as db:
         db.execute_query("""SELECT pg_terminate_backend(pid)
                             FROM pg_stat_activity
                             WHERE pid <> pg_backend_pid() ;""")
 
-    log.info("Dropping schemas for clean development run...")
+    # "opendata" is not dropped up front: loaders replace their own tables, so a
+    # failed download or loader keeps the previous data. "tmp_bld" is obsolete.
+    log.info("Dropping obsolete schema tmp_bld...")
     with infdb.connect() as db:  # InfdbClient context
-        db.execute_query("DROP SCHEMA IF EXISTS opendata CASCADE;")
         db.execute_query("DROP SCHEMA IF EXISTS tmp_bld CASCADE;")
 
     # Run sql script to create changelog table and function
