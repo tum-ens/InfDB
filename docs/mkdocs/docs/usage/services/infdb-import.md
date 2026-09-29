@@ -88,6 +88,8 @@ infdb-import:
 ## Data Storage
 The downloaded and processed raw data files are stored in a dedicated volume within the Docker environment (`infdb-import-data`). This ensures persistence between runs while allowing easy removal without enhanced privileges.
 
+By default, all installations on the same host share this volume and therefore its download cache. To give an installation its own cache, set `IMPORT_DATA_VOLUME` in `.env` to a unique name (for example `infdb-demo-import-data`).
+
 ## Developer Guide: Registering New Data Sources
 
 ### Prepare Development Environment
