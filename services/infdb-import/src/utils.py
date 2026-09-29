@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 from typing import Iterable, List, Optional, Union
 from urllib.parse import urljoin, urlparse
+from xml.parsers import expat
 from zipfile import BadZipFile, ZipFile
 
 import chardet
@@ -411,6 +412,17 @@ def download_aria2c_many(
     cmd_parts.extend(["-d", str(output_dir), "-i", str(url_file)])
 
     do_cmd(infdb, cmd_parts)
+
+
+def is_well_formed_xml(path: str | Path) -> bool:
+    """Checks that a file is well-formed XML by streaming it through expat (no tree is built)."""
+    parser = expat.ParserCreate()
+    try:
+        with open(path, "rb") as f:
+            parser.ParseFile(f)
+        return True
+    except (expat.ExpatError, OSError):
+        return False
 
 
 def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False) -> int:

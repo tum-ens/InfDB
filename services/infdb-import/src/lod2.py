@@ -85,6 +85,64 @@ def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log) -> list[st
     return sorted(set(local_files))
 
 
+def _redownload_invalid_gml_tiles(
+    infdb: InfDB,
+    urls: list[str],
+    gml_path: str,
+    log,
+    max_retries: int = 3,
+) -> None:
+    """Validate downloaded/cached .gml tiles and re-download malformed ones.
+
+    Existing files are reused by aria2c, so a corrupted tile would otherwise
+    never be repaired. Invalid files are deleted and fetched again one by one
+    without segmentation. Raises if a tile is still invalid after max_retries.
+    """
+    gml_tiles = {}
+    for url in urls:
+        filename = unquote(os.path.basename(url))
+        local_path = os.path.join(gml_path, filename)
+        if filename.lower().endswith(".gml") and os.path.isfile(local_path):
+            gml_tiles[local_path] = url
+
+    if not gml_tiles:
+        return
+
+    paths = list(gml_tiles)
+    processes = max(1, min(utils.get_number_processes(infdb), len(paths)))
+    with mp.Pool(processes=processes) as pool:
+        valid = pool.map(utils.is_well_formed_xml, paths)
+    invalid = [path for path, ok in zip(paths, valid) if not ok]
+
+    log.info("LoD2: validated %d GML tiles, %d malformed.", len(paths), len(invalid))
+
+    still_invalid = []
+    for path in invalid:
+        for attempt in range(1, max_retries + 1):
+            log.warning("LoD2: malformed GML %s, re-downloading (attempt %d/%d).", path, attempt, max_retries)
+            for stale in (path, path + ".aria2"):
+                if os.path.exists(stale):
+                    os.remove(stale)
+            utils.download_aria2c(
+                infdb,
+                gml_tiles[path],
+                output_dir=gml_path,
+                output_filename=os.path.basename(path),
+                connections=1,
+                max_connection_per_server=1,
+                continue_download=False,
+            )
+            if utils.is_well_formed_xml(path):
+                break
+        else:
+            still_invalid.append(path)
+
+    if still_invalid:
+        for path in still_invalid:
+            log.error("LoD2: GML still malformed after %d re-downloads: %s", max_retries, path)
+        raise RuntimeError(f"LoD2: {len(still_invalid)} GML tiles are malformed after re-download")
+
+
 def _chunk_list(items: list[str], chunk_size: int) -> list[list[str]]:
     """Split items into fixed-size chunks."""
     if chunk_size <= 0:
@@ -408,7 +466,14 @@ def load(infdb: InfDB) -> bool:
         # Download all unique tiles into one shared folder.
         # NRW / Bavaria download .gml files.
         # Baden-Württemberg and Hesse Bergstrasse download .zip files.
-        utils.download_aria2c_many(infdb, urls, output_dir=gml_path)    
+        # No per-file segmentation: parallel range requests were observed to
+        # mix different server-side file versions into one corrupted tile.
+        # aria2c still downloads several files concurrently.
+        utils.download_aria2c_many(
+            infdb, urls, output_dir=gml_path, connections=1, max_connection_per_server=1
+        )
+        _redownload_invalid_gml_tiles(infdb, urls, gml_path, log)
+
         # Resolve only the files for the current run / current scope.
         # ZIP files are extracted into the same CityGML folder and their
         # extracted .gml files are returned.
