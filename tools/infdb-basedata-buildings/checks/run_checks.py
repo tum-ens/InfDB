@@ -1,0 +1,92 @@
+"""Run data-quality checks for infdb-basedata-buildings and log the outcome.
+
+The checks are read-only, AGS-scoped SELECT statements (see ``checks/sql``).
+They run after the tool's SQL pipeline has finished for an AGS. Each check
+returns the rows that violate an expectation; a check passes when the number
+of returned rows is at most its declared ``threshold``.
+
+Nothing is written to the database: results are reported to the log only.
+This keeps the checks safe to run while several AGS are processed in parallel
+against the shared database.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from typing import Any, Dict, List
+
+from .metadata import Check, load_checks
+
+_LOG_PREFIX = "[data-quality]"
+
+
+@dataclass
+class CheckResult:
+    """Outcome of running a single check."""
+
+    check: Check
+    violations: int
+    passed: bool
+
+
+def _run_one(db: Any, check: Check, format_params: Dict[str, Any], log: logging.Logger) -> CheckResult:
+    """Executes one check and returns how many rows violated it."""
+    sql = check.sql.format(**format_params)
+    rows = db.execute_query(sql)
+    violations = len(rows)
+    passed = violations <= check.threshold
+    return CheckResult(check=check, violations=violations, passed=passed)
+
+
+def run_checks(db: Any, format_params: Dict[str, Any], log: logging.Logger) -> List[CheckResult]:
+    """Runs all checks for the given AGS and logs the outcome of each.
+
+    Args:
+        db: Connected InfDB client exposing ``execute_query``.
+        format_params: Substitution values for the check SQL (needs at least
+            ``output_schema`` and ``ags``).
+        log: Logger to report the outcome to.
+
+    Returns:
+        One CheckResult per check, in execution order.
+    """
+    checks = load_checks()
+    ags = format_params.get("ags")
+
+    if not checks:
+        log.info("%s No checks found; skipping.", _LOG_PREFIX)
+        return []
+
+    log.info("%s Running %d check(s) for AGS %s", _LOG_PREFIX, len(checks), ags)
+
+    results: List[CheckResult] = []
+    for check in checks:
+        try:
+            result = _run_one(db, check, format_params, log)
+        except Exception as exc:  # a broken check must not abort the pipeline
+            log.error("%s ERROR name=%s ags=%s (%s)", _LOG_PREFIX, check.name, ags, exc)
+            continue
+
+        results.append(result)
+
+        if result.passed:
+            log.info(
+                "%s PASS name=%s ags=%s violations=%d threshold=%d",
+                _LOG_PREFIX, check.name, ags, result.violations, check.threshold,
+            )
+        else:
+            level = logging.ERROR if check.is_error else logging.WARNING
+            status = "FAIL" if check.is_error else "WARN"
+            log.log(
+                level,
+                "%s %s name=%s ags=%s violations=%d threshold=%d severity=%s -- %s",
+                _LOG_PREFIX, status, check.name, ags, result.violations,
+                check.threshold, check.severity, check.description,
+            )
+
+    failed = [r for r in results if not r.passed]
+    log.info(
+        "%s Finished for AGS %s: %d passed, %d flagged",
+        _LOG_PREFIX, ags, len(results) - len(failed), len(failed),
+    )
+    return results

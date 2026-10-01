@@ -104,6 +104,7 @@ nav:
       - Usage: tools/infdb-basedata-buildings/usage.md
       - Architecture: tools/infdb-basedata-buildings/architecture.md
       - Data Pipeline: tools/infdb-basedata-buildings/data-pipeline.md
+      - Data Quality Checks: tools/infdb-basedata-buildings/data-quality-checks.md
     - pylovo-generation: tools/pylovo-generation.md
   - Linear Heat Density:
     - Introduction: linear-heat-density/index.md

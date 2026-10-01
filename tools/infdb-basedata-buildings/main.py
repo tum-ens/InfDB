@@ -4,6 +4,8 @@ from typing import Any, Dict
 
 from pyinfdb import InfDB
 
+from checks.run_checks import run_checks
+
 
 def main() -> None:
     """Run base-data SQL pipelines (WAYS, BUILDINGS, CONNECTIONS) against Postgres.
@@ -71,6 +73,10 @@ def main() -> None:
         db.execute_sql_files(BUILDINGS_SQL_DIR, file_list=sql_files, format_params=format_params)
         end_time = time.time()
         log.info("BUILDINGS SQL scripts completed in %.2f seconds", end_time - start_time)
+
+        # Run read-only data-quality checks for this AGS and log the outcome.
+        # These do not modify the database and never abort the pipeline.
+        run_checks(db, format_params, log)
 
 
     log.info("Successfully finished %s tool", infdb.get_toolname())
