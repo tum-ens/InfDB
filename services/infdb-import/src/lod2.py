@@ -112,7 +112,7 @@ def _redownload_invalid_gml_tiles(
     processes = max(1, min(utils.get_number_processes(infdb), len(paths)))
     with mp.Pool(processes=processes) as pool:
         valid = pool.map(utils.is_well_formed_xml, paths)
-    invalid = [path for path, ok in zip(paths, valid) if not ok]
+    invalid = [path for path, ok in zip(paths, valid, strict=True) if not ok]
 
     log.info("LoD2: validated %d GML tiles, %d malformed.", len(paths), len(invalid))
 
