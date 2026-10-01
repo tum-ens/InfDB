@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `CHANGELOG.md` (this file)
 - JOSS paper citation in `README.md`, `CITATION.cff` (`preferred-citation`), and the documentation
 - `IMPORT_DATA_VOLUME` in `.env` sets the name of the import data volume (default `infdb-import-data`, shared by
-  all installations on a host)
+  all installations on a host); the import, db and http services all use it
 
 ### Fixed
 - Fresh installs: pin SQLAlchemy `<2.1` and use the explicit `postgresql+psycopg2` driver. `uv.lock` is not
