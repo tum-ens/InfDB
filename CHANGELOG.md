@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Import no longer drops the `opendata` schema before loading; each loader replaces only its own tables, so a failed
   download or loader keeps the previous data. `import_layers` now overwrites every distinct target table once instead
   of appending all layers after the first. Tables of sources that were switched off are no longer removed automatically.
+- Config template: the `dwd` source is off by default. It needs `WEBDAV_NEED_INTERNAL_ACCESS_TOKEN` (NEED cloud access),
+  and without it every default import failed.
 - `infdb.sh import` and `tools/tools.py` exit non-zero when an import loader or a tool container fails, so CI and
   scripts can detect failures. `infdb.sh import` no longer accepts `-d`.
 
