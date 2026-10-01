@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `uv.lock` is committed for the root project (CI, tests) and `services/infdb-import`, so fresh installs and CI
   resolve the same dependency versions. CI runs `uv sync --locked` and fails when the lock file is out of date.
 - `IMPORT_DATA_VOLUME` in `.env` sets the name of the import data volume (default `infdb-import-data`, shared by
-  all installations on a host)
+  all installations on a host); the import, db and http services all use it
 
 ### Fixed
 - Fresh installs: pin SQLAlchemy `<2.1` and use the explicit `postgresql+psycopg2` driver.
