@@ -25,7 +25,7 @@ multiple municipalities while keeping logging and interruption handling in one
 place.
 """
 
-import logging
+import argparse
 import os
 import signal
 import subprocess
@@ -34,10 +34,9 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-import geopandas as gpd
-import argparse
-from pyinfdb import InfDB
+
 from dotenv import load_dotenv
+from pyinfdb import InfDB
 
 
 def parse_arguments():

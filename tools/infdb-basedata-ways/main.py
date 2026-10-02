@@ -8,6 +8,7 @@ import os
 
 from pyinfdb import InfDB
 
+
 def _sql_quote(s: str) -> str:
     # SQL single-quote escaping
     return "'" + str(s).replace("'", "''") + "'"

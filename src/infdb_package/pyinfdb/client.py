@@ -3,10 +3,10 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import pandas as pd
 import psycopg2
 import sqlalchemy
 from psycopg2 import OperationalError
-import pandas as pd
 
 from .config import InfdbConfig
 

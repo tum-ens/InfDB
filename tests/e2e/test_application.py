@@ -3,8 +3,8 @@ import logging
 
 import pytest
 import yaml
-from pyinfdb import InfDB
 from psycopg2 import OperationalError
+from pyinfdb import InfDB
 
 pytestmark = pytest.mark.e2e
 

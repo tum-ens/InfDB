@@ -1,14 +1,14 @@
+import multiprocessing as mp
 import os
 import sys
 import xml.sax
-from zipfile import ZipFile, BadZipFile
+from datetime import datetime
 from urllib.parse import unquote
+from zipfile import BadZipFile, ZipFile
 
 from pyinfdb import InfDB
 from shapely import wkt as shapely_wkt
 from shapely.geometry import box
-import multiprocessing as mp
-from datetime import datetime
 
 from . import utils
 

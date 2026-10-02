@@ -5,12 +5,13 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg
-import yaml
-from pyinfdb import InfDB
+
 # from infdb.utils import atomic_write_yaml, build_dsn_from_env, read_env
-import utils # import atomic_write_yaml, build_dsn_from_env, read_env
+import utils  # import atomic_write_yaml, build_dsn_from_env, read_env
+import yaml
 from psycopg import sql
 from psycopg.rows import dict_row
+from pyinfdb import InfDB
 
 # =========================
 # ===== Module Constants ===

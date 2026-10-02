@@ -7,7 +7,6 @@ import yaml
 from pyinfdb.config import InfdbConfig
 from pyinfdb.logger import InfdbLogger
 
-
 # ── InfdbConfig: no config file ───────────────────────────────────────────────
 
 

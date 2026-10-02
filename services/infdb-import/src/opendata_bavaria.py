@@ -1,13 +1,13 @@
 import json
 import logging
 import multiprocessing as mp
+import shlex
 import subprocess
-from pathlib import Path
 import sys
+from pathlib import Path
 
 from pyinfdb import InfDB
 from sqlalchemy import text
-import shlex
 
 from . import utils
 from .lod2 import _build_urls_for_region

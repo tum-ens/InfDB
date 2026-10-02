@@ -1,6 +1,6 @@
 import os
-import sys
 import shutil
+import sys
 import time
 from typing import Sequence
 from urllib.request import Request, urlopen
