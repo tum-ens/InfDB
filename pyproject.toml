@@ -73,6 +73,13 @@ lint.select = ["E", "F", "B", "I"]
 lint.ignore = []
 line-length = 120
 target-version = "py312"
+# Git submodules are separate projects with their own linting.
+extend-exclude = [
+  "services/infdb-lizmap",
+  "services/infdb-opencloud",
+  "services/infdb-qwc",
+  "tools/pylovo-generation/src/pylovo",
+]
 
 [tool.mypy]
 mypy_path = ["src/infdb_package"]
