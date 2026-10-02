@@ -1,4 +1,5 @@
 """Integration tests for InfdbClient — skipped when PostgreSQL is not reachable."""
+
 import logging
 
 import pytest

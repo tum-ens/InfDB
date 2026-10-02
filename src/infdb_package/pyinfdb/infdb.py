@@ -26,7 +26,9 @@ class InfDB:
         self.host: str = host
 
         # Load configuration
-        self.infdbconfig: InfdbConfig = InfdbConfig(tool_name=self.tool_name, config_path=self.config_path, host=self.host)
+        self.infdbconfig: InfdbConfig = InfdbConfig(
+            tool_name=self.tool_name, config_path=self.config_path, host=self.host
+        )
 
         # Initialize logging from config, with safe fallbacks
         DEFAULT_LOG_FILE: str = f"{self.tool_name}.log"

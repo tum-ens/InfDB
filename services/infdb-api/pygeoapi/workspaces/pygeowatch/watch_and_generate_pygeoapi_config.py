@@ -112,6 +112,7 @@ DB_DSN: str = utils.build_dsn_from_env(
 # ======= IO helpers ======
 # =========================
 
+
 def atomic_write_yaml(data: Any, output_path: str, file_mode: str | None = None, dir_mode: str | None = None) -> str:
     """
     Atomically serializes a Python object to YAML and writes to a file.

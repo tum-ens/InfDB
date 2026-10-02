@@ -1,7 +1,7 @@
 import logging
 import os
 import tempfile
-from typing import Any, Iterable, Optional, cast  #, List,
+from typing import Any, Iterable, Optional, cast  # , List,
 
 # ============================== Constants ==============================
 
@@ -11,6 +11,7 @@ FILE_ENCODING: str = "utf-8"
 
 # Module-level logger
 log = logging.getLogger(LOGGER_NAME)
+
 
 def read_text(input_path: str) -> str:
     """
@@ -33,7 +34,7 @@ def read_text(input_path: str) -> str:
     except FileNotFoundError:
         return ""
 
-   
+
 def read_env(var_name: str, default: Optional[str] = None, required: bool = False) -> str:
     """
     Reads an environment variable with optional default and required check.
@@ -83,6 +84,7 @@ def build_dsn_from_env(
             `postgresql://<user>:<password>@<host>:<port>/<db>`.
     """
     return f"postgresql://{user_var}:{pwd_var}@{host_var}:{port_var}/{db_var}"
+
 
 # ============================== Misc helpers ==============================
 

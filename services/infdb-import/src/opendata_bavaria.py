@@ -35,18 +35,15 @@ def _get_gpkg_layers(gpkg: Path) -> list[str]:
         return [line.split(":", 1)[1].split("(")[0].strip() for line in out.splitlines() if ":" in line and "(" in line]
 
 
-
 def _write_file_list(file_paths: list[Path], list_path: Path) -> None:
     """Write one file path per line for GDAL input_file_list usage."""
     with open(list_path, "w", encoding="utf-8") as f:
         for path in file_paths:
             f.write(f"{path}\n")
 
+
 def _chunk_list(items: list, batch_size: int) -> list[list]:
-    return [
-        items[i:i + batch_size]
-        for i in range(0, len(items), batch_size)
-    ]
+    return [items[i : i + batch_size] for i in range(0, len(items), batch_size)]
 
 
 def _convert_dgm1_tile_to_cog_worker(
@@ -234,9 +231,7 @@ def _convert_dgm1_tiles_to_cogs_in_parallel(
                 errors.extend(batch_errors)
 
     if errors:
-        raise RuntimeError(
-            f"DGM1 COG: {len(errors)} tile(s) failed during conversion. First error: {errors[0]}"
-        )
+        raise RuntimeError(f"DGM1 COG: {len(errors)} tile(s) failed during conversion. First error: {errors[0]}")
 
     return sorted(set(cog_paths))
 
@@ -305,7 +300,15 @@ def _build_consolidated_overview(
             "-r",
             "average",
             str(output_path),
-            "2", "4", "8", "16", "32", "64", "128", "256", "512",
+            "2",
+            "4",
+            "8",
+            "16",
+            "32",
+            "64",
+            "128",
+            "256",
+            "512",
         ],
     )
 
@@ -379,8 +382,6 @@ def load(infdb: InfDB) -> bool:
 # DGM1 LOADER - Digital Terrain Model (Elevation Raster Data)
 # COG VERSION: download selected tiles, convert them to COGs, register them out-of-db
 # ====================================================================================
-
-
 
 
 def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
@@ -563,10 +564,7 @@ def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
             "use the full-resolution mosaic only below a scale threshold."
         )
     else:
-        log.warning(
-            "DGM1 COG OUTDB: no consolidated overview available; "
-            "zoomed-out QGIS rendering will be slow."
-        )
+        log.warning("DGM1 COG OUTDB: no consolidated overview available; zoomed-out QGIS rendering will be slow.")
 
     # ---------- 9. Drop the previous table and legacy overview tables ----------
     target_table = f"{schema}.{table_base}"
@@ -577,9 +575,7 @@ def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
         # Remove overview tables left behind by the previous VRT-based implementation.
         # The new COG implementation does not create overview tables.
         for factor in (4, 8, 16):
-            db.execute_query(
-                f"DROP TABLE IF EXISTS {schema}.o_{factor}_{table_base} CASCADE;"
-            )
+            db.execute_query(f"DROP TABLE IF EXISTS {schema}.o_{factor}_{table_base} CASCADE;")
 
     # ---------- 10. Register selected COG files directly as out-of-db rasters ----------
     pgurl = utils._pg_connstring_for_psql(infdb)
@@ -619,8 +615,7 @@ def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
 
         if rc != 0:
             raise RuntimeError(
-                f"DGM1 COG OUTDB: raster2pgsql -R import failed for chunk "
-                f"{chunk_idx}/{len(path_chunks)}."
+                f"DGM1 COG OUTDB: raster2pgsql -R import failed for chunk {chunk_idx}/{len(path_chunks)}."
             )
 
         if chunk_idx % 10 == 0 or chunk_idx == len(path_chunks):
@@ -816,7 +811,7 @@ def _load_tatsaechliche_nutzung(infdb: InfDB, cfg: dict, base_path: Path, pgurl:
     # ==================== 7. Create Views ====================
     # Create vies for each nutzart to simplify querying. Each view filters the main table for one nutzart.
     nutzart_name_dict = {"und ": "", " ": "_", "-": "", "/": "_", "ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss", ",": ""}
-    
+
     with engine.connect() as conn:
         nutzarten = conn.execute(text(f"SELECT DISTINCT nutzart FROM {schema}.{table}")).scalars().all()
 
@@ -824,7 +819,7 @@ def _load_tatsaechliche_nutzung(infdb: InfDB, cfg: dict, base_path: Path, pgurl:
             nutzart_name = nutzart
             for o_word, n_word in nutzart_name_dict.items():
                 nutzart_name = nutzart_name.replace(o_word, n_word)
-            
+
             view_name = f"{table}_{nutzart_name}"
             conn.execute(
                 text(

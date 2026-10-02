@@ -46,6 +46,7 @@ Example:
 ```python
 from typing import Optional
 
+
 def add_user(name: str, age: int, nickname: Optional[str] = None) -> int:
     """Create a user record.
 

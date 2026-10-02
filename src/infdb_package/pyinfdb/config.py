@@ -52,7 +52,6 @@ class InfdbConfig:
 
         return self._resolve_yaml_placeholders(configs)
 
-
     def _flatten_dict(self, data: Dict[str, Any], parent_key: str = "", sep: str = "/") -> Dict[str, Any]:
         """Flattens nested dictionaries into path-like keys."""
         items: Dict[str, Any] = {}
@@ -140,17 +139,17 @@ class InfdbConfig:
 
     def get_db_parameters(self, db_name: str = "postgres") -> Dict[str, str]:
         """Retrieve database connection parameters for a specified service.
-        
+
         Reads database configuration from the config-choose-a-name.yml file and merges it with
         environment variables. Environment variables take precedence if set, otherwise config
         file values are used. The host defaults to "host.docker.internal" if not specified.
-        
+
         Environment variables are expected in the format: SERVICES_{DB_NAME}_{PARAMETER}
         (e.g., SERVICES_POSTGRES_PORT, SERVICES_POSTGRES_USER)
-        
+
             db_name: Name of the database service section in the config file.
                     Defaults to "postgres".
-        
+
             Dictionary containing database connection parameters with keys:
             - host: Database host address (defaults to "host.docker.internal")
             - port: Database port number
@@ -158,7 +157,7 @@ class InfdbConfig:
             - password: Password for authentication
             - dbname: Database name
             - epsg: EPSG code for the database spatial reference system
-        
+
         Note:
             - Config file values with "None" string are ignored in favor of environment variables
             - If neither environment variable nor config file value exists, key will be None

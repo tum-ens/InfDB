@@ -1,4 +1,5 @@
 """End-to-end smoke tests for the InfDB facade — skipped when PostgreSQL is not reachable."""
+
 import logging
 
 import pytest

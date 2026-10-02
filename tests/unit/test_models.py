@@ -1,4 +1,5 @@
 """Unit tests for InfdbConfig and InfdbLogger — no database required."""
+
 import logging
 import os
 
