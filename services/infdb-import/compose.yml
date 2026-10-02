@@ -25,5 +25,7 @@ services:
             - UV_LINK_MODE=copy
 
 volumes:
+    # Shared by all installations on this host; created by infdb.sh, never removed by `down -v`.
     infdb-import-data:
+        external: true
         name: ${IMPORT_DATA_VOLUME:-infdb-import-data}

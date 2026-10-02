@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all installations on a host); the import, db and http services all use it
 
 ### Fixed
+- The import data volume is `external` again (reverts the quick fix in `662aab3`): `infdb.sh` creates it when it is
+  missing, and `./infdb.sh remove` (`docker compose down -v`) of one installation no longer deletes the import data
+  that other installations on the same host share.
 - Fresh installs: pin SQLAlchemy `<2.1` and use the explicit `postgresql+psycopg2` driver.
   SQLAlchemy 2.1 defaults to psycopg (v3) and breaks `pandas.to_sql` in the bkg, osm, tabula and openmeteo loaders.
 

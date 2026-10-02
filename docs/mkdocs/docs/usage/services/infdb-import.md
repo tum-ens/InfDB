@@ -88,6 +88,11 @@ infdb-import:
 ## Data Storage
 The downloaded and processed raw data files are stored in a dedicated volume within the Docker environment (`infdb-import-data`). This ensures persistence between runs while allowing easy removal without enhanced privileges.
 
+The volume is declared `external`: `./infdb.sh start` and `./infdb.sh import` create it if it does not exist, and `./infdb.sh remove` never deletes it, so removing one installation keeps the download cache of all others. To delete the import data, stop every installation that uses the volume and run `docker volume rm infdb-import-data` (or the name set in `IMPORT_DATA_VOLUME`). Stacks started without `infdb.sh` (the `infdb-http` service, dev containers) need the volume to exist; the import dev container creates it in its `initializeCommand`.
+
+!!! warning "Parallel imports"
+    Several installations can read the shared volume at the same time. Running `./infdb.sh import` in two installations at the same time is not safe yet: downloads, unpacked files and LoD2 tiles use fixed paths in the volume, so concurrent imports can overwrite or remove each other's files. Run imports that share a volume one after another, or give an installation its own volume via `IMPORT_DATA_VOLUME`. Installations that import different regions should use separate volumes even then: some processed files have fixed names (for example the DGM1 mosaic `dgm1_scope_cogs.vrt`) and always describe the region imported last.
+
 By default, all installations on the same host share this volume and therefore its download cache. To give an installation its own cache, set `IMPORT_DATA_VOLUME` in `.env` to a unique name (for example `infdb-demo-import-data`).
 
 !!! note "OpenStreetMap on ARM hosts (e.g. Apple Silicon)"

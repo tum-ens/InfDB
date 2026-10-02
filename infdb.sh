@@ -44,7 +44,15 @@ ensure_from_template() {
     fi
 }
 
+# The import data volume is shared by all infDB installations on this host and declared
+# `external: true` in the compose files, so no compose project owns it and `remove` (down -v)
+# of one installation cannot delete the data of the others. `docker volume create` is idempotent.
+ensure_import_data_volume() {
+    docker volume create "${IMPORT_DATA_VOLUME:-infdb-import-data}" >/dev/null
+}
+
 cmd_start() {
+    ensure_import_data_volume
     read -r -a selected_profiles <<< "$(read_profiles)"
     echo "Selected profiles: ${selected_profiles[*]}"
 
@@ -68,6 +76,7 @@ cmd_start() {
 
 cmd_import() {
     ensure_from_template "configs/config-infdb-import.yml" "configs/config-infdb-import.yml.template"
+    ensure_import_data_volume
 
     read -r -a selected_profiles <<< "$(read_profiles)"
     generate_compose "${selected_profiles[@]}" "import"

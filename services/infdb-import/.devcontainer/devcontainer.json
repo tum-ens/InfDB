@@ -14,6 +14,10 @@
 	// use. Update this value and .devcontainer/docker-compose.yml to the real service name.
 	"service": "infdb-import",
 
+	// The import data volume is external (shared by all installations); create it on the host
+	// before compose starts, because the dev container does not go through infdb.sh.
+	"initializeCommand": "docker volume create ${localEnv:IMPORT_DATA_VOLUME:infdb-import-data}",
+
 	// The optional 'workspaceFolder' property is the path VS Code should open by default when
 	// connected. This is typically a file mount in .devcontainer/docker-compose.yml
 	//"workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",

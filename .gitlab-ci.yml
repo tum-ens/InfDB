@@ -66,6 +66,28 @@ test:
       - htmlcov/
     expire_in: 1 week
 
+# Two installations on the runner share one import data volume; removing one keeps the data.
+shared-import-volume:
+  stage: test
+  before_script: []  # needs Docker only, no Python environment
+  script:
+    - bash tests/ci/shared_import_volume.sh
+
+# Exploratory: two imports of one small region at the same time into one shared volume (up to ~1 h).
+# Concurrent imports are known to race on shared file paths; the job documents what happens.
+parallel-import:
+  stage: test
+  when: manual
+  allow_failure: true
+  timeout: 2h
+  script:
+    - bash tests/ci/parallel_import.sh
+  artifacts:
+    when: always
+    paths:
+      - parallel-import/
+    expire_in: 1 week
+
 pre-commit-hook:
   stage: lint
   script:
