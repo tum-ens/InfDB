@@ -75,7 +75,8 @@ def parse_arguments():
 
 
 def run_ags(command, ags):
-    """Run the specified command for a given AGS code in a subprocess, while managing the process lifecycle and logging output.
+    """Run the specified command for a given AGS code in a subprocess,
+    while managing the process lifecycle and logging output.
     Args:
         command (str): The command to run (e.g., profile or tool name)
         ags (str): The AGS code to process

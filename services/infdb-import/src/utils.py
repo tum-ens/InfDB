@@ -1037,9 +1037,7 @@ def fast_copy_pivoted_grid_csv(
             cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
 
         # Step 8: Index the grid coordinates, which is how downstream tools join these tables
-        cur.execute(
-            f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");'
-        )
+        cur.execute(f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");')
 
     finally:
         # Cleanup: Drop staging table

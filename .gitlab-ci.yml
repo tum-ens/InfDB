@@ -106,7 +106,6 @@ lint:
       ruff check . || result=$?
       ruff format --check . || result=$?
       exit "$result"
-  allow_failure: true
 
 # Type checking
 type-check:
