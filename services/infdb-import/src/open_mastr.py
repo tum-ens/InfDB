@@ -49,6 +49,10 @@ def load(infdb: InfDB) -> None:
 
         custom_metadata.create_all(infdb.get_db_engine())
 
+        # for (a, b) in custom_tables.items():
+        #     log.error(a)
+        #     log.error(repr(b))
+
         mas.download(
             data=data,
             mastr_table_to_db_table=custom_tables,
