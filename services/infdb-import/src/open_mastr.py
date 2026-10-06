@@ -6,7 +6,7 @@ from open_mastr import Mastr, format_mastr_table_to_db_table
 from . import utils
 from pyinfdb import InfDB
 
-from sqlalchemy import text
+from sqlalchemy import text, MetaData
 
 
 def load(infdb: InfDB) -> None:
@@ -33,18 +33,12 @@ def load(infdb: InfDB) -> None:
         mas = Mastr(engine=infdb_engine)
 
         # Generate SQLAlchemy table definitions without creating the tables
-        mastr_table_to_db_table = mas.generate_data_model()
-        mastr_table_to_infdb_table = {}
-
-        for key, table in mastr_table_to_db_table.items():
-            mastr_table_to_infdb_table[key] = table.to_metadata(
-                table.metadata,
-                schema=schema,
-                referred_schema_fn=lambda t, schema, fk: schema,
-            )
-
-        any_table = next(iter(mastr_table_to_infdb_table.values()))
-        any_table.metadata.create_all(bind=infdb.get_db_engine())
+        default_tables = mas.generate_data_model()
+        custom_metadata = MetaData(schema=schema)
+        custom_tables = {
+            mastr_name: table.to_metadata(custom_metadata, schema=schema)
+            for mastr_name, table in default_tables.items()
+        }
 
         # Print the tables so that you can see what was generated.
         log.error("HERREEEE")
@@ -53,11 +47,13 @@ def load(infdb: InfDB) -> None:
         # log.error(mastr_table_to_db_table)
         # log.error(format_mastr_table_to_db_table(mastr_table_to_infdb_table))
 
-
+        custom_metadata.create_all(infdb.get_db_engine())
 
         mas.download(
             data=data,
-            mastr_table_to_db_table=mastr_table_to_infdb_table
+            mastr_table_to_db_table=custom_tables,
+            # alter_database_tables=False,
+            add_views_for_old_table_names=False,
         )
 
 
