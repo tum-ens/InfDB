@@ -9,6 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     curl ca-certificates \
     aria2 unzip \
     gdal-bin \
+    git \
  && rm -rf /var/lib/apt/lists/*
 
 # Docker CLI (client only) - the OSM loader (src/osm.py) launches the pgosm-flex

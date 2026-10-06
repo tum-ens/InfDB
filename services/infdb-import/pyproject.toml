@@ -23,7 +23,8 @@ dependencies = [
     "marshmallow>=3.13,<4",
     "charset-normalizer",
     "pyinfdb",
-    "open-mastr==1.0.0",
+    #"open-mastr==1.0.0",
+    "open-mastr @ git+https://github.com/OpenEnergyPlatform/open-MaStR.git@ebc94e21fb3c15233b1361e32ae0c271cde4dc25",
 ]
 
 [tool.uv.sources]

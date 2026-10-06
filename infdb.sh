@@ -73,7 +73,7 @@ cmd_import() {
     generate_compose "${selected_profiles[@]}" "import"
 
     echo "=== Importing data ==="
-    docker compose --profile "import" up --remove-orphans "$@" 
+    docker compose --profile "import" up --remove-orphans --build "$@" 
 
     generate_compose "${selected_profiles[@]}"
 }
