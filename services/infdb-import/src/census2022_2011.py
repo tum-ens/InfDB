@@ -74,17 +74,15 @@ def _get_options(infdb: InfDB) -> SimpleNamespace:
 def _get_config(infdb: InfDB, dataset: dict) -> dict:
     source = [infdb.get_toolname(), "sources", LOADER_NAME]
     resolutions = infdb.get_config_value(source + ["resolutions"])
-
     if isinstance(resolutions, str):
         resolutions = [resolutions]
     if not resolutions:
         raise ValueError("Zensus requires at least one resolution")
 
     resolutions = [_identifier(value, "resolution") for value in resolutions]
-
     if len(set(resolutions)) != len(resolutions):
         raise ValueError("Duplicate Zensus resolutions")
-    
+
     year = _identifier(dataset["year"], "year")
     dataset_table = _identifier(dataset["table_name"], "dataset table_name")
     prefix = str(infdb.get_config_value(source + ["prefix"]) or "")
@@ -100,7 +98,6 @@ def _get_config(infdb: InfDB, dataset: dict) -> dict:
     key = f"{year}_{dataset_table}"
     zip_base = Path(infdb.get_config_path(source + ["path", "zip"], type="loader"))
     unzip_base = Path(infdb.get_config_path(source + ["path", "unzip"], type="loader"))
-
     work = zip_base / LOADER_NAME / key
     extracted = unzip_base / LOADER_NAME / key
     if work.resolve() == extracted.resolve():
@@ -254,33 +251,26 @@ def _import(infdb: InfDB, config: dict) -> None:
         table_name = config["tables"][resolution]
         pivot = CENSUS_2011_PIVOTS.get(config["dataset_table"])
         if pivot:
-            pivot_loader = getattr(utils, "fast_copy_pivoted_grid_csv", None)
-            if pivot_loader is None:
-                raise RuntimeError(
-                    "This Zensus 2011 dataset requires "
-                    "utils.fast_copy_pivoted_grid_csv(), which is not present in the "
-                    "current utils.py. Merge that helper before importing pivot datasets."
+            utils.fast_copy_pivoted_grid_csv(
+                    infdb,
+                    csv_path=path,
+                    schema=config["schema"],
+                    table_name=table_name,
+                    x_col=f"x_mp_{resolution}",
+                    y_col=f"y_mp_{resolution}",
+                    id_col="Gitter_ID_100m_neu",  # e.g. CRS3035RES100mN2686500E4335700
+                    merkmal_col="Merkmal",
+                    code_col="Auspraegung_Code",
+                    value_col="Anzahl",
+                    merkmal_filter=pivot["merkmal"],
+                    pivot_codes=pivot["codes"],
+                    delimiter=",",  # 2011 grid files are comma-, not semicolon-delimited
+                    srid_src=3035,  # source coordinates are in EPSG:3035 in the Zensus grid id
+                    epsg=config["epsg"],  # target SRID from DB config
+                    drop_existing=True,  # matches old 'replace' behavior
+                    create_spatial_index=True,  # gives you good query perf right away
+                    clip_to_scope=True,  # Explicit clipping (default anyway)
                 )
-            pivot_loader(
-                infdb,
-                csv_path=str(path),
-                schema=config["schema"],
-                table_name=table_name,
-                x_col=f"x_mp_{resolution}",
-                y_col=f"y_mp_{resolution}",
-                id_col="Gitter_ID_100m_neu",
-                merkmal_col="Merkmal",
-                code_col="Auspraegung_Code",
-                value_col="Anzahl",
-                merkmal_filter=pivot["merkmal"],
-                pivot_codes=pivot["codes"],
-                delimiter=",",
-                srid_src=3035,
-                epsg=config["epsg"],
-                drop_existing=True,
-                create_spatial_index=True,
-                clip_to_scope=True,
-            )
         else:
             utils.fast_copy_points_csv(
                 infdb,
