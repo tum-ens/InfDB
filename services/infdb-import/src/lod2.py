@@ -35,27 +35,33 @@ STAGE_ORDER = (
 
 # Generic helpers
 def _write_json(path: Path, value: Any) -> None:
+    """Write manifests atomically to avoid leaving partially written state."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     with temporary.open("w", encoding="utf-8") as stream:
         json.dump(value, stream, indent=2, sort_keys=True)
     os.replace(temporary, path)
 
+
 def _read_json(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as stream:
         return json.load(stream)
 
+
 def _fingerprint(value: Any) -> str:
+    """Hash normalized JSON for detecting selection/configuration changes."""
     encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
+
 def _remove_owned_tree(path: Path) -> None:
-    """Remove a configured loader directory, never a filesystem root."""
+    """Remove a loader directory, but never allow deletion of a filesystem root."""
     resolved = path.resolve()
     if resolved == Path(resolved.anchor):
         raise ValueError(f"Refusing to remove filesystem root: {resolved}")
     if path.exists():
         shutil.rmtree(path)
+
 
 def _invalidate_from(
     state: ImportState,
@@ -63,6 +69,7 @@ def _invalidate_from(
     infdb: InfDB,
     reason: str,
 ) -> None:
+    """Invalidate a stage and all later stages that depend on it."""
     stages = state.state.setdefault("stages", {})
     changed = False
     for candidate in STAGE_ORDER[STAGE_ORDER.index(stage) :]:
@@ -75,7 +82,9 @@ def _invalidate_from(
             "LoD2: invalidated state from '%s': %s", stage, reason
         )
 
+
 def _get_config(infdb: InfDB) -> dict[str, Any]:
+    """Collect loader paths, regional settings, import mode, and output names."""
     source = [infdb.get_toolname(), "sources", LOADER_NAME]
     lod2_path = Path(infdb.get_config_path(source + ["path", "lod2"], type="loader"))
     gml_path = Path(infdb.get_config_path(source + ["path", "gml"], type="loader"))
@@ -111,8 +120,11 @@ def _get_config(infdb: InfDB) -> dict[str, Any]:
         ),
     }
 
+
 def _selection_signature(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Settings that determine which regional tiles are downloaded."""
     return {"regions": cfg["regions"], "scope": cfg["scope"]}
+
 
 def _setup(cfg: dict[str, Any]) -> None:
     cfg["lod2_path"].mkdir(parents=True, exist_ok=True)
@@ -127,6 +139,7 @@ def _iter_tile_origins_for_geom(
     offset_x_m: int = 0,
     offset_y_m: int = 0,
 ):
+    """Yield grid origins whose tile polygons intersect the requested geometry."""
     minx, miny, maxx, maxy = geom.bounds
     start_x = int((minx - offset_x_m) // tile_size_m) * tile_size_m + offset_x_m
     start_y = int((miny - offset_y_m) // tile_size_m) * tile_size_m + offset_y_m
@@ -139,12 +152,14 @@ def _iter_tile_origins_for_geom(
             if geom.intersects(cell):
                 yield x, y
 
+
 def _build_urls_for_region(
     region_name: str,
     region_cfg: dict[str, Any],
     infdb: InfDB,
     logger,
 ) -> list[str]:
+    """Resolve tile URLs for an active region, limited to the configured scope."""
     if region_cfg.get("status") != "active":
         logger.info("%s: inactive, skipping.", region_name)
         return []
@@ -190,10 +205,12 @@ def _build_urls_for_region(
     logger.info("%s: %d intersecting tiles resolved.", region_name, len(result))
     return result
 
+
 def _build_hesse_bergstrasse_urls(
     region_cfg: dict[str, Any],
     logger,
 ) -> list[str]:
+    """Build city-based URLs for the Hesse Bergstrasse dataset."""
     if region_cfg.get("status") != "active":
         logger.info("Hesse Bergstrasse: inactive, skipping.")
         return []
@@ -215,7 +232,9 @@ def _build_hesse_bergstrasse_urls(
         for city in cities
     )
 
+
 def _resolve_urls(infdb: InfDB, cfg: dict[str, Any]) -> list[str]:
+    """Combine and deduplicate URLs from all configured regions."""
     logger = infdb.get_worker_logger()
     regions = cfg["regions"]
     urls: list[str] = []
@@ -237,12 +256,15 @@ def _resolve_urls(infdb: InfDB, cfg: dict[str, Any]) -> list[str]:
 
 # Resumable download stage
 def _url_filename(url: str) -> str:
+    """Extract the decoded filename from a URL path."""
     filename = Path(unquote(urlparse(url).path)).name
     if not filename:
         raise ValueError(f"LoD2 URL has no filename: {url}")
     return filename
 
+
 def _local_file_for_url(url: str, directory: Path) -> Path:
+    """Find the downloaded file using decoded or original URL filename encoding."""
     decoded = directory / _url_filename(url)
     if decoded.is_file():
         return decoded
@@ -250,7 +272,9 @@ def _local_file_for_url(url: str, directory: Path) -> Path:
     raw = directory / raw_name
     return raw if raw.is_file() else decoded
 
+
 def _write_url_list(path: Path, urls: list[str]) -> None:
+    """Write aria2 input URLs atomically, rejecting line-breaking characters."""
     temporary = path.with_suffix(path.suffix + ".tmp")
     with temporary.open("w", encoding="utf-8") as stream:
         for url in urls:
@@ -259,11 +283,14 @@ def _write_url_list(path: Path, urls: list[str]) -> None:
             stream.write(url + "\n")
     os.replace(temporary, path)
 
+
 def _download(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    """Download selected files and record complete, missing, and partial transfers."""
     logger = infdb.get_worker_logger()
     signature = _selection_signature(cfg)
     signature_hash = _fingerprint(signature)
 
+    # Reuse the URL list only when the region/scope fingerprint still matches.
     urls: list[str] = []
     if cfg["url_manifest"].is_file():
         saved = _read_json(cfg["url_manifest"])
@@ -296,8 +323,8 @@ def _download(infdb: InfDB, cfg: dict[str, Any]) -> None:
             "-d", str(cfg["gml_path"]), "-i", str(cfg["aria2_urls"]),
         ],
     )
-    # aria2 return codes 3 and 4 represent unavailable resources. Missing
-    # boundary tiles are expected; other failures must stop the stage.
+    # aria2 codes 3 and 4 indicate unavailable resources, tolerated for
+    # boundary tiles; other nonzero codes indicate a failed download stage.
     if rc not in (0, 3, 4):
         raise RuntimeError(f"LoD2 aria2 download failed with return code {rc}")
 
@@ -335,6 +362,7 @@ def _download(infdb: InfDB, cfg: dict[str, Any]) -> None:
 
 # ZIP extraction / modify stage
 def _extract_gml_members(archive: Path, output_root: Path, logger) -> list[Path]:
+    """Extract GML members, checking basenames and publishing complete files only."""
     archive_dir = output_root / archive.stem
     archive_dir.mkdir(parents=True, exist_ok=True)
     extracted: list[Path] = []
@@ -348,6 +376,7 @@ def _extract_gml_members(archive: Path, output_root: Path, logger) -> list[Path]
             if not members:
                 raise RuntimeError(f"LoD2 ZIP contains no GML files: {archive}")
 
+            # Flattened extraction must not overwrite two members with the same name.
             names = [Path(member.filename).name for member in members]
             if len(names) != len(set(names)):
                 raise RuntimeError(
@@ -360,6 +389,7 @@ def _extract_gml_members(archive: Path, output_root: Path, logger) -> list[Path]
                     extracted.append(destination)
                     continue
 
+                # Write to a temporary path and rename only after size validation.
                 temporary = destination.with_suffix(destination.suffix + ".partial")
                 temporary.unlink(missing_ok=True)
                 try:
@@ -380,7 +410,9 @@ def _extract_gml_members(archive: Path, output_root: Path, logger) -> list[Path]
     logger.debug("LoD2: extracted %d GML files from %s.", len(extracted), archive)
     return extracted
 
+
 def _modify(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    """Collect direct GML downloads and extract GML files from ZIP archives."""
     logger = infdb.get_worker_logger()
     downloaded = _read_json(cfg["download_manifest"])
     gml_files: list[Path] = []
@@ -410,6 +442,7 @@ def _modify(infdb: InfDB, cfg: dict[str, Any]) -> None:
         },
     )
 
+
 def _cleanup_modify(cfg: dict[str, Any]) -> None:
     cfg["gml_manifest"].unlink(missing_ok=True)
     if cfg["extract_path"].exists():
@@ -419,6 +452,7 @@ def _cleanup_modify(cfg: dict[str, Any]) -> None:
 
 # 3DCityDB import
 def _citydb_environment(infdb: InfDB) -> dict[str, str]:
+    """Provide database credentials to the CityDB CLI through its environment."""
     params = infdb.get_db_parameters_dict()
     environment = os.environ.copy()
     environment.update(
@@ -432,6 +466,7 @@ def _citydb_environment(infdb: InfDB) -> dict[str, str]:
     )
     return environment
 
+
 def _citydb_connection_args(infdb: InfDB) -> list[str]:
     """Return non-secret CityDB CLI connection arguments."""
     params = infdb.get_db_parameters_dict()
@@ -443,10 +478,13 @@ def _citydb_connection_args(infdb: InfDB) -> list[str]:
         "-u", str(params["user"]),
     ]
 
+
 def _chunk_list(items: list[str], chunk_size: int) -> list[list[str]]:
+    """Split file paths into bounded batches for parallel import."""
     if chunk_size <= 0:
         raise ValueError("chunk_size must be greater than zero")
     return [items[index : index + chunk_size] for index in range(0, len(items), chunk_size)]
+
 
 def _import_lod2_batch(
     batch_files: list[str],
@@ -455,6 +493,7 @@ def _import_lod2_batch(
     batch_index: int,
     total_batches: int,
 ) -> bool:
+    """Import one CityGML batch in a worker process."""
     process = mp.current_process()
     original_name = process.name
     process.name = f"LoD2-Import"
@@ -513,13 +552,16 @@ def _import_lod2_batch(
         return False
 
     finally:
+        # Restore worker state and close its logger even when import fails.
         try:
             if infdb is not None:
                 infdb.stop_logger()
         finally:
             process.name = original_name
 
+
 def _import(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    """Validate the GML manifest and import its files in batches of 200."""
     if cfg["import_mode"] not in {"skip", "replace"}:
         raise ValueError(
             "LoD2 staged resume requires import-mode 'skip' or 'replace'; "
@@ -552,6 +594,7 @@ def _import(infdb: InfDB, cfg: dict[str, Any]) -> None:
     if not all(results):
         raise RuntimeError("LoD2: one or more CityDB import batches failed")
 
+
 def _import_and_build(infdb: InfDB, cfg: dict[str, Any]) -> None:
     """Import LoD2 into CityDB, then create the derived building tables."""
     _import(infdb, cfg)
@@ -561,8 +604,9 @@ def _import_and_build(infdb: InfDB, cfg: dict[str, Any]) -> None:
     )
     utils.create_building_tables(infdb=infdb)
 
+
 def _delete_citydb_features(infdb: InfDB) -> None:
-    """Physically delete every feature from this project's dedicated 3DCityDB."""
+    """Delete all features from this project's dedicated 3DCityDB."""
     rc = utils.do_cmd(
         infdb,
         [
@@ -574,7 +618,9 @@ def _delete_citydb_features(infdb: InfDB) -> None:
     if rc != 0:
         raise RuntimeError(f"LoD2 CityDB cleanup failed with return code {rc}")
 
+
 def _clean_derived_database_outputs(infdb: InfDB, cfg: dict[str, Any]) -> None:
+    """Drop derived building tables and their helper schema."""
     schema = cfg["output_schema"].replace('"', '""')
     table = cfg["table_name"].replace('"', '""')
     with infdb.connect() as db:
@@ -582,16 +628,16 @@ def _clean_derived_database_outputs(infdb: InfDB, cfg: dict[str, Any]) -> None:
         db.execute_query(f'DROP TABLE IF EXISTS "{schema}"."{table}_surface" CASCADE;')
         db.execute_query(f'DROP SCHEMA IF EXISTS "{HELPER_SCHEMA}" CASCADE;')
 
+
 def _clean_all(infdb: InfDB, cfg: dict[str, Any], state: ImportState) -> None:
+    """Remove CityDB features, derived outputs, local files, and saved state."""
     logger = infdb.get_worker_logger()
     logger.info("LoD2: cleaning CityDB features, derived tables, files, and state.")
     _clean_derived_database_outputs(infdb, cfg)
     _delete_citydb_features(infdb)
     state.reset(remove_file=True)
 
-    # The normal configuration nests gml_path below lod2_path. Remove it
-    # separately as well so cleanup remains complete if a deployment places the
-    # download directory elsewhere.
+    # Avoid deleting an external download directory twice when paths are nested.
     lod2_resolved = cfg["lod2_path"].resolve()
     gml_resolved = cfg["gml_path"].resolve()
     if gml_resolved != lod2_resolved and lod2_resolved not in gml_resolved.parents:
@@ -602,6 +648,7 @@ def _clean_all(infdb: InfDB, cfg: dict[str, Any], state: ImportState) -> None:
 
 # State validation and entry point
 def _repair_state(infdb: InfDB, cfg: dict[str, Any], state: ImportState) -> None:
+    """Invalidate download or modify state when manifests/files no longer match."""
     if state.is_complete(ImportStage.DOWNLOAD):
         valid = cfg["download_manifest"].is_file() and cfg["url_manifest"].is_file()
         if valid:
@@ -650,8 +697,7 @@ def load(infdb: InfDB) -> bool:
     """Run LoD2 through SETUP, DOWNLOAD, MODIFY, and IMPORT stages.
 
     Modes are RESUME (default), OVERWRITE, and CLEAN. Downloads and extraction
-    are internally resumable. CityDB import is safely replayable when the
-    configured import mode is ``skip`` or ``replace``.
+    are resumable. CityDB import uses ``skip`` or ``replace`` to support replay.
     """
     logger = infdb.get_worker_logger()
     if not utils.if_active(LOADER_NAME, infdb):
@@ -675,6 +721,7 @@ def load(infdb: InfDB) -> bool:
         else:
             _repair_state(infdb, cfg, state)
 
+        # Execute each stage through the shared import-state machinery.
         utils.execute_stage(
             stage=ImportStage.SETUP,
             state=state,

@@ -9,24 +9,36 @@ from sqlalchemy.schema import CreateSchema
 from . import utils
 from .import_state import ImportMode, ImportStage, ImportState
 
+# Unique identifier used for loader activation, configuration and progress tracking.
 LOADER_NAME = "plz"
+
+# Name of the target layer in the database, independent of the source layer name.
 TARGET_LAYER = "germany"
 
 
 def _get_config(infdb: InfDB) -> dict:
+    """Resolve and validate the PLZ loader configuration."""
     source = [infdb.get_toolname(), "sources", LOADER_NAME]
     base_path = Path(infdb.get_config_path(source + ["path", "base"], type="loader"))
     filename = infdb.get_config_value(source + ["filename"])
-    # Cleanup owns one file, never an arbitrary path outside the base directory.
+
+    # Restrict the configured filename to a single path component.
+    # This ensures cleanup can only remove files owned within the base directory.
     if not isinstance(filename, str) or not filename or Path(filename).name != filename or filename in (".", ".."):
         raise ValueError("PLZ filename must be a non-empty filename without directories")
+
+    # Prevent the downloaded dataset from colliding with the import-state file.
     if filename in ("plz_import_state.json", "plz_import_state.tmp"):
         raise ValueError("PLZ filename conflicts with the import state file")
+
+    # PLZ expects exactly one source layer, which will be imported under
+    # the standardized target layer name "germany".
     layers = infdb.get_config_value(source + ["layer"])
     if isinstance(layers, str):
         layers = [layers]
     if not isinstance(layers, (list, tuple)) or len(layers) != 1 or not isinstance(layers[0], str) or not layers[0].strip():
         raise ValueError("PLZ requires exactly one source layer mapped to 'germany'")
+
     prefix = infdb.get_config_value(source + ["prefix"])
     return {
         "base_path": base_path,
@@ -36,49 +48,75 @@ def _get_config(infdb: InfDB) -> dict:
         "schema": infdb.get_config_value(source + ["schema"]),
         "prefix": prefix,
         "layers": list(layers),
+
+        # Apply the configured prefix when naming the destination table.
         "table": f"{prefix}_{TARGET_LAYER}" if prefix else TARGET_LAYER,
     }
 
 
 def _setup(config: dict) -> None:
+    """Create the loader's working directory."""
     config["base_path"].mkdir(parents=True, exist_ok=True)
 
 
 def _download(infdb: InfDB, config: dict) -> None:
-    """Resume the configured destination through the shared HTTP downloader."""
+    """Download the configured PLZ dataset to its destination file."""
     destination = config["file_path"]
     infdb.get_worker_logger().info("Downloading PLZ data to %s", destination)
+
+    # Download directly to a file rather than to a directory.
+    # The shared downloader manages partial-download/resume behavior.
     utils.download_files(
         [config["url"]], str(destination), infdb, destination_is_file=True,
     )
+
+    # Validate the resulting artifact before allowing the download stage
+    # to be marked complete.
     if not destination.is_file() or destination.stat().st_size == 0:
         raise IOError(f"PLZ download is missing or empty: {destination}")
 
 
 def _cleanup_download(config: dict) -> None:
-    """Remove owned files only for CLEAN/OVERWRITE, never on resume."""
+    """Remove the dataset and its downloader-owned sidecar files."""
     path = config["file_path"]
+
+    # Remove only known files associated with this download.
+    # This helper is used for explicit cleanup; resumable downloads should
+    # retain their partial file and metadata when appropriate.
     for suffix in ("", ".part", ".download.json", ".download.json.tmp"):
         Path(str(path) + suffix).unlink(missing_ok=True)
 
 
 def _clean_database_target(infdb: InfDB, config: dict) -> None:
-    """Drop only the PLZ table, without cascading to dependent objects."""
+    """Drop the target PLZ table if it exists."""
+    # Restrict cleanup to the table owned by this loader.
+    # No CASCADE is requested, so dependent objects are not deliberately removed.
     metadata = MetaData(schema=config["schema"])
     with infdb.get_db_engine().begin() as connection:
         Table(config["table"], metadata).drop(connection, checkfirst=True)
 
 
 def _import(infdb: InfDB, config: dict) -> None:
+    """Import the downloaded dataset into the target PostgreSQL table."""
     file_path = config["file_path"]
+
+    # Do not invoke the external importer when the download artifact is absent
+    # or empty.
     if not file_path.is_file() or file_path.stat().st_size == 0:
         raise FileNotFoundError(f"PLZ dataset is missing or empty: {file_path}")
 
-    # ogr2ogr uses its own connection: this import is not enclosed in the
-    # schema-creation transaction and may leave partial output on failure.
+    # ogr2ogr manages its own database connection, so its import is not part
+    # of the SQLAlchemy transaction used to create the schema.
+    # Remove the previous target first to avoid conflicting old data.
     _clean_database_target(infdb, config)
+
+    # Ensure the destination schema exists before invoking ogr2ogr.
     with infdb.get_db_engine().begin() as connection:
         connection.execute(CreateSchema(config["schema"], if_not_exists=True))
+
+    # Map the configured source layer to the standardized destination layer.
+    # scope=True and overwrite=True pass the intended import behavior to
+    # the shared layer-import utility.
     utils.import_layers(
         str(file_path), config["layers"], config["schema"], infdb,
         prefix=config["prefix"], layer_names=[TARGET_LAYER],
@@ -87,8 +125,11 @@ def _import(infdb: InfDB, config: dict) -> None:
 
 
 def _clean_all(infdb: InfDB, config: dict, state: ImportState) -> None:
+    """Remove all database, download and progress state owned by this loader."""
     _clean_database_target(infdb, config)
     _cleanup_download(config)
+
+    # Reset persisted stage progress so the next run starts cleanly.
     state.reset(remove_file=True)
 
 
@@ -99,35 +140,57 @@ def load(infdb: InfDB) -> bool:
     RESUME skips completed stages and restarts incomplete work.
     Exceptions propagate to main._run_loader.
     """
+    # Respect the shared loader activation setting.
     if not utils.if_active(LOADER_NAME, infdb):
         return True
+
     log = infdb.get_worker_logger()
     config = _get_config(infdb)
-    _setup(config)  # The progress file lives in this directory.
+
+    # Create the state file's parent directory before loading persisted state.
+    _setup(config)
+
     options = utils.get_import_options(infdb, LOADER_NAME)
     state = ImportState(path=config["state_file"], loader=LOADER_NAME)
     log.info("Starting PLZ loader with mode '%s'", options.mode)
 
+    # CLEAN removes the loader's outputs and exits.
+    # OVERWRITE performs the same cleanup but continues with a fresh import.
     if options.mode in (ImportMode.CLEAN, ImportMode.OVERWRITE):
         _clean_all(infdb, config, state)
+
         if options.mode == ImportMode.CLEAN:
             return True
+
+        # Cleanup removes persisted progress; initialize a fresh state object.
         state = ImportState(path=config["state_file"], loader=LOADER_NAME)
 
+    # SETUP: ensure the working directory exists.
     utils.execute_stage(
         stage=ImportStage.SETUP, state=state, options=options, infdb=infdb,
         fn=lambda: _setup(config), resumable=False,
     )
+
+    # DOWNLOAD: download the source dataset.
+    # Unlike other stages, this stage is marked resumable so the shared
+    # downloader can preserve and continue an incomplete download.
     utils.execute_stage(
         stage=ImportStage.DOWNLOAD, state=state, options=options, infdb=infdb,
         fn=lambda: _download(infdb, config),
         cleanup_fn=lambda: _cleanup_download(config), resumable=True,
     )
-    # MODIFY is not required: ogr2ogr reads the downloaded dataset directly.
+
+    # MODIFY does not exist here because ogr2ogr imports the downloaded
+    # dataset directly without an intermediate transformation stage.
+
+    # IMPORT: replace the target table with data from the downloaded dataset.
+    # _import() cleans the target before invoking ogr2ogr, including when
+    # execute_stage() retries an incomplete import.
     utils.execute_stage(
         stage=ImportStage.IMPORT, state=state, options=options, infdb=infdb,
         fn=lambda: _import(infdb, config), resumable=False,
-        # _import always cleans its target, including on interrupted retries.
+        # No cleanup callback is needed here: _import() handles target cleanup.
     )
+
     log.info("PLZ data loaded successfully.")
     return True
