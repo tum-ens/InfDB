@@ -7,6 +7,15 @@ opendata schema from a remote InfDB instance without duplicating data.
 
 from pyinfdb import InfDB
 
+# Try to import the specific psycopg2 FDW exception class so we can handle
+# the case where the remote schema is not present. If psycopg2 isn't
+# importable in the development environment, fall back to a generic base.
+try:
+    from psycopg2.errors import FdwSchemaNotFound
+except Exception:  # pragma: no cover - defensive fallback
+    class FdwSchemaNotFound(Exception):
+        pass
+
 
 SERVER_NAME = "infdb_central_server"
 
@@ -67,6 +76,20 @@ def setup_fdw(infdb: InfDB) -> None:
             """
             db.execute_query(create_server_sql)
 
+            # Enable remote PostGIS pushdown metadata so postgres_fdw can safely
+            # send spatial work to the remote server instead of fetching all rows.
+            # This does not create the extension locally; it only tells the planner
+            # that the remote server has PostGIS available for pushdown.
+            # (Note: 'extensions' option requires PostgreSQL >= 14)
+            log.info("Declaring remote PostGIS support for FDW pushdown...")
+            try:
+                db.execute_query(f"ALTER SERVER {server_name} OPTIONS (ADD extensions 'postgis');")
+            except Exception as e:
+                if "option" in str(e).lower() and "extensions" in str(e).lower():
+                    log.warning("PostgreSQL version does not support FDW 'extensions' option (requires >= 14); PostGIS pushdown may not work optimally.")
+                else:
+                    raise
+
             # 3. Create user mapping
             log.info("Creating user mapping for foreign server...")
             create_mapping_sql = f"""
@@ -91,7 +114,25 @@ def setup_fdw(infdb: InfDB) -> None:
                 FROM SERVER {_quote_identifier(server_name)}
                 INTO {_quote_identifier(local_schema)};
             """
-            db.execute_query(import_schema_sql)
+            try:
+                db.execute_query(import_schema_sql)
+            except Exception as import_err:
+                # If the remote schema does not exist on the central server,
+                # IMPORT FOREIGN SCHEMA will raise an FDW schema-not-found error.
+                # Handle that case specially so the import process can continue
+                # in local-only setups. Re-raise other unexpected errors.
+                if isinstance(import_err, FdwSchemaNotFound) or import_err.__class__.__name__ == 'FdwSchemaNotFound':
+                    log.warning(f"Remote schema '{foreign_schema}' not found on central server; skipping FDW import.")
+                    # Clean up what we created so far and return without raising
+                    try:
+                        db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
+                        db.execute_query(f"DROP USER MAPPING IF EXISTS FOR CURRENT_USER SERVER {server_name};")
+                        db.execute_query(f"DROP SERVER IF EXISTS {server_name};")
+                        log.info("Cleaned up partial FDW setup after missing remote schema")
+                    except Exception as cleanup_err:
+                        log.error(f"Cleanup after missing remote schema failed: {str(cleanup_err)}")
+                    return
+                raise import_err
 
             # 6. Grant permissions on the provider schema
             log.info("Granting permissions on foreign schema...")
