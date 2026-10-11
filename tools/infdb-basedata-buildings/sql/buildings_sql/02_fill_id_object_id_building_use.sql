@@ -22,8 +22,17 @@ SELECT DISTINCT ON (b.objectid)
        b.objectid,
        {output_schema}.classify_building_use(b.building_function_code) as building_use,
        b.building_function_code                                     as building_use_id,
-       array_to_string(b.street, ', ')        as street,        -- fortiss building_view: street is text[]
-       array_to_string(b.house_number, ', ')  as house_number,  -- fortiss building_view: house_number is text[]
+        CASE
+            WHEN pg_typeof(b.street)::text = 'text[]'
+                THEN array_to_string(b.street::text[], ', ')
+            ELSE b.street::text
+        END AS street,
+
+        CASE
+            WHEN pg_typeof(b.house_number)::text = 'text[]'
+                THEN array_to_string(b.house_number::text[], ', ')
+            ELSE b.house_number::text
+        END AS house_number,
        b.gemeindeschluessel
 FROM {input_schema}.building_view b
 WHERE b.gemeindeschluessel = '{ags}'

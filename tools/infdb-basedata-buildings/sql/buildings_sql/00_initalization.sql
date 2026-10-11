@@ -532,6 +532,20 @@ BEGIN
                 RAISE WARNING '[Init] Error creating buildings table: %', SQLERRM;
             END;
 
+            -- Keep existing installations compatible with newer pipeline columns.
+            -- CREATE TABLE IF NOT EXISTS does not evolve an already existing table.
+            ALTER TABLE {output_schema}.buildings
+                ADD COLUMN IF NOT EXISTS residential_floor_area double precision,
+                ADD COLUMN IF NOT EXISTS nonresidential_floor_area double precision,
+                ADD COLUMN IF NOT EXISTS mix_score int,
+                ADD COLUMN IF NOT EXISTS mix_rule text,
+                ADD COLUMN IF NOT EXISTS mix_confidence text,
+                ADD COLUMN IF NOT EXISTS occupants int,
+                ADD COLUMN IF NOT EXISTS households int,
+                ADD COLUMN IF NOT EXISTS construction_year text,
+                ADD COLUMN IF NOT EXISTS postcode int,
+                ADD COLUMN IF NOT EXISTS address_street_id bigint;
+
             -- ============================================================
             -- SCRIPT 3: Grid Tables
             -- ============================================================
