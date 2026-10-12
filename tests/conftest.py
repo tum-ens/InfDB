@@ -5,7 +5,7 @@ import pytest
 _DB_ENV_DEFAULTS = {
     "SERVICES_POSTGRES_EXPOSED_PORT": "5432",
     "SERVICES_POSTGRES_USER": "infdb",
-    "SERVICES_POSTGRES_PASSWORD": "infdb",
+    "SERVICES_POSTGRES_PASSWORD": "infdb",  # nosec B105 - Local test DB default, not a production credential.
     "SERVICES_POSTGRES_DB": "infdb",
     "SERVICES_POSTGRES_EPSG": "25832",
     "SERVICES_POSTGRES_HOST": "localhost",

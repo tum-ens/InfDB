@@ -8,7 +8,7 @@ COPY workspaces/pgrstwatch/watch_and_update_postgrest_conf.py /workspaces/pgrstw
 
 COPY workspaces/pgrstwatch/pyproject.toml /workspaces/pgrstwatch/pyproject.toml
 
-# not possible at build time when using infdb only as mount. requires infdb in PyPI.
+# not possible at build time when using pyinfdb only as mount. requires pyinfdb in PyPI.
 # RUN uv sync
 
 # Set the default command to run the application

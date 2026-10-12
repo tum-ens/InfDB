@@ -10,6 +10,8 @@
 #   connection parameters (user, password, db, host, exposed_port, epsg)
 #
 infdb-import:
+    # Requires INFDB_IMPORT_REPLACE=true. INFDB_IMPORT_MODE overrides this value.
+    mode: clean # clean, update, or "remove <source>" (source key below)
     name: "oberh-neub-sonth" #"forchheim"  # Name of the infdb-import instance
     scope:  # AGS (Amtlicher Gemeindeschlüssel)
         # - "09162000"  # Munich (BY)
@@ -49,9 +51,22 @@ infdb-import:
             db: "infdb"  # Central InfDB database name
             user: "infdb_user"  # Central InfDB user
             password: "infdb"  # Central InfDB password
-        foreign_schema: "opendata"  # Schema to import via FDW
-        local_schema: "opendata_fdw"  # Local schema name for FDW mapping
+        foreign_schemas:
+            - foreign_schema: opendata
+              local_schema: opendata_fdw
+            # Opt in to precomputed basedata and raw CityDB providers:
+            # - foreign_schema: basedata
+            #   local_schema: basedata_fdw
+            # - foreign_schema: citydb
+            #   local_schema: citydb_fdw
+        extensions: [] # Set to [postgis] only for compatible PostGIS on both servers
         read_only: true # default is True - set to False to allow write access to foreign tables (not recommended for production)
+        resolver:
+            priority: [local, fdw]
+            # Confirm coverage per logical relation before using both providers.
+            # See docs/mkdocs/docs/usage/services/infdb-import.md for examples.
+            # An empty local_coverage never hides FDW data outside local imports.
+            relations: {}
     sources:
         package:
             status: not-active
@@ -97,6 +112,7 @@ infdb-import:
             staging_schema: osm      # pgosm-flex target (whole subregion); persists across runs
             schema: opendata         # scope-clipped result
             prefix: osm              # target tables -> opendata.osm_<table>
+            clip_buffer_m: 500        # margin around BKG scope; 0 disables the buffer
             srid: 25832
             # pgosm-flex import parameters:
             region: europe/germany
@@ -185,6 +201,7 @@ infdb-import:
                 processed: "{infdb-import/path/processed}/basemap/"
             schema: opendata
             prefix: basemap
+            clip_buffer_m: 500        # keep roads near generalized BKG boundaries
             layer:
                 # - barrierenlinie
                 # - bauwerksflaeche
@@ -219,15 +236,33 @@ infdb-import:
                 # - weitere_nutzung_flaeche
         plz:
             status: active
-            url: "https://hub.arcgis.com/api/download/v1/items/5b203df4357844c8a6715d7d411a8341/geojson?layers=0"
-            filename: "plz-5stellig.geojson"
+            # Layer 0 (plz-5stellig) was retired in Sep 2026; layer 4 has no einwohner/qkm/note.
+            url: "https://hub.arcgis.com/api/download/v1/items/5b203df4357844c8a6715d7d411a8341/geojson?layers=4"
+            filename: "plz-gemeinde-kreis.geojson"
             path:
                 base: "{infdb-import/path/opendata}/plz/"
                 processed: "{infdb-import/path/processed}/plz/"
             schema: opendata
             prefix: postcodes
             layer:
-                - plz-5stellig
+                - plz-gemeinde-kreis
+
+        openmastr:
+            status: inactive
+            schema: opendata
+            prefix: mastr
+            path:
+                base: "{infdb-import/path/opendata}/openmastr/"
+            # Bulk snapshot: today or YYYYMMDD. Download is nationwide; import is AGS-filtered.
+            date: today
+            chunksize: 10000
+            technologies:
+                - solar
+                - wind
+                - biomass
+                - hydro
+                - combustion
+                - storage
         tabula:
             status: active
             url:
@@ -237,6 +272,15 @@ infdb-import:
                 base: "{infdb-import/path/opendata}/tabula/"
             schema: opendata
             prefix: tabula
+        zensus_2022_regional:
+            status: not-active
+            # Public XLSX download; no registration or credentials required.
+            url: "https://www.destatis.de/static/DE/zensus/gitterdaten/Regionaltabelle_Gebaeude_Wohnungen.xlsx"
+            schema: opendata
+            prefix: zensus
+            path:
+                base: "{infdb-import/path/opendata}/zensus_2022_regional/"
+
         zensus_2022:
             status: active
             resolutions:
@@ -777,7 +821,8 @@ infdb-import:
         dwd:
             # DWD (Deutscher Wetterdienst) GeoPackage from the NEED cloud (WebDAV).
             # All layers are discovered from the file and imported into 'schema'.
-            status: active
+            # Needs WEBDAV_NEED_INTERNAL_ACCESS_TOKEN in .env (NEED cloud access), so it is off by default.
+            status: not-active
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/dwd-waether_enhanced.gpkg"
             protocol: webdav
             username: "need-intern"
@@ -787,6 +832,21 @@ infdb-import:
             schema: need_intern
             prefix: "dwd"
             scope: false # scope filtering does NOT work for this dataset, so it is disabled
+        dwd-cdc:
+            # Public DWD CDC station observations; independent of the cloud GeoPackage.
+            status: not-active
+            schema: opendata
+            prefix: dwd_cdc
+            path:
+                base: "{infdb-import/path/opendata}/dwd-cdc/"
+            station_ids:
+                - "01048" # Dresden-Klotzsche; choose suitable stations explicitly
+            timing:
+                start_time: "2023-01-01"
+                end_time: "2024-01-01" # exclusive, dates interpreted as UTC
+            data:
+                - temperature_2m # TT_TU, degrees Celsius; historical archives only
+                # - global_radiation # FG_LBERG, hourly sum in J/cm² (not W/m²)
         waermeatlas-hessen-bensheim:
             status: not-active
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/BensheimWaermeatlasHessen.gpkg"
@@ -821,4 +881,3 @@ infdb-import:
                 - "Gebaeude_Fortschreibung_moderat"
                 - "Gebaeude_Fortschreibung_hoch"
                 - "Gebaeude_Fortschreibung_erhoeht"
-

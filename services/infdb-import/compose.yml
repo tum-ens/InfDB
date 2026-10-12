@@ -23,7 +23,11 @@ services:
             - ../../.env
         environment:
             - UV_LINK_MODE=copy
+            - INFDB_IMPORT_REPLACE=${INFDB_IMPORT_REPLACE:-false}
+            - INFDB_IMPORT_MODE=${INFDB_IMPORT_MODE:-}
 
 volumes:
+    # Shared by all installations on this host; created by infdb.sh, never removed by `down -v`.
     infdb-import-data:
-        name: infdb-import-data
+        external: true
+        name: ${IMPORT_DATA_VOLUME:-infdb-import-data}

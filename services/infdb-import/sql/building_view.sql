@@ -104,3 +104,5 @@ CREATE INDEX ON {output_schema}.building_view (objectid);
 CREATE INDEX ON {output_schema}.building_view (feature_id);
 CREATE INDEX ON {output_schema}.building_view (gemeindeschluessel);
 CREATE INDEX ON {output_schema}.building_view USING GIST (geometry);
+
+ANALYZE {output_schema}.building_view;

@@ -20,10 +20,17 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --group=test
+        run: uv sync --locked --group=test
 
       - name: Run tests
         run: uv run pytest --cov=src --cov-report=xml --cov-report=html
+
+      - name: Run MCP tests with the locked SDK
+        env:
+          INFDB_MCP_REQUIRE_SDK_TESTS: "1"
+        run: |
+          uv sync --project services/infdb-mcp --frozen --group test
+          services/infdb-mcp/.venv/bin/python -B -m unittest discover -s services/infdb-mcp/tests -v
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4

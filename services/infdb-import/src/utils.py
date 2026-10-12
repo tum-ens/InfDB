@@ -1,16 +1,19 @@
 import csv
 import json
+import math
 import multiprocessing
 import os
 import random
+import re
 import shlex
-import subprocess
+import subprocess  # nosec B404 - GDAL and database CLI tools are required by the importer.
 import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Iterable, List, Optional, Union
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
+from xml.parsers import expat
 from zipfile import BadZipFile, ZipFile
 
 import chardet
@@ -19,7 +22,11 @@ import psycopg2
 import requests
 from bs4 import BeautifulSoup
 from pyinfdb import InfDB
+from pyinfdb.dependencies import scope_patterns
+from pyinfdb.redaction import add_db_log_filter, db_command_passwords, redact_db_details, redact_db_errors
 from pySmartDL import SmartDL
+
+from .aria2_cache import download_targets
 
 # ============================== Constants ==============================
 HTTP_TIMEOUT_SECONDS: int = 60
@@ -68,7 +75,8 @@ def _pg_connstring_for_psql(infdb: InfDB) -> str:
     """
     params = infdb.get_db_parameters_dict()
     return (
-        f"postgresql://{params['user']}:{params['password']}@{params['host']}:{params['exposed_port']}/{params['db']}"
+        f"postgresql://{quote(str(params['user']), safe='')}:{quote(str(params['password']), safe='')}"
+        f"@{params['host']}:{params['exposed_port']}/{quote(str(params['db']), safe='')}"
     )
 
 
@@ -97,25 +105,27 @@ def _ogr2ogr(cmd_args, infdb, env_extra=None):
         env.update(env_extra)
 
     # Log the command for debugging (shell-escaped for readability only)
-    log.info("Executing ogr2ogr: %s", shlex.join(map(str, cmd_args)))
+    passwords = db_command_passwords(cmd_args) + (env.get("PGPASSWORD"),)
+    add_db_log_filter(log, passwords)
+    log.info("Executing ogr2ogr: %s", shlex.join(map(str, redact_db_details(cmd_args, passwords))))
 
-    # Run safely (no shell), capture stdout/stderr merged
-    proc = subprocess.Popen(
-        list(map(str, cmd_args)),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        env=env,
-    )
+    with redact_db_errors(passwords):
+        # Run safely (no shell), capture stdout/stderr merged
+        proc = subprocess.Popen(  # nosec B603 - Importer-built ogr2ogr argv; arguments are passed without a shell.
+            list(map(str, cmd_args)),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+        )
 
-    for line in proc.stdout or []:
-        log.info(line.rstrip())
+        for line in proc.stdout or []:
+            log.info(line.rstrip())
 
-    rc = proc.wait()
-    if rc != 0:
-        raise RuntimeError(f"ogr2ogr failed with code {rc}")
-    log.info("ogr2ogr completed successfully.")
-
+        rc = proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"ogr2ogr failed with code {rc}")
+        log.info("ogr2ogr completed successfully.")
 
 # ======================== toggles & config helpers ========================
 
@@ -236,7 +246,7 @@ def _requests_download(
                 # don’t leak creds in logs
                 log.error("Download failed for %s: %s", url, e.__class__.__name__)
                 raise
-            sleep_s = (backoff_base**attempt) + random.uniform(0, 0.25 * backoff_base)
+            sleep_s = (backoff_base**attempt) + random.uniform(0, 0.25 * backoff_base)  # nosec B311 - Retry jitter, no security token.
             log.warning("Retry %d/%d for %s in %.1fs", attempt + 1, max_retries, url, sleep_s)
             time.sleep(sleep_s)
 
@@ -269,10 +279,10 @@ def download_files(
             log.debug("Using username from environment: %s", username)
         if not access_token:
             access_token = os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN")
-            log.debug("Using access token from environment: %s", access_token)
-        
+            log.debug("Using WebDAV access token from environment")
+
         if not username or not access_token:
-            log.error("WebDAV protocol requires username and access_token for authentication.")
+            raise ValueError("WebDAV protocol requires username and access_token for authentication.")
 
         results = []
         for url in url_list:
@@ -285,18 +295,30 @@ def download_files(
     for url in url_list:
         obj = SmartDL(url, file_path, progress_bar=WGET_PROGRESS_BAR)
         target_path = obj.get_dest()
-        if os.path.exists(target_path):
+        started = not os.path.exists(target_path)
+        if not started:
             log.info("File %s already exists.", target_path)
         else:
             log.info("File %s downloading ...", target_path)
             obj.start(blocking=False)
 
-        objs.append(obj)
+        objs.append((obj, started))
 
     files: list[str] = []
-    for obj in objs:
-        obj.wait()
+    failed_downloads = []
+    for obj, started in objs:
+        if started:
+            # SmartDL.wait() defaults to not raising download exceptions.
+            # Also check completion explicitly: wait() may return immediately
+            # once a failed asynchronous transfer is already marked finished.
+            obj.wait()
+            if not obj.isSuccessful():
+                failed_downloads.append(obj.get_dest())
         files.append(obj.get_dest())
+    if failed_downloads:
+        raise RuntimeError(
+            f"{len(failed_downloads)} download(s) failed; first file: {Path(failed_downloads[0]).name}"
+        )
     return files
 
 
@@ -321,6 +343,29 @@ def unzip(zip_files, unzip_dir: str, infdb: InfDB) -> None:
                 zf.extractall(unzip_dir)
         except BadZipFile as e:
             log.error("Error unzipping %s: %s", zip_file, e)
+            raise
+
+
+def _aria2_targets(urls: list[str], output_filename: str | None = None) -> list[tuple[str, str]]:
+    """Validate canonical target names and legacy URL-encoded aliases before I/O."""
+    targets = []
+    names = set()
+    for url in urls:
+        if any(char in url for char in "\r\n\0"):
+            raise ValueError("Download URLs must not contain control characters")
+        encoded_name = urlparse(url).path.rsplit("/", 1)[-1]
+        filename = output_filename if output_filename is not None else unquote(encoded_name)
+        aliases = {filename}
+        if output_filename is None:
+            aliases.add(encoded_name)
+        if any(not name or name in (".", "..") or "/" in name or "\\" in name
+               or any(ord(char) < 32 or ord(char) == 127 for char in name) for name in aliases):
+            raise ValueError("Download targets require non-empty local filenames")
+        if names & aliases:
+            raise ValueError("Download targets require distinct local filenames")
+        names.update(aliases)
+        targets.append((url, filename))
+    return targets
 
 
 def download_aria2c(
@@ -335,46 +380,14 @@ def download_aria2c(
     auto_file_renaming: bool = False,
     quiet: bool = True,
 ) -> None:
-    """Downloads files using aria2c with configurable options."""
-
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # Build command
-    cmd_parts: list[str] = ["aria2c"]
-
-    # Connection settings
-    if continue_download:
-        cmd_parts.append("-c")
-
-    if connections > 1:
-        cmd_parts.extend(["-x", str(connections)])
-
-    if max_connection_per_server > 1:
-        cmd_parts.extend(["-s", str(max_connection_per_server)])
-
-    # Overwrite behavior
-    if not allow_overwrite:
-        cmd_parts.append("--allow-overwrite=false")
-
-    if not auto_file_renaming:
-        cmd_parts.append("--auto-file-renaming=false")
-
-    # Logging
-    if quiet:
-        cmd_parts.extend(["--summary-interval=60", "--console-log-level=warn"])
-
-    # Output location
-    cmd_parts.extend(["-d", str(output_dir)])
-
-    if output_filename:
-        cmd_parts.extend(["-o", output_filename])
-
-    # URL (last argument) – no quotes here, just a normal arg
-    cmd_parts.append(url)
-
-    # Execute: pass argv list so subprocess can find `aria2c`
-    do_cmd(infdb, cmd_parts)
+    """Download a required resource using verified, serialized cache revalidation."""
+    targets = _aria2_targets([url], output_filename)
+    download_targets(
+        Path(output_dir), targets, infdb.get_worker_logger(),
+        connections=connections, split=max_connection_per_server, use_cache=continue_download,
+        allow_overwrite=True if continue_download else allow_overwrite,
+        auto_file_renaming=False if continue_download else auto_file_renaming, quiet=quiet,
+    )
 
 
 def download_aria2c_many(
@@ -385,35 +398,42 @@ def download_aria2c_many(
     max_connection_per_server: int = 8,
     continue_download: bool = True,
     quiet: bool = True,
-) -> None:
-    """Downloads many URLs using aria2c in one shot (-i input_file).
+    *,
+    allow_missing: bool = False,
+) -> set[str]:
+    """Download resources concurrently, optionally tolerating per-resource HTTP 404.
 
-    Much faster than calling aria2c once per file.
+    Permission, network, and server errors remain fatal, including in a batch
+    that also contains expected missing tiles. Failed files cannot become cache
+    hits or supply stale input to a loader.
     """
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # write URL list
-    url_file = output_dir / "_aria2_urls.txt"
-    with open(url_file, "w", encoding="utf-8") as f:
-        for u in urls:
-            f.write(u.strip() + "\n")
-
-    cmd_parts: list[str] = ["aria2c"]
-
-    if continue_download:
-        cmd_parts.append("-c")
-    cmd_parts.extend(["-x", str(connections), "-s", str(max_connection_per_server)])
-
-    if quiet:
-        cmd_parts.extend(["--summary-interval=60", "--console-log-level=warn"])
-
-    cmd_parts.extend(["-d", str(output_dir), "-i", str(url_file)])
-
-    do_cmd(infdb, cmd_parts)
+    targets = _aria2_targets([url.strip() for url in urls])
+    return download_targets(
+        Path(output_dir), targets, infdb.get_worker_logger(),
+        connections=connections, split=max_connection_per_server, use_cache=continue_download,
+        quiet=quiet, allow_missing=allow_missing,
+    )
 
 
-def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False) -> int:
+def is_well_formed_xml(path: str | Path) -> bool:
+    """Checks that a file is well-formed XML by streaming it through expat (no tree is built)."""
+    parser = expat.ParserCreate()
+    try:
+        with open(path, "rb") as f:
+            parser.ParseFile(f)
+        return True
+    except (expat.ExpatError, OSError):
+        return False
+
+
+def do_cmd(
+    infdb: InfDB,
+    cmd: str | List[str],
+    shell: bool = False,
+    *,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+) -> int:
     """Executes a shell command.
 
     - If `cmd` is a string and shell=False: split into argv via shlex.split (safe).
@@ -422,7 +442,7 @@ def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False) -> int:
     """
     if isinstance(cmd, str) and not shell:
         cmd = shlex.split(cmd)
-    return infdb_do_cmd(infdb, cmd, is_shell_interpreted=shell)
+    return infdb_do_cmd(infdb, cmd, is_shell_interpreted=shell, check=check, env=env)
 
 
 # =================== geospatial / DB import helpers ===================
@@ -437,24 +457,7 @@ def resolve_scope_patterns(scope: Union[str, Iterable[str], None]) -> List[str]:
       - "05%"       -> "05%"   (already a LIKE pattern)
       - "09_"       -> "09_"   (already a LIKE pattern)
     """
-    if scope is None:
-        return []
-
-    if isinstance(scope, str):
-        items = [scope]
-    else:
-        items = list(scope)
-
-    patterns: List[str] = []
-    for s in items:
-        s = str(s).strip()
-        if not s:
-            continue
-        if "%" in s or "_" in s:
-            patterns.append(s)
-        else:
-            patterns.append(f"{s}%")
-    return patterns
+    return list(scope_patterns(scope))
 
 
 def fetch_scope_ags_from_db(infdb: InfDB) -> List[str]:
@@ -463,8 +466,6 @@ def fetch_scope_ags_from_db(infdb: InfDB) -> List[str]:
     Returns a list of AGS strings (unique, stable order).
     """
     log = infdb.get_worker_logger()
-    params = infdb.get_db_parameters_dict() or {}
-
     scope_raw = infdb.get_config_value([infdb.get_toolname(), "scope"])
     patterns = resolve_scope_patterns(scope_raw)
 
@@ -474,29 +475,17 @@ def fetch_scope_ags_from_db(infdb: InfDB) -> List[str]:
 
     # Build: ags LIKE %s OR ags LIKE %s ...
     where_sql = " OR ".join(["ags LIKE %s"] * len(patterns))
-    sql = f"""
-        SELECT DISTINCT ags
-        FROM opendata.bkg_vg5000_gem
-        WHERE {where_sql}
-        ORDER BY ags;
-    """
-
     log.info("Resolving scope -> AGS via DB (patterns=%s)", patterns)
-
-    conn = psycopg2.connect(
-        dbname=params["db"],
-        user=params["user"],
-        password=params["password"],
-        host=params["host"],
-        port=params["exposed_port"],
-    )
-    try:
-        with conn.cursor() as cur:
-            cur.execute(sql, patterns)
-            rows = cur.fetchall()
-            return [str(r[0]) for r in rows]
-    finally:
-        conn.close()
+    with infdb.connect() as db:
+        schema = db.prepare_source_views(["bkg_vg5000_gem"], None)
+        sql = f"""
+            SELECT DISTINCT ags
+            FROM {schema}.bkg_vg5000_gem
+            WHERE {where_sql}
+            ORDER BY ags;
+        """
+        rows = db.execute_query(sql, tuple(patterns))
+        return [str(r[0]) for r in rows]
 
 
 def materialize_scope_table(infdb: InfDB) -> None:
@@ -513,12 +502,14 @@ def materialize_scope_table(infdb: InfDB) -> None:
         log.warning("Scope resolved to 0 AGS rows. Skipping opendata.scope materialization.")
         return
 
-    sql = """
-        SELECT *
-        FROM opendata.bkg_vg5000_gem
-        WHERE ags = ANY(%s)
-    """
-    gdf_scope = gpd.read_postgis(sql, con=engine, geom_col="geom", params=(ags_list,))
+    with infdb.connect() as db:
+        schema = db.prepare_source_views(["bkg_vg5000_gem"], None)
+        sql = f"""
+            SELECT *
+            FROM {schema}.bkg_vg5000_gem
+            WHERE ags = ANY(%s)
+        """
+        gdf_scope = gpd.read_postgis(sql, con=db.conn, geom_col="geom", params=(ags_list,))
 
     gdf_scope.to_postgis(
         "scope",
@@ -537,37 +528,25 @@ def get_envelop(infdb: InfDB) -> gpd.GeoDataFrame:
     keeping SQLAlchemy engine/pool connections alive in multiprocessing code.
     """
     log = infdb.get_worker_logger()
-    params = infdb.get_db_parameters_dict() or {}
-
     ags_list = fetch_scope_ags_from_db(infdb)
     if not ags_list:
         log.warning("Scope resolved to 0 AGS rows. Returning empty GeoDataFrame.")
         return gpd.GeoDataFrame()
 
-    sql = """
-        SELECT *
-        FROM opendata.bkg_vg5000_gem
-        WHERE ags = ANY(%s)
-    """
-
-    conn = psycopg2.connect(
-        dbname=params["db"],
-        user=params["user"],
-        password=params["password"],
-        host=params["host"],
-        port=params["exposed_port"],
-    )
-
-    try:
+    with infdb.connect() as db:
+        schema = db.prepare_source_views(["bkg_vg5000_gem"], None)
+        sql = f"""
+            SELECT *
+            FROM {schema}.bkg_vg5000_gem
+            WHERE ags = ANY(%s)
+        """
         gdf_scope = gpd.read_postgis(
             sql,
-            con=conn,
+            con=db.conn,
             geom_col="geom",
             params=(ags_list,),
         )
         return gdf_scope
-    finally:
-        conn.close()
 
 
 # ============================== file helpers ==============================
@@ -598,7 +577,9 @@ def get_file(folder_path: str, filename: str, ending: str, infdb: InfDB) -> Opti
     log = infdb.get_worker_logger()
     matching = [f for f in files if filename.lower() in Path(f).stem.lower()]
     if not matching:
-        log.error("No files found containing '%s' with ending '%s' in %s", filename, ending, folder_path)
+        # This lookup is also used for optional Census resolutions. The caller
+        # decides whether absence is fatal; required operations will raise.
+        log.warning("No files found containing '%s' with ending '%s' in %s", filename, ending, folder_path)
         return None
     newest = max(matching, key=os.path.getmtime)
     return newest
@@ -668,12 +649,12 @@ def get_number_processes(infdb: InfDB) -> int:
 def get_gpkg_layers(gpkg: str) -> List[str]:
     """List all layer names in a GeoPackage via ogrinfo (JSON, with a text fallback)."""
     try:
-        out = subprocess.check_output(["ogrinfo", "-ro", "-q", "-json", str(gpkg)], text=True)
+        out = subprocess.check_output(["ogrinfo", "-ro", "-q", "-json", str(gpkg)], text=True)  # nosec B603, B607 - Fixed ogrinfo argv; deployment PATH supplies GDAL, no shell.
         data = json.loads(out)
         return [lyr["name"] for lyr in data.get("layers", []) if "name" in lyr]
     except Exception:
         # Fallback: parse "1: layer_name (Geometry Type)" lines.
-        out = subprocess.check_output(["ogrinfo", "-ro", "-q", str(gpkg)], text=True, stderr=subprocess.STDOUT)
+        out = subprocess.check_output(["ogrinfo", "-ro", "-q", str(gpkg)], text=True, stderr=subprocess.STDOUT)  # nosec B603, B607 - Fixed ogrinfo argv; deployment PATH supplies GDAL, no shell.
         return [line.split(":", 1)[1].split("(")[0].strip() for line in out.splitlines() if ":" in line and "(" in line]
 
 
@@ -686,6 +667,7 @@ def import_layers(
     layer_names=None,
     scope=True,
     overwrite=True,
+    clip_buffer_m=0,
 ):
     epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")
     dst = _pg_connstring_for_gdal(infdb)
@@ -702,8 +684,10 @@ def import_layers(
     tmp_gpkg = None
 
     if scope:
-        clip_wkt, clip_method, _ = get_clip_geometry(target_crs=epsg, infdb=infdb)
+        clip_wkt, clip_method, _ = get_clip_geometry(target_crs=epsg, infdb=infdb, buffer_m=clip_buffer_m)
 
+        if not clip_wkt:
+            raise RuntimeError("Requested scope has no usable clip geometry")
         if clip_wkt:
             tmp_gpkg = tempfile.NamedTemporaryFile(
                 prefix="clip_boundary_",
@@ -718,18 +702,22 @@ def import_layers(
                 clip_gdf.to_file(tmp_gpkg, layer="clip_boundary", driver="GPKG")
                 clipsrc_opt = ["-clipsrc", tmp_gpkg, "-clipsrclayer", "clip_boundary"]
                 log.info(f"Clipping enabled: {clip_method} method")
-            except Exception as e:
-                log.warning(f"Could not prepare clip geometry; proceeding without clip. Error: {e}")
-                clipsrc_opt = []
+            except Exception:
+                log.exception("Could not prepare requested scope clip; aborting layer import")
+                try:
+                    os.remove(tmp_gpkg)
+                except OSError:
+                    pass
+                raise
 
     # Import each layer
-    first = True
+    written = set()
     for src_layer, dst_name in zip(layers, layer_names, strict=True):
         log.info(f"Importing '{src_layer}' → {schema}.{dst_name}")
 
-        # Only the first layer uses -overwrite; subsequent ones append
-        layer_overwrite = overwrite and first
-        first = False
+        # Overwrite each destination table once; further layers into the same table append
+        layer_overwrite = overwrite and dst_name not in written
+        written.add(dst_name)
 
         args = (
             [
@@ -762,7 +750,7 @@ def import_layers(
     if tmp_gpkg and os.path.exists(tmp_gpkg):
         try:
             os.remove(tmp_gpkg)
-        except Exception:
+        except Exception:  # nosec B110 - Best-effort deletion of the temporary clipping GeoPackage after import.
             pass
 
 
@@ -793,13 +781,14 @@ def fast_copy_points_csv(
         raise ValueError(f"Missing coordinate columns: {x_col}, {y_col}")
 
     # Connect to database
-    conn = psycopg2.connect(
-        dbname=params["db"],
-        user=params["user"],
-        password=params["password"],
-        host=params["host"],
-        port=params["exposed_port"],
-    )
+    with redact_db_errors((params["password"],)):
+        conn = psycopg2.connect(
+            dbname=params["db"],
+            user=params["user"],
+            password=params["password"],
+            host=params["host"],
+            port=params["exposed_port"],
+        )
     conn.autocommit = True
     cur = conn.cursor()
 
@@ -917,6 +906,9 @@ def fast_copy_points_csv(
         cur.execute(
             f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");'
         )
+
+        # Refresh statistics before downstream tools join the newly loaded rows.
+        cur.execute(f'ANALYZE "{schema}"."{table_name}";')
 
     finally:
         # Cleanup: Drop staging table
@@ -1078,7 +1070,16 @@ def fast_copy_pivoted_grid_csv(
         conn.close()
 
 
-def get_clip_geometry(target_crs: int, infdb: InfDB, state_prefix: Optional[str] = None):
+def get_clip_buffer_m(infdb: InfDB, source: str) -> float:
+    """Read a non-negative road clip buffer in meters (also for older configs)."""
+    value = infdb.get_config_value([infdb.get_toolname(), "sources", source, "clip_buffer_m"])
+    buffer_m = float(500 if value is None else value)
+    if not math.isfinite(buffer_m) or buffer_m < 0:
+        raise ValueError(f"{source}.clip_buffer_m must be finite and non-negative")
+    return buffer_m
+
+
+def get_clip_geometry(target_crs: int, infdb: InfDB, state_prefix: Optional[str] = None, buffer_m: float = 0):
     """Gets clipping geometry for the configured scope.
 
     This is the single source of truth for spatial clipping used by both
@@ -1086,6 +1087,7 @@ def get_clip_geometry(target_crs: int, infdb: InfDB, state_prefix: Optional[str]
 
     Parameters:
         target_crs: Target EPSG code (e.g., 25832 for UTM32N)
+        buffer_m: Optional outward buffer in meters; applied in EPSG:3035 before output reprojection.
 
     Returns:
         tuple: (geometry_wkt, method_used, row_count_estimate) or (None, None, None) if no clipping
@@ -1102,15 +1104,18 @@ def get_clip_geometry(target_crs: int, infdb: InfDB, state_prefix: Optional[str]
         log.info("Scope envelope is empty; no clipping applied.")
         return None, None, None
 
-    # Transform to target CRS
-    gdf_transformed = gdf_envelope.to_crs(epsg=target_crs)
-
-    # Use actual boundary polygons (most accurate)
-    clip_geom = gdf_transformed.unary_union
+    # Road clips need a margin around generalized BKG boundaries. Buffer in a
+    # meter-based CRS even when the requested output CRS is geographic.
+    if buffer_m:
+        clip_geom = gdf_envelope.to_crs(epsg=3035).unary_union.buffer(buffer_m)
+        clip_geom = gpd.GeoSeries([clip_geom], crs=3035).to_crs(epsg=target_crs).iloc[0]
+    else:
+        clip_geom = gdf_envelope.to_crs(epsg=target_crs).unary_union
+    method = "buffered" if buffer_m else "exact"
     clip_wkt = clip_geom.wkt
     area_km2 = clip_geom.area / 1_000_000
-    log.info(f"Using exact geometry clip: {len(gdf_transformed)} polygons, {area_km2:.1f} km²")
-    return clip_wkt, "exact", len(gdf_transformed)
+    log.info(f"Using {method} geometry clip: {len(gdf_envelope)} polygons, {area_km2:.1f} km², buffer {buffer_m} m")
+    return clip_wkt, method, len(gdf_envelope)
 
 
 def get_clip_geometries_per_scope(target_crs: int, infdb: InfDB):
@@ -1205,11 +1210,19 @@ def create_building_tables(infdb: InfDB) -> None:
             log.info(f"{output_schema}.building_surface completed")
     except Exception:
         infdb.get_logger().exception(f"{output_schema}.building_view / building_surface failed")
+        raise
 
 # ============================== Shell helper ==============================
 
 
-def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool = False) -> int:
+def infdb_do_cmd(
+    infdb: InfDB,
+    cmd: str | List[str],
+    is_shell_interpreted: bool = False,
+    *,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+) -> int:
     """
     Executes a shell command, streaming output to the logger.
 
@@ -1220,33 +1233,54 @@ def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool 
                  is considered unsafe in general and should be used with caution!
 
     Returns:
-        The process exit code (0 indicates success; non-zero indicates failure).
+        Zero on success. With check=False, returns any process exit code.
 
     Raises:
         ValueError: If `cmd` is empty.
         OSError: If the process cannot be started (e.g., command not found).
+        subprocess.CalledProcessError: For a non-zero exit with check=True.
+        ValueError: If shell mode receives a list instead of a command string.
     """
-    
+
     log = infdb.get_worker_logger()
 
     if not cmd:
         raise ValueError("cmd must be a non-empty string")
 
-    log.info("Executing command: %s", cmd)
-    process = subprocess.Popen(
-        cmd,
+    passwords = db_command_passwords(cmd) + ((env or {}).get("PGPASSWORD"),)
+    add_db_log_filter(log, passwords)
+    if is_shell_interpreted:
+        if not isinstance(cmd, str):
+            raise ValueError("shell mode requires a command string")
+        command_name = shlex.split(cmd)[0]
+        # A raster2pgsql | psql pipeline must also fail when the producer fails.
+        run_cmd = "set -o pipefail; " + cmd
+    else:
+        command_name = cmd[0] if isinstance(cmd, list) else shlex.split(cmd)[0]
+        run_cmd = cmd
+
+    # GDAL/libpq arguments can contain database passwords. Record the executable
+    # and status without reproducing their full arguments in logs or exceptions.
+    log.info("Executing external command: %s (shell=%s)", command_name, is_shell_interpreted)
+    with redact_db_errors(passwords), subprocess.Popen(
+        run_cmd,
         shell=is_shell_interpreted,  # nosec B602
+        executable="/bin/bash" if is_shell_interpreted else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         bufsize=1,
-    )
-    if process.stdout:
-        for line in process.stdout:
-            log.info(line.rstrip())
-    return_code = process.wait()
+        env=env,
+    ) as process:
+        if process.stdout:
+            for line in process.stdout:
+                log.info(line.rstrip())
+        return_code = process.wait()
     if return_code == 0:
         log.info("Command completed successfully.")
     else:
-        log.error("Command failed with return code %s", return_code)
+        if check:
+            log.error("Command %s failed with return code %s", command_name, return_code)
+            raise subprocess.CalledProcessError(return_code, command_name)
+        log.warning("Optional command %s returned %s", command_name, return_code)
     return return_code

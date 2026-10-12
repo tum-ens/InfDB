@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import shutil
-import subprocess
+import subprocess  # nosec B404 - LinkML conversion requires its CLI process.
 import sys
 import tempfile
 from pathlib import Path
@@ -13,6 +13,7 @@ from urllib.parse import quote
 import psycopg2
 import yaml
 from dotenv import load_dotenv
+from pyinfdb.redaction import add_db_log_filter, db_command_passwords, redact_db_details, redact_db_errors
 
 # Constants
 HERE = Path(__file__).resolve().parent
@@ -50,8 +51,13 @@ def get_conn(log) -> psycopg2.extensions.connection:
         log: Logger instance.
     """
     db_url = os.getenv("DB_URL")
+    passwords = (os.getenv("DB_PASSWORD"),)
     if db_url:
-        return psycopg2.connect(db_url)
+        passwords += db_command_passwords([db_url])
+    add_db_log_filter(log, passwords)
+    if db_url:
+        with redact_db_errors(passwords):
+            return psycopg2.connect(db_url)
     params = {
         "host": os.getenv("DB_HOST", "localhost"),
         "port": os.getenv("DB_PORT", "5432"),
@@ -60,7 +66,7 @@ def get_conn(log) -> psycopg2.extensions.connection:
         "dbname": os.getenv("DB_NAME"),
         "connect_timeout": os.getenv("DB_CONNECT_TIMEOUT", "30"),
     }
-    log.info(params)
+    log.info(redact_db_details(params))
 
     if not params["user"] or not params["password"] or not params["dbname"]:
         raise RuntimeError(
@@ -68,7 +74,8 @@ def get_conn(log) -> psycopg2.extensions.connection:
             "or DB_HOST/DB_USER/DB_PASSWORD/DB_NAME in the .env file."
         )
     log.info("Connecting to database...")
-    return psycopg2.connect(**params)
+    with redact_db_errors(passwords):
+        return psycopg2.connect(**params)
 
 
 def _fetch_columns(cur, schema: str, table: str) -> List[Dict[str, object]]:
@@ -492,7 +499,7 @@ def generate_rdf(log, schema_path: Path, data_path: Path, output_path: Path) -> 
         "ttl",
     ]
     try:
-        completed = subprocess.run(
+        completed = subprocess.run(  # nosec B603 - Resolved LinkML executable and separate file arguments; no shell.
             cmd,
             check=True,
             capture_output=True,

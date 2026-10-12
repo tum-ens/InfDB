@@ -7,7 +7,7 @@ or via the config file (configs/config-pylovo-generation.yml).
 """
 
 import os
-import subprocess
+import subprocess  # nosec B404 - Pylovo exposes setup and generation as CLI commands.
 import sys
 
 from pyinfdb import InfDB
@@ -17,7 +17,7 @@ def run_pylovo_setup(infdb: InfDB) -> None:
     """Run pylovo-setup to initialize the database schema."""
     log = infdb.get_logger()
     log.info("Setting up pylovo database...")
-    result = subprocess.run(["uv", "run", "pylovo-setup"], check=False, cwd="/app/src/pylovo")
+    result = subprocess.run(["uv", "run", "pylovo-setup"], check=False, cwd="/app/src/pylovo")  # nosec B603, B607 - Fixed uv setup argv; deployment PATH supplies uv, no shell.
     if result.returncode != 0:
         log.error("pylovo-setup failed")
         sys.exit(1)
@@ -27,7 +27,7 @@ def run_pylovo_generate(infdb: InfDB, ags_list: str) -> None:
     """Run pylovo-generate for the selected AGS codes."""
     log = infdb.get_logger()
     log.info(f"Generating synthetic grids for AGS: {ags_list}")
-    result = subprocess.run(["uv", "run", "pylovo-generate", "--ags", ags_list], check=False, cwd="/app/src/pylovo")
+    result = subprocess.run(["uv", "run", "pylovo-generate", "--ags", ags_list], check=False, cwd="/app/src/pylovo")  # nosec B603, B607 - Fixed uv generation argv; AGS is one argument, no shell.
     if result.returncode == 0:
         log.info("Grid generation completed successfully")
     else:

@@ -5,6 +5,21 @@ icon: material/chart-timeline-variant
 
 The **linear-heat-density** tool calculates the linear heat density for street segments by aggregating the heat demand of associated buildings and dividing it by street length. This metric is essential for evaluating the feasibility of district heating networks and is widely used in municipal heat planning and BEW-funded feasibility studies.
 
+!!! warning "Residential-model heat demand only"
+    The default RO-Heat/TABULA toolchain estimates residential-model heating demand.
+    The result column `linear_heat_density_residential` expresses annual heating
+    energy per street length in kWh/(m a). Demand outside this model, including
+    commercial and industrial demand, is not included. This result alone does not
+    represent the total heat density needed for a complete district-heating assessment.
+
+The relation remains `linear_heat_density.linear_heat_density`. On the next LHD
+initialization, an existing `linear_heat_density` **column** is renamed to
+`linear_heat_density_residential`, preserving its data. Update SQL queries, API field
+selections and GIS styles that use the old column name. PostgreSQL-tracked dependent
+views retain their own output column names. Initialization stops if both old and new
+columns exist, requiring their contents to be reconciled first. The rename changes
+labels, not physical demand estimates or their coverage.
+
 ---
 
 ## Workflow Overview
@@ -72,9 +87,9 @@ data:
             geom-column: geom
         heat-demand:
             schema: ro_heat
-            table: buildings
-            id-column: '"building_objectid"'
-            heat-demand-column: '"heating:demand[Wh]"'
+            table: annual_heating_demand
+            id-column: building_objectid
+            heat-demand-column: heating:demand[kWh]
     output:
         schema: linear_heat_density
         table: linear_heat_density

@@ -55,8 +55,7 @@ def load(infdb: InfDB) -> bool:
         # Import every layer found in the GeoPackage (we don't hardcode a layer list).
         layers = utils.get_gpkg_layers(file_path)
         if not layers:
-            log.warning(f"{NAME}: no layers found in {file_path}; nothing to import.")
-            return True
+            raise ValueError(f"{NAME}: no layers found in {file_path}")
         log.info(f"{NAME}: found %d layers: %s", len(layers), ", ".join(layers))
 
         # Optional scope clipping (default True, like the other cloud loaders).

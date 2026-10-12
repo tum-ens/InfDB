@@ -29,3 +29,4 @@ def load(infdb: InfDB) -> None:
         log.info("package done!")
     except Exception as err:
         log.exception("An error occurred while processing PACKAGE data: %s", str(err))
+        raise

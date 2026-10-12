@@ -3,20 +3,15 @@ import os
 import sys
 from typing import Any, Dict
 
-import pyinfdb as InfDB
 import openmeteo_requests
 import pandas as pd
-import requests_cache
-from retry_requests import retry
+import pyinfdb as InfDB
 
 from . import utils
+from .openmeteo_http import create_session, location_batch_size
 
 # ============================== Constants ==============================
 
-
-CACHE_EXPIRE_SECONDS: int = -1  # never expire
-RETRY_ATTEMPTS: int = 5
-RETRY_BACKOFF: float = 0.2
 
 TS_METADATA_SUFFIX: str = "_ts_metadata"
 HOURLY_RESOLUTION_TEXT: str = "1 hour"
@@ -35,9 +30,12 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
     """
     log = infdb.get_worker_logger()
     # Setup the Open-Meteo API client with cache and retry on error
-    cache_session = requests_cache.CachedSession(".cache", expire_after=CACHE_EXPIRE_SECONDS)
-    retry_session = retry(cache_session, retries=RETRY_ATTEMPTS, backoff_factor=RETRY_BACKOFF)
-    openmeteo = openmeteo_requests.Client(session=retry_session)
+    openmeteo = openmeteo_requests.Client(session=create_session(log))
+
+    # Validate the request and calculate safe batches before modifying DB tables.
+    start_date = infdb.get_config_value([infdb.get_toolname(), "sources", "openmeteo", "timing", "start_time"])
+    end_date = infdb.get_config_value([infdb.get_toolname(), "sources", "openmeteo", "timing", "end_time"])
+    batch_size = location_batch_size(start_date, end_date, len(variables))
 
     # Target DB schema/tables
     db_schema = infdb.get_config_value([infdb.get_toolname(), "sources", "openmeteo", "schema"])
@@ -49,7 +47,8 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
         with infdb.connect() as db:
             db.execute_query(f"DROP TABLE IF EXISTS {db_schema}.{db_prefix}{TS_METADATA_SUFFIX};")
     except Exception as e:
-        log.error("Failed to drop metadata table: %s", e)
+        log.exception("Failed to drop metadata table: %s", e)
+        raise
 
     try:
         with infdb.connect() as db:
@@ -80,7 +79,8 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                 ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} USING GIST (geom);
             """)
     except Exception as e:
-        log.error("Failed to create metadata table: %s", e)
+        log.exception("Failed to create metadata table: %s", e)
+        raise
 
     # Ensure data table exists (TimescaleDB hypertable)
     with infdb.connect() as db:
@@ -107,13 +107,9 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
 
     log.info("Open-Meteo: processing %d grid locations with variables: %s", len(pd_dataframe), ", ".join(variables))
 
-    # Time window
-    start_date = infdb.get_config_value([infdb.get_toolname(), "sources", "openmeteo", "timing", "start_time"])
-    end_date = infdb.get_config_value([infdb.get_toolname(), "sources", "openmeteo", "timing", "end_time"])
-
-    # Process in batches of 100 locations (API limit)
-    for batch in range(0, len(pd_dataframe), 100):
-        batch_df = pd_dataframe.iloc[batch : batch + 100]
+    # Each location, variable and day contributes to the API call budget.
+    for batch in range(0, len(pd_dataframe), batch_size):
+        batch_df = pd_dataframe.iloc[batch : batch + batch_size]
 
         lat_str = ",".join(map(str, batch_df["latitude"].tolist()))
         lon_str = ",".join(map(str, batch_df["longitude"].tolist()))
@@ -129,6 +125,10 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
         }
 
         responses = openmeteo.weather_api("https://archive-api.open-meteo.com/v1/archive", params=params)
+        if len(responses) != len(batch_df):
+            raise RuntimeError(
+                f"Open-Meteo returned {len(responses)} locations for {len(batch_df)} requested locations"
+            )
 
         # Process multiple locations
         for i, response in enumerate(responses):
@@ -190,16 +190,16 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                 RETURNING id;
                 """
 
-                ts_metadata_id = None
                 try:
                     with engine.begin() as conn:
                         result = pd.read_sql(insert_metadata_sql, con=conn)
-                        if not result.empty:
-                            ts_metadata_id = int(result["id"].iloc[0])
-                            log.debug("Metadata record for %s, grid %s: id=%s", variable_name, grid_id, ts_metadata_id)
+                        if result.empty:
+                            raise RuntimeError(f"No metadata id returned for {variable_name}, grid {grid_id}")
+                        ts_metadata_id = int(result["id"].iloc[0])
+                        log.debug("Metadata record for %s, grid %s: id=%s", variable_name, grid_id, ts_metadata_id)
                 except Exception as e:
-                    log.error("Failed to insert/retrieve metadata record for %s: %s", variable_name, e)
-                    continue
+                    log.exception("Failed to insert/retrieve metadata record for %s: %s", variable_name, e)
+                    raise
 
                 # Prepare COPY buffer
                 hourly_data["value"] = variable_data
@@ -207,6 +207,7 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                 hourly_dataframe = pd.DataFrame(data=hourly_data)
 
                 conn = None  # ensure defined for the exception path
+                cur = None
                 try:
                     buf = io.StringIO()
                     hourly_dataframe[["ts_metadata_id", "time", "value"]].to_csv(buf, index=False, header=False)
@@ -219,8 +220,6 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                     )
                     cur.copy_expert(copy_sql, buf)
                     conn.commit()
-                    cur.close()
-                    conn.close()
                     log.debug(
                         "COPYed %d rows for %s (location %d/%d)",
                         len(hourly_dataframe),
@@ -232,10 +231,17 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                     try:
                         if conn is not None:
                             conn.rollback()
-                            conn.close()
                     except Exception:
-                        pass
-                    log.error("Failed to COPY hourly data for %s to Postgres: %s", variable_name, e)
+                        log.exception("Failed to roll back COPY for %s", variable_name)
+                    log.exception("Failed to COPY hourly data for %s to Postgres: %s", variable_name, e)
+                    raise
+                finally:
+                    try:
+                        if cur is not None:
+                            cur.close()
+                    finally:
+                        if conn is not None:
+                            conn.close()
 
 
 def load(infdb: InfDB) -> bool:
@@ -258,14 +264,16 @@ def load(infdb: InfDB) -> bool:
 
         # Read centroid geometry and lat/lon of ags in scope from BKG grid table
         ags_list = utils.fetch_scope_ags_from_db(infdb)
-        sql = f"""
-            SELECT id,
-                ST_Y(ST_Transform(ST_Centroid(geom), {GEO_SRID_WGS84})) AS latitude,
-                ST_X(ST_Transform(ST_Centroid(geom), {GEO_SRID_WGS84})) AS longitude
-            FROM opendata.bkg_vg5000_gem
-            WHERE ags IN ({",".join(f"'{s}'" for s in ags_list)})
-        """
-        pd_dataframe = pd.read_sql(sql=sql, con=engine)
+        with infdb.connect() as db:
+            schema = db.prepare_source_views(["bkg_vg5000_gem"], None)
+            sql = f"""
+                SELECT id,
+                    ST_Y(ST_Transform(ST_Centroid(geom), {GEO_SRID_WGS84})) AS latitude,
+                    ST_X(ST_Transform(ST_Centroid(geom), {GEO_SRID_WGS84})) AS longitude
+                FROM {schema}.bkg_vg5000_gem
+                WHERE ags = ANY(%s)
+            """
+            pd_dataframe = pd.read_sql(sql=sql, con=db.conn, params=(ags_list,))
         log.debug("Grid preview:\n%s", pd_dataframe.head())
         log.info("Total grid cells: %d", len(pd_dataframe))
 

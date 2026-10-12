@@ -44,7 +44,15 @@ ensure_from_template() {
     fi
 }
 
+# The import data volume is shared by all infDB installations on this host and declared
+# `external: true` in the compose files, so no compose project owns it and `remove` (down -v)
+# of one installation cannot delete the data of the others. `docker volume create` is idempotent.
+ensure_import_data_volume() {
+    docker volume create "${IMPORT_DATA_VOLUME:-infdb-import-data}" >/dev/null
+}
+
 cmd_start() {
+    ensure_import_data_volume
     read -r -a selected_profiles <<< "$(read_profiles)"
     echo "Selected profiles: ${selected_profiles[*]}"
 
@@ -68,14 +76,20 @@ cmd_start() {
 
 cmd_import() {
     ensure_from_template "configs/config-infdb-import.yml" "configs/config-infdb-import.yml.template"
+    ensure_import_data_volume
 
     read -r -a selected_profiles <<< "$(read_profiles)"
     generate_compose "${selected_profiles[@]}" "import"
 
     echo "=== Importing data ==="
-    docker compose --profile "import" up --remove-orphans "$@" 
+    local exit_code=0
+    # A one-off import returns its status without stopping the database or
+    # attaching to unrelated long-running services. Manual import assumes
+    # the target database is already ready and never starts dependencies.
+    docker compose run --rm --no-deps "$@" infdb-import || exit_code=$?
 
     generate_compose "${selected_profiles[@]}"
+    return "$exit_code"
 }
 
 cmd_stop() {
@@ -132,6 +146,9 @@ EOF
         notebook)
             echo "services/jupyter/compose.yml"
             ;;
+        mcp)
+            echo "services/infdb-mcp/compose.yml"
+            ;;
         qwc)
             echo "services/infdb-qwc/compose.yml"
             ;;
@@ -157,6 +174,9 @@ setup_services() {
     
     for profile in "${profiles[@]}"; do
         case "$profile" in
+            import)
+                ensure_from_template "configs/config-infdb-import.yml" "configs/config-infdb-import.yml.template"
+                ;;
             lizmap)
                 configure_lizmap
                 ;;
@@ -206,7 +226,13 @@ generate_compose() {
         echo
         echo "include:"
         for p in "${paths[@]}"; do
-            echo "  - path: $p"
+            if [[ "$p" == "services/infdb-import/compose.yml" && " ${profiles[*]} " == *" db "* ]]; then
+                echo "  - path:"
+                echo "      - $p"
+                echo "      - services/infdb-import/compose.db.yml"
+            else
+                echo "  - path: $p"
+            fi
         done
         echo
         echo "networks:"

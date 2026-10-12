@@ -1,1 +1,1 @@
-:::infdb_package.pyinfdb.logger.InfdbLogger
+:::pyinfdb.logger.InfdbLogger

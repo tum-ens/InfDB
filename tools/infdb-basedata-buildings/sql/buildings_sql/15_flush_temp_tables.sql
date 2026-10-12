@@ -15,7 +15,12 @@ INSERT INTO {output_schema}.buildings
 SELECT * FROM temp_buildings;
 
 UPDATE {output_schema}.buildings
-SET changelog_id = v_changelog_id
+-- Round published attributes only; temp tables retain calculation precision.
+SET height = ROUND(height::numeric, {output_decimal_places}),
+    floor_area = ROUND(floor_area::numeric, {output_decimal_places}),
+    residential_floor_area = ROUND(residential_floor_area::numeric, {output_decimal_places}),
+    nonresidential_floor_area = ROUND(nonresidential_floor_area::numeric, {output_decimal_places}),
+    changelog_id = v_changelog_id
 WHERE gemeindeschluessel = '{ags}';
 
 -- =========================================================
@@ -25,7 +30,9 @@ DELETE FROM {output_schema}.building_surface_area b
 WHERE b.gemeindeschluessel = '{ags}';
 
 INSERT INTO {output_schema}.building_surface_area
-SELECT * FROM temp_building_surface;
+SELECT building_objectid, objectclass_id, classname,
+       ROUND(area::numeric, {output_decimal_places}), gemeindeschluessel, is_synthetic
+FROM temp_building_surface;
 
 -- =========================================================
 -- buildings_grid_100m (global) UPSERT
@@ -108,7 +115,8 @@ SET
 -- bld2ts (global) UPSERT
 -- =========================================================
 INSERT INTO {output_schema}.bld2ts (bld_objectid, ts_metadata_id, ts_metadata_name, dist, geom, changelog_id)
-SELECT bld_objectid, ts_metadata_id, ts_metadata_name, dist, geom, v_changelog_id
+SELECT bld_objectid, ts_metadata_id, ts_metadata_name,
+       ROUND(dist::numeric, {output_decimal_places}), geom, v_changelog_id
 FROM temp_bld2ts
 ON CONFLICT (bld_objectid, ts_metadata_name) DO UPDATE
 SET

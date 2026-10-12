@@ -1,0 +1,41 @@
+{
+  "remote_develop": "48e23020ef7b94628b36551f70e08cd870ca7c05",
+  "head_file_objects": 650,
+  "new_history_file_objects": 271,
+  "high_signal_credentials": 0,
+  "personal_identity_content_matches": 0,
+  "local_home_matches": [
+    {
+      "scope": "HEAD",
+      "path": "services/jupyter/compose.yml",
+      "line": 19
+    },
+    {
+      "scope": "HEAD",
+      "path": "services/jupyter/compose.yml",
+      "line": 20
+    },
+    {
+      "scope": "HEAD",
+      "path": "services/jupyter/compose.yml",
+      "line": 21
+    },
+    {
+      "scope": "NEW-HISTORY",
+      "path": "services/jupyter/compose.yml",
+      "line": 19
+    },
+    {
+      "scope": "NEW-HISTORY",
+      "path": "services/jupyter/compose.yml",
+      "line": 20
+    },
+    {
+      "scope": "NEW-HISTORY",
+      "path": "services/jupyter/compose.yml",
+      "line": 21
+    }
+  ],
+  "notes": "Remaining home paths are generic /home/jovyan container mount targets; original RWTH history is excluded from new objects.",
+  "branch": "codex/consolidated-fixes-2026-10-12"
+}

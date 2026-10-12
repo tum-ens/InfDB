@@ -1,0 +1,7 @@
+CITYDBV4_DB: citydb
+CITYDBV4_USER: citydb_user
+CITYDBV4_PASSWORD: # Existing installations: reuse the working password; see README.md before rotation.
+CITYDBV4_EPSG: 25832
+CITYDBV4_HOST: citydbv4
+USERNAME: ""  # Set your own registry account locally
+PASSWORD: #replace

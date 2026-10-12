@@ -52,9 +52,10 @@ def simulate_refurbishment(
         "distribution_parameters": { ... }  # without 'size'; added automatically
       }
     """
-    assert age_column in df.columns, (
-        f"Column '{age_column}' not in DataFrame, specify the correct column name via the age_column parameter"
-    )
+    if age_column not in df.columns:
+        raise AssertionError(
+            f"Column '{age_column}' not in DataFrame, specify the correct column name via the age_column parameter"
+        )
 
     for component, cfg in parameters.items():
         distribution = cfg.get("distribution")
@@ -99,9 +100,10 @@ def harmonize_with_quota(
     Enforce that at most target_fraction of buildings are refurbished
     by reverting excess refurbishments to construction year.
     """
-    assert age_column in df.columns, (
-        f"Column '{age_column}' not in DataFrame, specify the correct column name via the age_column parameter"
-    )
+    if age_column not in df.columns:
+        raise AssertionError(
+            f"Column '{age_column}' not in DataFrame, specify the correct column name via the age_column parameter"
+        )
 
     for component, cfg in parameters.items():
         # If no refurbed_building_percentage is provided, all buildings will be refurbished

@@ -1,7 +1,7 @@
 WITH wall_data AS (
         SELECT building_objectid,
                SUM(area) AS wall_surface_area
-        FROM basedata.building_surface_area
+        FROM {input_schema}.building_surface_area
         WHERE 
                 classname = 'WallSurface'
                 AND gemeindeschluessel LIKE '{ags}'
@@ -10,7 +10,7 @@ WITH wall_data AS (
      roof_data AS (
         SELECT building_objectid,
                SUM(area) AS roof_surface_area
-        FROM basedata.building_surface_area
+        FROM {input_schema}.building_surface_area
         WHERE 
                 classname = 'RoofSurface'
                 AND gemeindeschluessel LIKE '{ags}'
@@ -19,6 +19,9 @@ WITH wall_data AS (
 SELECT b.objectid                                                        AS building_objectid,
        b.floor_area,
        b.floor_number,
+       b.floor_area * b.height                                           AS volume,
+
+       b.height, -- total building height [m], used to approximate heated volume
        b.building_type,
        b.construction_year,
        b.postcode,

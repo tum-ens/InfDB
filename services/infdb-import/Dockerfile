@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Docker CLI (client only) - the OSM loader (src/osm.py) launches the pgosm-flex
 # container as a sibling via the mounted host Docker socket (see compose.yml).
-RUN curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.5.1.tgz \
+RUN curl -fsSL https://download.docker.com/linux/static/stable/$(uname -m)/docker-27.5.1.tgz \
     | tar -xz --strip-components=1 -C /usr/local/bin docker/docker
 
 # PostgreSQL client (PGDG) + PostGIS necessary for shp2pgsql / raster2pgsql
@@ -33,7 +33,8 @@ RUN sh /uv-installer.sh && rm /uv-installer.sh
 ENV PATH="/root/.local/bin/:$PATH"
 
 # Project files in WORKDIR so uv and InfDB can see them
-COPY pyproject.toml pyproject.toml
+# uv.lock pins the resolved dependency versions; `uv run` keeps them unless pyproject.toml changes
+COPY pyproject.toml uv.lock ./
 
 # Source code in WORKDIR
 COPY src src

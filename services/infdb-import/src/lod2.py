@@ -1,7 +1,6 @@
 import os
 import sys
 from zipfile import ZipFile, BadZipFile
-from urllib.parse import unquote
 
 from pyinfdb import InfDB
 from shapely import wkt as shapely_wkt
@@ -12,7 +11,7 @@ from datetime import datetime
 from . import utils
 
 
-def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log) -> list[str]:
+def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log, missing_urls=()) -> list[str]:
     """Resolve current-run URLs to existing local CityGML file paths.
 
     Supports:
@@ -22,19 +21,18 @@ def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log) -> list[st
     Important:
     This function only resolves files belonging to the current URL list.
     It does not import every file in the shared CityGML folder.
+    Every expected URL must resolve to GML files, otherwise the import fails.
     """
     local_files = []
-    missing_files = []
+    unresolved_files = []
 
-    for url in urls:
-        filename = os.path.basename(url)
+    for url, filename in utils._aria2_targets(urls):
+        if url in missing_urls:
+            continue
         local_path = os.path.join(gml_path, filename)
 
         if not os.path.isfile(local_path):
-            local_path = os.path.join(gml_path, unquote(filename)) # E.g. to interpret %20 in url as space when downloading from Geoportal Hessen
-
-        if not os.path.isfile(local_path):
-            missing_files.append(local_path)
+            unresolved_files.append(local_path)
             continue
 
         if filename.lower().endswith(".gml"):
@@ -51,8 +49,7 @@ def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log) -> list[st
                     ]
 
                     if not gml_members:
-                        log.warning("LoD2 ZIP contains no GML files: %s", local_path)
-                        continue
+                        raise RuntimeError(f"LoD2 ZIP contains no GML files: {local_path}")
 
                     for member in gml_members:
                         extracted_filename = os.path.basename(member)
@@ -62,27 +59,88 @@ def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log) -> list[st
 
                         extracted_path = os.path.join(gml_path, extracted_filename)
 
-                        if not os.path.isfile(extracted_path):
-                            with zf.open(member) as src, open(extracted_path, "wb") as dst:
-                                dst.write(src.read())
+                        # Existing members may belong to an older downloaded ZIP.
+                        with zf.open(member) as src, open(extracted_path, "wb") as dst:
+                            dst.write(src.read())
 
                         local_files.append(extracted_path)
 
             except BadZipFile:
-                log.warning("LoD2 invalid ZIP file: %s", local_path)
+                log.exception("LoD2 invalid ZIP file: %s", local_path)
+                raise
 
             continue
 
         log.warning("LoD2 unsupported file type: %s", local_path)
+        unresolved_files.append(local_path)
 
-    if missing_files:
-        log.warning("LoD2: %d expected files are missing after download.", len(missing_files))
-        for path in missing_files[:20]:
-            log.warning("Missing file: %s", path)
-        if len(missing_files) > 20:
-            log.warning("... and %d more missing files.", len(missing_files) - 20)
+    if unresolved_files:
+        log.warning("LoD2: %d expected files could not be resolved after download.", len(unresolved_files))
+        for path in unresolved_files[:20]:
+            log.warning("Unresolved file: %s", path)
+        if len(unresolved_files) > 20:
+            log.warning("... and %d more unresolved files.", len(unresolved_files) - 20)
+        raise RuntimeError("LoD2: expected downloads are missing or contain no usable GML files")
 
     return sorted(set(local_files))
+
+
+def _redownload_invalid_gml_tiles(
+    infdb: InfDB,
+    urls: list[str],
+    gml_path: str,
+    log,
+    max_retries: int = 3,
+) -> None:
+    """Validate downloaded/cached .gml tiles and re-download malformed ones.
+
+    Existing files are reused by aria2c, so a corrupted tile would otherwise
+    never be repaired. Invalid files are deleted and fetched again one by one
+    without segmentation. Raises if a tile is still invalid after max_retries.
+    """
+    gml_tiles = {}
+    for url in urls:
+        filename = utils._aria2_targets([url])[0][1]
+        local_path = os.path.join(gml_path, filename)
+        if filename.lower().endswith(".gml") and os.path.isfile(local_path):
+            gml_tiles[local_path] = url
+
+    if not gml_tiles:
+        return
+
+    paths = list(gml_tiles)
+    processes = max(1, min(utils.get_number_processes(infdb), len(paths)))
+    with mp.Pool(processes=processes) as pool:
+        valid = pool.map(utils.is_well_formed_xml, paths)
+    invalid = [path for path, ok in zip(paths, valid, strict=True) if not ok]
+
+    log.info("LoD2: validated %d GML tiles, %d malformed.", len(paths), len(invalid))
+
+    still_invalid = []
+    for path in invalid:
+        for attempt in range(1, max_retries + 1):
+            log.warning("LoD2: malformed GML %s, re-downloading (attempt %d/%d).", path, attempt, max_retries)
+            for stale in (path, path + ".aria2"):
+                if os.path.exists(stale):
+                    os.remove(stale)
+            utils.download_aria2c(
+                infdb,
+                gml_tiles[path],
+                output_dir=gml_path,
+                output_filename=os.path.basename(path),
+                connections=1,
+                max_connection_per_server=1,
+                continue_download=False,
+            )
+            if utils.is_well_formed_xml(path):
+                break
+        else:
+            still_invalid.append(path)
+
+    if still_invalid:
+        for path in still_invalid:
+            log.error("LoD2: GML still malformed after %d re-downloads: %s", max_retries, path)
+        raise RuntimeError(f"LoD2: {len(still_invalid)} GML tiles are malformed after re-download")
 
 
 def _chunk_list(items: list[str], chunk_size: int) -> list[list[str]]:
@@ -408,15 +466,22 @@ def load(infdb: InfDB) -> bool:
         # Download all unique tiles into one shared folder.
         # NRW / Bavaria download .gml files.
         # Baden-Württemberg and Hesse Bergstrasse download .zip files.
-        utils.download_aria2c_many(infdb, urls, output_dir=gml_path)    
+        # No per-file segmentation: parallel range requests were observed to
+        # mix different server-side file versions into one corrupted tile.
+        # aria2c still downloads several files concurrently.
+        missing_urls = utils.download_aria2c_many(
+            infdb, urls, output_dir=gml_path, connections=1, max_connection_per_server=1,
+            allow_missing=True,
+        )
+        _redownload_invalid_gml_tiles(infdb, urls, gml_path, log)
+
         # Resolve only the files for the current run / current scope.
         # ZIP files are extracted into the same CityGML folder and their
         # extracted .gml files are returned.
-        gml_files = _urls_to_local_citygml_paths(urls, gml_path, log)
+        gml_files = _urls_to_local_citygml_paths(urls, gml_path, log, missing_urls=missing_urls)
 
         if not gml_files:
-            log.warning("LoD2: no downloaded/extracted GML files found for current scope; skipping import.")
-            return True
+            raise RuntimeError("LoD2: downloads produced no usable GML files for current scope")
 
         success = _import_lod2_files_in_parallel(
             infdb=infdb,

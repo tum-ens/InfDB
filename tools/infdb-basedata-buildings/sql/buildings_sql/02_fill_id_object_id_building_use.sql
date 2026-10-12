@@ -32,3 +32,5 @@ WHERE b.gemeindeschluessel = '{ags}'
   AND building_function_code <> '31001_2513' -- exclude water containers
   AND b.geometry IS NOT NULL
 ORDER BY b.objectid, b.height DESC NULLS LAST;
+
+ANALYZE temp_buildings;

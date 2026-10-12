@@ -34,6 +34,8 @@ FROM footprint;
 CREATE INDEX ON temp_building_footprint USING GIST (geom);
 CREATE INDEX ON temp_building_footprint (building_objectid);
 
+ANALYZE temp_building_footprint;
+
 -- Part 1: fill floor_area from temp_building_surface.
 -- SUM over the ground surfaces per building so multi-part buildings (and any
 -- building with several 710 faces) get the total footprint area, not one face.

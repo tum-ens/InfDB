@@ -42,6 +42,9 @@ COMPOSE_PROFILES=db # (1)
 # Base name for the project (used in network names and data paths)
 BASE_NAME=infdb-demo # (3)
 
+# Host IPv4 address for published ports (all interfaces by default)
+SERVICES_BIND_IP=0.0.0.0
+
 # ==============================================================================
 # POSTGRESQL DATABASE (Core Service)
 # ==============================================================================
@@ -92,7 +95,7 @@ SERVICES_API_PORT=8000  # (13)
 # Port for the PyGeoAPI service
 SERVICES_PYGEOAPI_PORT=8001 # (14)
 
-# Host IP to run PyGeoAPI on (e.g., localhost or 10.162.28.144)
+# Host IP to run PyGeoAPI on (e.g., localhost or 192.0.2.10)
 SERVICES_PYGEOAPI_BASE_HOST=localhost   # (15)
 
 
@@ -186,6 +189,16 @@ COMPOSE_PROFILES=db
 COMPOSE_PROFILES=db,admin,api,notebook
 ```
 
+- Read-only MCP access for AI agents:
+
+```env
+COMPOSE_PROFILES=db,mcp
+```
+
+The optional `mcp` profile requires a dedicated reader LOGIN, its separate
+password and a random HTTP bearer token. Provision the account before enabling
+this profile; see [MCP configuration](../services/infdb-mcp.md).
+
 - Full setup (all services):
 
 ```env
@@ -203,6 +216,38 @@ BASE_NAME=infdb-demo
 ```
 
 If multiple InfDB instances run on the same machine, give each one a different value (for example `infdb-city-a`, `infdb-city-b`).
+
+#### Host address for published ports (`SERVICES_BIND_IP`)
+
+The service Compose files maintained in this repository use one host bind address
+for PostgreSQL, pgAdmin, FastAPI, PyGeoAPI, PostgREST, Jupyter and `infdb-http`.
+The default `0.0.0.0` publishes their ports on all IPv4 interfaces. An unset or
+empty variable also uses this default, so existing `.env` files keep working.
+To limit these published ports to access from the Docker host, set:
+
+```env
+SERVICES_BIND_IP=127.0.0.1
+```
+
+You can also use a specific IPv4 address assigned to the Docker host. This is
+a bind address, not a CIDR range or an allowed-client list. Host and container
+port numbers stay unchanged. `SERVICES_POSTGRES_HOST` still configures how
+clients reach PostgreSQL; it does not set the bind address. Containers using
+`host.docker.internal` to reach a published port may lose access when it is
+bound only to `127.0.0.1`.
+
+`infdb.sh` copies `.env.template` only if `.env` is missing, then exports the
+values from `.env` for Compose. Add the variable to an existing `.env` manually
+and recreate the affected services with `./infdb.sh start`. When starting
+`infdb-http` directly, pass the root environment file, for example:
+
+```bash
+docker compose --env-file .env -f services/infdb-http/docker-compose.yml up -d
+```
+
+QWC, Lizmap and OpenCloud are separate Git submodules. Their Compose files
+are outside this change. Check their own port configuration separately before
+relying on `SERVICES_BIND_IP` for their published ports.
 
 ### 3) Configure PostgreSQL core settings
 

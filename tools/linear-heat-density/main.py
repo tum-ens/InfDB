@@ -7,6 +7,9 @@ Handles InfDB initialization, database connection, logging, and demo execution.
 import os
 
 from pyinfdb import InfDB
+from pyinfdb.output_precision import OUTPUT_DECIMAL_PLACES
+
+from pyinfdb.tool_dependencies import preflight_tool
 
 
 def main():
@@ -47,6 +50,7 @@ def main():
         log.info("Running SQL scripts ...")
         format_params = {
             "ags": ags,
+            "output_decimal_places": OUTPUT_DECIMAL_PLACES,
             "buildings_to_streets_schema": infdb.get_config_value(
                 [infdb.get_toolname(), "data", "input", "buildings-to-streets", "schema"]
             ),
@@ -83,6 +87,7 @@ def main():
             "process_id": os.getpid(),
             
         }
+        preflight_tool(infdb, ags, format_params)
         SQL_DIR = os.path.join("sql")  # add subfolders here if needed ("sql/subfolder")
         infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)
         infdb.stop_logger()

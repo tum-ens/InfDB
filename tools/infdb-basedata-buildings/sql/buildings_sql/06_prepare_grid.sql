@@ -29,6 +29,8 @@ WHERE EXISTS (
       AND ST_Contains(g.geom, b.centroid)
 );
 
+ANALYZE temp_grid_cells;
+
 -- 100m building grid raster (write into temp table)
 INSERT INTO temp_buildings_grid_100m (id, x_mp, y_mp, geom)
 SELECT
@@ -50,6 +52,7 @@ FROM temp_grid_cells g
 WHERE name='DE_Grid_ETRS89_LAEA_1km';
 
 ANALYZE temp_buildings_grid_100m;
+ANALYZE temp_buildings_grid_1km;
 
 -- Add zensus data to grid cells
 -- Update with population data
@@ -97,3 +100,7 @@ SET insgesamt_gebaeude = bld.insgesamt_gebaeude,
 FROM {input_schema}.zensus_2022_{census_building_type_resolution}_gebaeude_typ_groesse bld
 WHERE temp_buildings_grid_{census_building_type_resolution}.x_mp = bld.x_mp_{census_building_type_resolution}
   AND temp_buildings_grid_{census_building_type_resolution}.y_mp = bld.y_mp_{census_building_type_resolution};
+
+-- Refresh the census columns used by subsequent filters and nearest-cell lookups.
+ANALYZE temp_buildings_grid_100m;
+ANALYZE temp_buildings_grid_1km;

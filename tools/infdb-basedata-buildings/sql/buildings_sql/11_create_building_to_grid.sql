@@ -31,7 +31,7 @@ JOIN {input_schema}.bkg_vg5000_gem bkg
 
 CREATE INDEX ON temp_ts_nodes USING GIST (geom_transformed);
 
--- ANALYZE temp_ts_nodes;
+ANALYZE temp_ts_nodes;
 
 INSERT INTO temp_bld2ts (
     bld_objectid,
@@ -61,7 +61,7 @@ SET
     dist             = EXCLUDED.dist
 ;
 
--- ANALYZE temp_bld2ts;
+ANALYZE temp_bld2ts;
 
 UPDATE temp_bld2ts
 SET geom = ST_ShortestLine(bld.centroid, ts.geom_transformed)

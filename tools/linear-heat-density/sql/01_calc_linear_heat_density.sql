@@ -6,6 +6,10 @@ BEGIN
 -- create a new changelog id and store it in a variable for later reference in the insert statements
 SELECT public.fn_begin_changelog('{tool_name}', 'no comment', session_user::TEXT, '{ags}', '{process_id}') INTO v_changelog_id;
 
+-- Replace this AGS's results, including obsolete IDs from earlier road processing.
+DELETE FROM {output_schema}.{output_table}
+WHERE gemeindeschluessel = '{ags}';
+
 -- Pre-calculate street lengths to avoid repeated ST_Length calls
 WITH street_lengths AS (
     -- Get all streets that intersect with the specified municipality (AGS)
@@ -33,17 +37,20 @@ street_heat_demand AS (
     GROUP BY
         bts.{buildings_to_streets_ways_id_column}
 )
--- Insert or update records with calculated linear heat density
-INSERT INTO {output_schema}.{output_table}
+-- Insert or update annual residential-model heat demand per street length.
+INSERT INTO {output_schema}.{output_table} (
+    street_id, geom, total_heat_demand, street_length,
+    linear_heat_density_residential, gemeindeschluessel, changelog_id
+)
 SELECT
     sl.street_id,
     sl.geom,
-    COALESCE(shd.total_heat_demand, 0),
-    sl.street_length,
+    ROUND(COALESCE(shd.total_heat_demand, 0)::numeric, {output_decimal_places}),
+    ROUND(sl.street_length::numeric, {output_decimal_places}),
     -- Calculate linear heat density (heat demand per meter of street)
-    CASE WHEN sl.street_length > 0 
+    ROUND((CASE WHEN sl.street_length > 0
         THEN COALESCE(shd.total_heat_demand, 0) / sl.street_length 
-        ELSE 0 END,
+        ELSE 0 END)::numeric, {output_decimal_places}),
     '{ags}',
     v_changelog_id
 
@@ -55,7 +62,7 @@ ON CONFLICT (street_id) DO UPDATE SET
     geom = EXCLUDED.geom,
     total_heat_demand = EXCLUDED.total_heat_demand,
     street_length = EXCLUDED.street_length,
-    linear_heat_density = EXCLUDED.linear_heat_density,
+    linear_heat_density_residential = EXCLUDED.linear_heat_density_residential,
     gemeindeschluessel = EXCLUDED.gemeindeschluessel,
     changelog_id = EXCLUDED.changelog_id;
 

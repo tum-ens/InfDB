@@ -6,7 +6,7 @@ from pandas import DataFrame, Series
 from . import eureca_code
 
 
-def create_tabula_structure(tabula_rows: DataFrame) -> DataFrame:
+def create_tabula_structure(tabula_rows: DataFrame, *, specific_heat_unit: str = "kJ") -> DataFrame:
     """Build EUReCA constructions from TABULA material layers.
 
     Column names and units follow the TABULA/TEASER format
@@ -35,14 +35,19 @@ def create_tabula_structure(tabula_rows: DataFrame) -> DataFrame:
         tabula_rows: One row per material layer with the material columns from the table above plus layer_index,
             building_type, element_name, construction_data, start_year and end_year. Sorted and extended with a
             ``materials`` column in place.
+        specific_heat_unit: Input heat_capac unit, kJ/(kg K) by default or J/(kg K) for SI inputs.
 
     Returns:
         One row per construction with the grouping columns, ``materials`` (list of EUReCA Materials, outside to
         inside), ``R`` (thermal resistance in m2 K/W) and ``C`` (heat capacity k_int in J/(m2 K)).
 
     Raises:
+        ValueError: If specific_heat_unit is neither J nor kJ.
         KeyError: If element_name is not one of GroundFloor, OuterWall, Rooftop, Ceiling, Floor, InnerWall, Window.
     """
+    if specific_heat_unit not in ["J", "kJ"]:
+        raise ValueError("specific_heat_unit must be J or kJ")
+    specific_heat_factor = 1000.0 if specific_heat_unit == "kJ" else 1.0
 
     def _as_str(value: Any) -> str:
         return cast(str, value)
@@ -59,7 +64,7 @@ def create_tabula_structure(tabula_rows: DataFrame) -> DataFrame:
             _as_str(row.material_name),
             _as_float(row.thickness),
             _as_float(row.thermal_conduc),
-            _as_float(row.heat_capac) * 1000.0,  # Convert from kJ/(kg*K) used in TABULA to J/(kg*K) expected by EUReCA
+            _as_float(row.heat_capac) * specific_heat_factor,
             _as_float(row.density),
         )
         for row in tabula_rows.itertuples(index=False)
@@ -110,6 +115,7 @@ def create_tabula_structure(tabula_rows: DataFrame) -> DataFrame:
 
 
 def calculate_rc_values(tabula: DataFrame, row: Series, area_ratio: float =1.0) -> tuple[float, float]:
+    """Return building resistance in K/W and capacitance in J/K."""
     overall_r = 0.0
     overall_c = 0.0
     components = tabula["element_name"].unique()
@@ -121,6 +127,7 @@ def calculate_rc_values(tabula: DataFrame, row: Series, area_ratio: float =1.0) 
             area = row["floor_area"] * max(row["floor_number"] - 1, 1)
         elif component == "InnerWall":
             area = row["floor_area"] * max(row["floor_number"] - 1, 1) * 2.5
+            area += row.get("shared_wall_area", 0.0)
         elif component == "Rooftop":
             area = row["roof_area"]
         elif component == "OuterWall":

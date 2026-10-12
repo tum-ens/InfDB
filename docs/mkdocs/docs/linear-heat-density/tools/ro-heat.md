@@ -27,15 +27,44 @@ The **ro-heat** tool is used to estimate the residential building heat demand on
 
 
 
+## Optional shared walls
+
+Set `data.input.shared_walls` to opt into shared LoD2 wall modeling:
+
+```yaml
+shared_walls:
+    enabled: false
+    surface_schema: opendata
+    adiabatic_neighbor_ids: []
+    distance_tolerance: 0.05
+    angle_tolerance_degrees: 1.0
+    min_overlap_area: 0.1
+```
+
+The geometry-bearing import table must have Z coordinates in a common projected
+CRS with metre units. Only actual overlapping contact areas above the threshold
+are removed from the exterior facade and estimated windows; exposed parts remain.
+Overlapping neighbor contacts on a polygon face are counted once. Shared area
+uses the existing TABULA `InnerWall` construction for capacitance only.
+
+List only building identifiers whose modeled heating temperature is confirmed
+equal in `adiabatic_neighbor_ids`. Identifiers may contain letters, digits, `_`,
+`.`, `:` and `-`; confirmed neighbors may lie outside the requested AGS. Unknown
+or unheated neighbors retain the existing exterior transmission conservatively;
+an empty list removes no area. The option defaults to off. Full PostGIS execution
+and query performance still need verification on a small real AGS before use.
+
 ## Output Data
 
 The output datasets are stored in the `ro_heat` schema (the output schema specified in the configuration) of the infDB PostgreSQL database. The main tables created are:
 
 - `buildings_refurbished_status`: Contains detailed building information with attributes such as type, construction year, number of floors, component areas and component refurbishment status.
 - `buildings_rc`: Contains parameters for the RC model per building.
-- `entise_summary`: Contains heating and cooling demand and load summaries per building.
+- `annual_heating_demand`: Shared output for all methods (`1R0C_internal`, `1R0C`, `1R1C`), with annual heating energy in `heating:demand[kWh]` and peak heating power `pmax` in W. Linear heat density reads this table without a method-specific configuration change.
+- `entise_summary`: EnTiSe additionally retains heating/cooling energy in Wh and peak loads in W. Publishing the native summary and the common annual result is atomic.
 
-- 
+When updating an existing EnTiSe installation, initialization creates the missing annual table. Re-run ro-heat for the affected regions, then re-run linear-heat-density: historical summaries are not automatically backfilled because their simulation year and calculation age are not recorded. For each recalculated building, the new annual result replaces any previous method's result, including a new zero heating demand. Buildings excluded from the run retain their existing result. Mixing simulation years across partial runs must therefore be avoided.
+
 
 # Configuration 
 The configuration of the tool can be done via the configuration YAML file:
@@ -60,6 +89,11 @@ ro-heat:
             heating_setpoint: 20.0 # (3)
             random_seed: 42 # (4) 
             method: 1R1C # (5)
+            heating_season:
+                mode: disabled # disabled, date_window or temperature
+                start: "10-01" # MM-DD, inclusive
+                end: "04-30" # MM-DD, inclusive
+                limit_temperature: 15.0 # °C, daily mean threshold
         refurbishment:
             outer_wall: # (6)
                 quota: 0.33 # (7)
@@ -87,3 +121,33 @@ ro-heat:
 8. Specify the mean lifespan for outer walls in years. Refurbishment intervals are sampled from a normal distribution parametrised by mean lifespan and spread.
 9. Specify the spread of the lifespan for outer walls in years.
 10. Specify the schema where the data should be stored.
+
+## Heating season
+
+The optional `ro-heat.data.input.heating_season` block defaults to
+`mode: disabled`. Omitting the block also keeps the existing results.
+Select either `date_window` or `temperature` to set heating load to zero outside
+the season for `1R0C_internal`, `1R0C` and `1R1C`.
+
+- `mode: date_window` uses annual `start` and `end` dates in quoted `MM-DD`
+  format. Both entire boundary days are included. A window such as
+  `start: "10-01"`, `end: "04-30"` wraps across New Year. February 29 is supported
+  in leap years; equal boundaries allow only that calendar day.
+- `mode: temperature` allows heating only when the daily mean outdoor temperature
+  is **below** `limit_temperature` in °C (Heizgrenztemperatur). For example,
+  `limit_temperature: 15.0` disables heating for the entire day when its mean is
+  15 °C or warmer, even if individual hours are colder.
+
+Defaults are `start: "10-01"`, `end: "04-30"` and
+`limit_temperature: 15.0`. Only the selected mode's settings apply. Daily means
+use all available hourly samples separately for each weather series, before
+filtering cold hours. Days follow the weather timestamps' timezone without
+conversion. Missing hours are not filled; non-finite temperatures are rejected
+in temperature mode.
+
+One shared weather mask is used for both methods. SQL annual heating demand and
+peak load include zeros outside the season. EnTiSe heating loads are masked
+before database streaming and annual summary collection, also when
+`store_timeseries: false`. Indoor temperatures and cooling outputs remain those
+of the original simulation: this option masks heating demand after simulation
+and does not simulate switching off the HVAC controller.

@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${CITYDBV4_DB}
       POSTGRES_USER: ${CITYDBV4_USER}
-      POSTGRES_PASSWORD: ${CITYDBV4_PASSWORD}
+      POSTGRES_PASSWORD: ${CITYDBV4_PASSWORD:?Set CITYDBV4_PASSWORD in the Sunpot environment}
       SRID: ${CITYDBV4_EPSG}
     volumes:
       - citydb_data_v4:/var/lib/postgresql/data
@@ -47,7 +47,12 @@ services:
     profiles: [ "sunpot", "all" ]
     image: gitlab.lrz.de:5005/sunpot/sunpot-core
     volumes:
-      - ../../src/services/sunpot/sunpotConfig.xml:/sunpotConfig.xml
+      - type: bind
+        source: ./sunpotConfig.xml
+        target: /sunpotConfig.xml
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       - CITYDBV4_DB
       - CITYDBV4_USER
@@ -57,7 +62,7 @@ services:
     command:
       - -c
       - >
-        /sunpot/bin/sunpot-core -r -h ${CITYDBV4_HOST} -p 5432 -d ${CITYDBV4_DB} -u ${CITYDBV4_USER} -pw ${CITYDBV4_PASSWORD} /sunpotConfig.xml; exit 0
+        exec /sunpot/bin/sunpot-core -r -h ${CITYDBV4_HOST} -p 5432 -d ${CITYDBV4_DB} -u ${CITYDBV4_USER} -pw ${CITYDBV4_PASSWORD} /sunpotConfig.xml
     stdin_open: true
     tty: true
     depends_on:
@@ -87,6 +92,11 @@ services:
 
   export-and-import:
     profiles: [ "sunpot", "all" ]
+    environment:
+      CITYDBV4_DB: ${CITYDBV4_DB}
+      CITYDBV4_USER: ${CITYDBV4_USER}
+      CITYDBV4_HOST: ${CITYDBV4_HOST}
+      CITYDBV4_PASSWORD: ${CITYDBV4_PASSWORD:?Set CITYDBV4_PASSWORD in the Sunpot environment}
     build:
       context: ../..
       dockerfile: ../../tools/sunpot/Dockerfile

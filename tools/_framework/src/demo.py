@@ -9,6 +9,7 @@ import os
 
 import geopandas as gpd
 from sqlalchemy import create_engine
+from sqlalchemy.engine import URL
 
 
 def sql_demo(infdb):
@@ -76,7 +77,7 @@ def database_demo_sqlalchemy(infdb):
     """
     # Database connection parameters
     user = "infdb_user"
-    password = "infdb"
+    password = "infdb"  # nosec B105 - Demo placeholder; overwritten by InfDB config below.
     host = "ds1.need.energy"
     port = "54328"
     db = "infdb"
@@ -89,7 +90,7 @@ def database_demo_sqlalchemy(infdb):
     port = infdb.get_db_parameters_dict().get("port")
     db = infdb.get_db_parameters_dict().get("database")
 
-    db_connection_url = f"postgresql://{user}:{password}@{host}:{port}/{db}"
+    db_connection_url = URL.create("postgresql", username=user, password=password, host=host, port=port, database=db)
 
     engine = create_engine(db_connection_url)
     sql = "SELECT * FROM opendata.building_lod2"

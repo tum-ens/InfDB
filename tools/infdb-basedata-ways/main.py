@@ -4,9 +4,13 @@ Handles InfDB initialization, database connection, logging, and demo execution.
 """
 
 # Import packages
+import math
 import os
 
 from pyinfdb import InfDB
+from src.street_matching import execute_sql_scripts
+
+from pyinfdb.tool_dependencies import preflight_tool
 
 def _sql_quote(s: str) -> str:
     # SQL single-quote escaping
@@ -79,6 +83,11 @@ def main():
 
         classes_with_obj_filter = list(klasse_objektart_filter.keys())
 
+        boundary_buffer_m = infdb.get_config_value([tool, "data", "boundary_buffer_m"])
+        boundary_buffer_m = float(500 if boundary_buffer_m is None else boundary_buffer_m)
+        if not math.isfinite(boundary_buffer_m) or boundary_buffer_m < 0:
+            raise ValueError("boundary_buffer_m must be finite and non-negative")
+
         format_params = {
             "ags": ags,
             "input_schema": input_schema,
@@ -97,6 +106,7 @@ def main():
             ).lower(),
             "min_length_meter": infdb.get_config_value([tool, "data", "min_length_meter"]),
             "epsg": epsg,
+            "boundary_buffer_m": boundary_buffer_m,
 
             # NEW: Step 1 filter params
             "klasse_filter_enabled": str(klasse_filter_enabled).lower(),  # 'true' / 'false'
@@ -111,7 +121,13 @@ def main():
 
         log.info("Running SQL scripts ...")
         SQL_DIR = os.path.join("sql")
-        infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)
+        with infdb.connect() as db:
+            format_params["input_schema"] = db.prepare_source_views(
+                ["basemap_verkehrslinie", "bkg_vg5000_gem", "postcodes_germany"], ags, input_schema
+            )
+            preflight_tool(infdb, ags, format_params, db=db,
+                           schema_bindings={input_schema: format_params["input_schema"]})
+            execute_sql_scripts(db, SQL_DIR, format_params)
 
         # ===========================================================
         # Demonstrate database querying - remove or comment out if not needed

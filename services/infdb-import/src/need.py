@@ -44,22 +44,23 @@ def load(infdb: InfDB) -> None:
                 schema_input,
                 file_dump,
             )
-            dump_cmd = (
-                f"PGPASSWORD={source_password} "
-                f"pg_dump -h {source_host} -p {source_port} -U {source_user} "
-                f"-d {source_db} -n {schema_input} -F c -f {file_dump}"
-            )
-            utils.do_cmd(dump_cmd)
+            dump_cmd = [
+                "pg_dump", "-h", str(source_host), "-p", str(source_port),
+                "-U", str(source_user), "-d", str(source_db), "-n", str(schema_input),
+                "-F", "c", "-f", file_dump,
+            ]
+            utils.do_cmd(infdb, dump_cmd, env={**os.environ, "PGPASSWORD": str(source_password)})
 
         # Restore dump into target database
         log.info("Restoring need data from dump file %s into target database...", file_dump)
         params: Dict[str, str] = infdb.get_db_parameters_dict()
-        restore_cmd = (
-            f"PGPASSWORD={params['password']} "
-            f"pg_restore -h {params['host']} -p {params['exposed_port']} -U {params['user']} "
-            f"-d {params['db']} -j 4 --clean --if-exists --no-owner --role={params['user']} {file_dump}"
-        )
-        utils.do_cmd(restore_cmd)
+        restore_cmd = [
+            "pg_restore", "-h", str(params["host"]), "-p", str(params["exposed_port"]),
+            "-U", str(params["user"]), "-d", str(params["db"]), "-j", "4",
+            "--exit-on-error", "--clean", "--if-exists", "--no-owner",
+            f"--role={params['user']}", file_dump,
+        ]
+        utils.do_cmd(infdb, restore_cmd, env={**os.environ, "PGPASSWORD": str(params["password"])})
 
         log.info("Need data loaded successfully")
         sys.exit(0)

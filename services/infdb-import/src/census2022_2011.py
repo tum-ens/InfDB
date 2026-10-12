@@ -2,10 +2,11 @@ import multiprocessing as mp
 import os
 import sys
 from typing import Any, Dict, Iterable, List
+from uuid import uuid4
 
 from pyinfdb import InfDB
 
-from . import utils
+from . import census_tables, census_views, utils
 
 # ============================== Constants ==============================
 CLIPPED_PREFIX: str = "zensus-2022"
@@ -153,15 +154,18 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
         schema = infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "schema"])
         epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")  # target DB SRID
 
+        loaded = {}
+        private_tables = []
         # Export to PostGIS
         for resolution in resolutions:
+            if dataset["year"] == 2022 and resolution not in census_tables.RESOLUTIONS:
+                raise ValueError(f"Unsupported Census 2022 resolution: {resolution}")
             log.info("Processing %s with %s ...", dataset["name"], resolution)
 
             # Search for corresponding CSV within the unzipped folder
             csv_path = utils.get_file(folder_path, resolution, ".csv", infdb)
             if not csv_path:
-                log.warning(f"No file for {dataset['name']} with resolution {resolution} found")
-                continue
+                raise FileNotFoundError(f"No file for {dataset['name']} with resolution {resolution} found")
 
             # -------------------------
             # FAST LOAD (NEW): COPY + server-side geometry creation
@@ -173,8 +177,12 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
             x_col = f"x_mp_{resolution}"  # Zensus CSV columns for X/Y per resolution
             y_col = f"y_mp_{resolution}"
             table_name = f"{prefix}_{dataset['year']}_{resolution}_{dataset['table_name']}"
+            if dataset["year"] == 2022:
+                # Build private tables first; failed COPY must not replace published data.
+                table_name = f"census_load_{uuid4().hex}_{resolution}"
+                private_tables.append(table_name)
 
-            pivot = CENSUS_2011_PIVOTS.get(dataset["table_name"])
+            pivot = CENSUS_2011_PIVOTS.get(dataset["table_name"]) if dataset["year"] == 2011 else None
             if pivot:
                 # -------------------------
                 # PIVOTED LOAD: the 2011 grid files have no x/y columns and
@@ -225,12 +233,26 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                     srid_src=3035,  # source X/Y are in EPSG:3035 in the Zensus CSV
                     epsg=epsg,  # target SRID from DB config
                     drop_existing=True,  # matches old 'replace' behavior
-                    create_spatial_index=True,  # gives you good query perf right away
+                    create_spatial_index=dataset["year"] != 2022,
                     clip_to_scope=True,  # Explicit clipping (default anyway)
                     column_types=column_types,  # custom column types from config
                 )
 
+            if dataset["year"] == 2022:
+                loaded[resolution] = table_name
+
+            if dataset["year"] != 2022 and not pivot:
+                census_views.create_cell_view(infdb, schema, table_name, resolution, epsg)
+
             log.info(f"Processed successfully {csv_path}")
+
+        if loaded:
+            census_tables.publish_category(
+                infdb, schema, prefix, dataset["year"], dataset["table_name"], loaded
+            )
+            for resolution in loaded:
+                public_table = f"{prefix}_{dataset['year']}_{resolution}_{dataset['table_name']}"
+                census_views.create_cell_view(infdb, schema, public_table, resolution, epsg)
 
         # if we reach here without exceptions, this dataset was processed OK
         return True
@@ -245,3 +267,9 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                 str(err),
             )
         return False
+
+    finally:
+        if "private_tables" in locals() and private_tables:
+            with infdb.connect() as db:
+                for table_name in private_tables:
+                    db.execute_query(f"DROP TABLE IF EXISTS {census_tables._table(schema, table_name)} RESTRICT;")

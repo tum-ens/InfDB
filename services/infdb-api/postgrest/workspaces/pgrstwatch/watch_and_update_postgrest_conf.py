@@ -7,6 +7,7 @@ from typing import Iterable
 
 import psycopg
 from pyinfdb import InfDB
+from pyinfdb.redaction import redact_db_text
 import utils
 from psycopg import Connection
 from psycopg.rows import dict_row
@@ -228,11 +229,11 @@ def loop() -> None:
                         last_signature = signature
 
         except psycopg.OperationalError as err:
-            print(f"[WARN] DB connection problem: {err}")
+            print(f"[WARN] DB connection problem: {redact_db_text(err, (POSTGRES_PASSWORD,))}")
             time.sleep(backoff_seconds)
             backoff_seconds = min(backoff_seconds * 2, 60)
         except Exception as err:
-            print(f"[ERR] Unexpected error: {err}")
+            print(f"[ERR] Unexpected error: {redact_db_text(err, (POSTGRES_PASSWORD,))}")
             time.sleep(backoff_seconds)
             backoff_seconds = min(backoff_seconds * 2, 60)
 

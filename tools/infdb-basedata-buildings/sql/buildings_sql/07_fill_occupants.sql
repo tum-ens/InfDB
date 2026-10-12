@@ -48,6 +48,8 @@ FROM temp_building_weights bw
          JOIN temp_cell_weights cw
               ON bw.bevoelkerungszahl_id = cw.bevoelkerungszahl_id;
 
+CREATE INDEX ON temp_building_occupants (building_id);
+
 -- Step 4: Update the original building table
 UPDATE temp_buildings b
 SET occupants = bo.assigned_occupants

@@ -28,7 +28,7 @@ place.
 import logging
 import os
 import signal
-import subprocess
+import subprocess  # nosec B404 - Municipality runs require managed child processes.
 import sys
 import threading
 import time
@@ -104,7 +104,7 @@ def run_ags(command, ags):
     if stop_event.is_set():
         return
 
-    process = subprocess.Popen(
+    process = subprocess.Popen(  # nosec B603, B607 - Repository tools.sh with separate CLI arguments; deployment PATH supplies bash.
         ["bash", str(SCRIPT_DIR / "tools.sh"), command[0], command[1], ags],
         start_new_session=True,
         stdout=subprocess.PIPE,
@@ -202,12 +202,14 @@ if __name__ == "__main__":
         todo_ags = [item.strip() for item in args.ags_list.split(",") if item.strip()]
     else:
         # Fetch available AGS list from infDB
-        sql = """SELECT *
-                    FROM opendata.scope
-                    -- WHERE ags LIKE '09%%'
-                    ORDER BY ags;
-                """
-        ags_list = infdb.connect().get_pandas(sql)
+        with infdb.connect() as db:
+            schema = db.prepare_source_views(["scope"], None)
+            sql = f"""SELECT *
+                        FROM {schema}.scope
+                        -- WHERE ags LIKE '09%%'
+                        ORDER BY ags;
+                    """
+            ags_list = db.get_pandas(sql)
         todo_ags = ags_list["ags"].tolist()
     log.info(f"Total AGS to process: {len(todo_ags)}")
     if len(todo_ags) < 20:
@@ -269,3 +271,6 @@ if __name__ == "__main__":
             log.error(f"Construction year state-level fallback exceeds 10%: {share:.2%}")
     except Exception as exc:
         log.warning(f"Could not determine construction year fallback share: {exc}")
+
+    if failed_ags:
+        sys.exit(1)

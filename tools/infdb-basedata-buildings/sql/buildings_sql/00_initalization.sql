@@ -677,6 +677,10 @@ BEGIN
             RAISE NOTICE '[Init] Resources already exist, skipping creation';
         END IF;
 
+        -- Upgrade existing installations as well as newly created resources.
+        -- Keep index creation under the lock to serialize concurrent workers.
+        CREATE INDEX IF NOT EXISTS building_surface_gemeindeschluessel_idx ON {output_schema}.building_surface_area (gemeindeschluessel);
+
         -- CRITICAL: Release lock AFTER all creation is complete
         PERFORM pg_advisory_unlock(lock_key);
         RAISE NOTICE '[Init] Lock released';

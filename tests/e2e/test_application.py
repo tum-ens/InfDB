@@ -31,23 +31,23 @@ def infdb(tmp_path, db_env):
 
 
 def test_str_contains_tool_name(infdb):
-    assert "e2e-tool" in str(infdb)
+    assert "e2e-tool" in str(infdb)  # nosec B101 - Pytest assertion, not a runtime security check.
 
 
 def test_get_toolname(infdb):
-    assert infdb.get_toolname() == "e2e-tool"
+    assert infdb.get_toolname() == "e2e-tool"  # nosec B101 - Pytest assertion, not a runtime security check.
 
 
 def test_get_logger_returns_logger(infdb):
-    assert isinstance(infdb.get_logger(), logging.Logger)
+    assert isinstance(infdb.get_logger(), logging.Logger)  # nosec B101 - Pytest assertion, not a runtime security check.
 
 
 def test_connect_and_query(infdb):
     with infdb.connect() as client:
         rows = client.execute_query("SELECT 1")
-    assert rows == [(1,)]
+    assert rows == [(1,)]  # nosec B101 - Pytest assertion, not a runtime security check.
 
 
 def test_get_config_value(infdb):
     level = infdb.get_config_value(["logging", "level"], insert_toolname=True)
-    assert level == "INFO"
+    assert level == "INFO"  # nosec B101 - Pytest assertion, not a runtime security check.

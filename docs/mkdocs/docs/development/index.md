@@ -13,6 +13,7 @@ If you are interested in contributing to the InfDB project, please refer to the 
 ## Quick Links
 
 -   [**Workflow**](workflow.md): How to submit pull requests and report issues.
+-   [**GitLab Deployment**](gitlab-deployment.md): Runner setup for automatic VM deployments.
 -   [**Repository Structure**](repository.md): Overview of the project repository.
 -   **Guidelines**:
     -   [Coding Standards](guidelines/coding-standards.md)

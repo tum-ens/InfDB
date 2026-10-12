@@ -9,27 +9,29 @@ INSERT INTO {output_schema}.annual_heating_demand (building_objectid, "heating:d
     SELECT
         bldrc.building_objectid,
         -- simplified heat demand equation (6.4) in Patrick's phd thesis
-        (count(ts.value)*1/bldrc.resistance)*({temp_in} - avg(ts.value))/1000 AS "heating:demand[kWh]",
-        max(({temp_in} - ts.value)/bldrc.resistance) AS pmax,
+        ROUND(((count(ts.value)*1/bldrc.resistance)*({temp_in} - avg({heating_temperature}))/1000)::numeric,
+              {output_decimal_places}) AS "heating:demand[kWh]",
+        ROUND(max(({temp_in} - ({heating_temperature}))/bldrc.resistance)::numeric, {output_decimal_places}) AS pmax,
         v_changelog_id
     FROM
         {output_schema}.buildings_rc AS bldrc
     JOIN
-        basedata.bld2ts
-        ON bldrc.building_objectid = basedata.bld2ts.bld_objectid
+        {basedata_schema}.bld2ts AS bt
+        ON bldrc.building_objectid = bt.bld_objectid
     JOIN
-        opendata.openmeteo_ts_data AS ts
-        ON basedata.bld2ts.ts_metadata_id = ts.ts_metadata_id
-    JOIN opendata.openmeteo_ts_metadata
-        ON ts.ts_metadata_id = opendata.openmeteo_ts_metadata.id
-    JOIN basedata.buildings
-        ON bldrc.building_objectid = basedata.buildings.objectid
+        {opendata_schema}.openmeteo_ts_data AS ts
+        ON bt.ts_metadata_id = ts.ts_metadata_id
+    {heating_season_join}
+    JOIN {opendata_schema}.openmeteo_ts_metadata
+        ON ts.ts_metadata_id = {opendata_schema}.openmeteo_ts_metadata.id
+    JOIN {basedata_schema}.buildings AS b
+        ON bldrc.building_objectid = b.objectid
     WHERE
         {temp_in} > ts.value AND    -- constraint of upper equation (Tin > Tout) for all time steps
-        opendata.openmeteo_ts_metadata.name = 'openmeteo_hourly_temperature_2m'
+        {opendata_schema}.openmeteo_ts_metadata.name = 'openmeteo_hourly_temperature_2m'
         AND ts.time  >= '{start_time}'
         AND ts.time <  '{end_time}'
-        AND basedata.buildings.gemeindeschluessel LIKE '{ags}'
+        AND b.gemeindeschluessel LIKE '{ags}'
     GROUP BY bldrc.building_objectid, bldrc.resistance
 ON CONFLICT (building_objectid)
 DO UPDATE SET

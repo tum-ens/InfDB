@@ -1,7 +1,7 @@
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
 import psycopg2
 import sqlalchemy
@@ -9,9 +9,12 @@ from psycopg2 import OperationalError
 import pandas as pd
 
 from .config import InfdbConfig
+from .source_resolution import format_source_sql
+
+from .redaction import add_db_log_filter, redact_db_details, redact_db_errors
 
 # ============================== Constants ==============================
-DB_URL_TEMPLATE: str = "postgresql://{user}:{password}@{host}:{port}/{db}"
+DB_URL_TEMPLATE: str = "postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
 
 
 # ============================== Types ==================================
@@ -37,16 +40,19 @@ class InfdbClient:
         """
         self.log = log
         self.db_params: DBParams = infdb_config.get_db_parameters()
+        self._passwords = (self.db_params.get("password"),)
+        add_db_log_filter(self.log, self._passwords)
         try:
-            self.conn = psycopg2.connect(
-                host=self.db_params.get("host"),
-                port=self.db_params.get("exposed_port"),
-                database=self.db_params.get("db"),
-                user=self.db_params.get("user"),
-                password=self.db_params.get("password"),
-            )
-            self.conn.autocommit = True
-            self.cur = self.conn.cursor()
+            with redact_db_errors(self._passwords):
+                self.conn = psycopg2.connect(
+                    host=self.db_params.get("host"),
+                    port=self.db_params.get("exposed_port"),
+                    database=self.db_params.get("db"),
+                    user=self.db_params.get("user"),
+                    password=self.db_params.get("password"),
+                )
+                self.conn.autocommit = True
+                self.cur = self.conn.cursor()
         except OperationalError as err:
             self.log.warning(
                 "Connecting to %s was not successful. Ensure SSH/port mapping is established.",
@@ -84,9 +90,18 @@ class InfdbClient:
 
     def __str__(self) -> str:  # pragma: no cover - human-readable aid
         """Returns a human-readable description of the client."""
-        return f"InfdbClient connected to {self.db_params}"
+        return f"InfdbClient connected to {redact_db_details(self.db_params)}"
 
     # --------------------------- Operations ------------------------------
+
+    def prepare_source_views(self, relations, scope, local_schema="opendata", optional=()):
+        """Resolve inputs; pass the returned schema/handle unchanged in format_params."""
+        from .source_views import prepare_source_views
+
+        schema = prepare_source_views(self, relations, scope, local_schema, optional)
+        if schema == "pg_temp":
+            self._source_views_active = True
+        return schema
 
     def execute_query(self, query: str, params: ParamsTuple = None) -> List[Row]:
         """Executes SQL and returns fetched rows; returns [] for non-SELECT statements.
@@ -98,11 +113,12 @@ class InfdbClient:
         Returns:
             A list of rows for SELECT-like statements; empty list for statements without a result set.
         """
-        self.cur.execute(query, params)
-        self.log.debug("Executed query: %s with params: %s", query, params)
-        if self.cur.description is None:
-            return []
-        return self.cur.fetchall()
+        with redact_db_errors(self._passwords):
+            self.cur.execute(query, params)
+            self.log.debug("Executed query: %s with params: %s", query, params)
+            if self.cur.description is None:
+                return []
+            return self.cur.fetchall()
 
     def execute_sql_files(
         self,
@@ -149,13 +165,15 @@ class InfdbClient:
                     continue
 
                 if format_params:
-                    sql_content = sql_content.format(**format_params)
+                    sql_content = format_source_sql(sql_content, format_params)
 
-                self.cur.execute(sql_content)
-                self.conn.commit()
+                with redact_db_errors(self._passwords):
+                    self.cur.execute(sql_content)
+                    self.conn.commit()
                 self.log.info("Success: %s (%.2fs)", file_name, time.time() - started_at)
             except Exception as exc:
-                self.conn.rollback()
+                with redact_db_errors(self._passwords):
+                    self.conn.rollback()
                 self.log.error("Failed: %s (%s)", file_name, exc)
                 raise
 
@@ -178,14 +196,16 @@ class InfdbClient:
         Returns:
             A SQLAlchemy Engine connected to the configured database.
         """
-        db_url = DB_URL_TEMPLATE.format(
-            user=self.db_params.get("user"),
+        db_url = sqlalchemy.engine.URL.create(
+            "postgresql",
+            username=self.db_params.get("user"),
             password=self.db_params.get("password"),
             host=self.db_params.get("host"),
             port=self.db_params.get("exposed_port"),
-            db=self.db_params.get("db"),
+            database=self.db_params.get("db"),
         )
-        return sqlalchemy.create_engine(db_url)
+        with redact_db_errors(self._passwords):
+            return sqlalchemy.create_engine(db_url)
 
     def get_db_params(self) -> DBParams:
         """Returns a shallow copy of the resolved DB parameters.
@@ -198,9 +218,11 @@ class InfdbClient:
     def get_pandas(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> Any:
         """Helper method to read SQL query results into a pandas DataFrame."""
         if format_params:
-            sql = sql.format(**format_params)
+            sql = format_source_sql(sql, format_params)
         
-        return pd.read_sql(sql, self.get_db_engine())
+        connection = cast(Any, self.conn) if getattr(self, "_source_views_active", False) else self.get_db_engine()
+        with redact_db_errors(self._passwords):
+            return pd.read_sql(sql, connection)
 
     def get_pandas_sqlfile(self, path: str, format_params: Optional[Dict[str, Any]] = None) -> Any:
         """Helper method to read SQL query files results into a pandas DataFrame."""

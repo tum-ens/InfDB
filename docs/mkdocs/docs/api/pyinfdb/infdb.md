@@ -1,1 +1,1 @@
-:::infdb_package.pyinfdb.InfDB
+:::pyinfdb.InfDB

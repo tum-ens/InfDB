@@ -30,7 +30,7 @@ plugins:
   - mkdocstrings:
       handlers:
         python:
-          paths: ["../../src/"]
+          paths: ["../../src/infdb_package/"]
           options:
             docstring_style: google
             show_source: false
@@ -64,6 +64,7 @@ nav:
       - QGIS Webclient: usage/services/qwc2.md
       - Lizmap: usage/services/lizmap.md
       - FastAPI: usage/services/fastapi.md
+      - MCP: usage/services/infdb-mcp.md
       - PostgREST: usage/services/postgrest.md
       - pygeoapi: usage/services/pygeoapi.md
       - OpenCloud: usage/services/opencloud.md
@@ -81,6 +82,7 @@ nav:
     - Introduction: api/index.md
     - PyInfDB: 
       - api/pyinfdb/index.md
+      - Address comparison keys: api/pyinfdb/address.md
       - InfDB Class: api/pyinfdb/infdb.md
       - InfDBClient Class: api/pyinfdb/client.md
       - InfDBConfig Class: api/pyinfdb/config.md
@@ -117,6 +119,7 @@ nav:
     - Introduction: development/index.md
     - Workflow: development/workflow.md
     - Repository: development/repository.md
+    - Data dependencies (design): development/dependencies.md
     - Guidelines:
       - Coding Standards: development/guidelines/coding-standards.md
       - Database: development/guidelines/database.md

@@ -27,13 +27,13 @@ services:
   pygeoapi:
     profiles:
       - api
-    image: geopython/pygeoapi:latest
+    image: geopython/pygeoapi:0.24.0
     env_file:
         - ./env_pygeoapi.list
     volumes:
       - infdb-pygeoapi-data:/workspaces/pygeoapi:ro
     ports:
-      - "${SERVICES_PYGEOAPI_PORT}:${SERVICES_PYGEOAPI_PORT}"
+      - "${SERVICES_BIND_IP:-0.0.0.0}:${SERVICES_PYGEOAPI_PORT}:${SERVICES_PYGEOAPI_PORT}"
     command: run-with-hot-reload
     depends_on:
       pygeowatch:

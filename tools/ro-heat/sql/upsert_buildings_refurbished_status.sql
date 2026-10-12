@@ -21,13 +21,13 @@ INSERT INTO {output_schema}.buildings_refurbished_status (
     changelog_id
 )
 SELECT building_objectid,
-    floor_area,
+    ROUND(floor_area::numeric, {output_decimal_places}),
     floor_number,
     building_type,
     construction_year,
-    wall_area,
-    roof_area,
-    window_area,
+    ROUND(wall_area::numeric, {output_decimal_places}),
+    ROUND(roof_area::numeric, {output_decimal_places}),
+    ROUND(window_area::numeric, {output_decimal_places}),
     outer_wall,
     rooftop,
     "window",

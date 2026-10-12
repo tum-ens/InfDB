@@ -35,7 +35,7 @@ best_way AS (
         ON (
             {use_address_information}::boolean
             AND b.address_street_id IS NOT NULL
-            AND direct_way.id = b.address_street_id::text   -- cast to text to match ways_tem.id type
+            AND direct_way.id = '{ags}' || ':' || b.address_street_id::text -- scope-qualified source id
             AND direct_way.klasse <> 'connection_line'      -- exclude connection lines
         )
 

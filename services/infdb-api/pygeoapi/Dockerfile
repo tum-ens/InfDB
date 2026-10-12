@@ -7,7 +7,7 @@ COPY workspaces/pygeowatch/watch_and_generate_pygeoapi_config.py /workspaces/pyg
 
 COPY workspaces/pygeowatch/pyproject.toml /workspaces/pygeowatch/pyproject.toml
 
-# not possible at build time when using infdb only as mount. requires infdb in PyPI.
+# not possible at build time when using pyinfdb only as mount. requires pyinfdb in PyPI.
 # RUN uv sync
 
 

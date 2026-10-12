@@ -3,7 +3,7 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "8080:80"
+      - "${SERVICES_BIND_IP:-0.0.0.0}:8080:80"
     environment:
       - BASIC_AUTH_USER=${BASIC_AUTH_USER:-infdb_user}
       - BASIC_AUTH_PASSWORD=${BASIC_AUTH_PASSWORD:-password}
@@ -13,6 +13,9 @@ services:
       - infdb-import-data:/usr/share/nginx/html/import:ro
 
 volumes:
-  # Same declaration as services/infdb-import/compose.yml, so both projects attach to the one volume named infdb-import-data.
+  # Same declaration as services/infdb-import/compose.yml, so both projects attach to the same volume.
+  # If IMPORT_DATA_VOLUME is set in the root .env, pass it here too (e.g. --env-file ../../.env).
+  # This stack is started without infdb.sh: create the volume first with `docker volume create infdb-import-data`.
   infdb-import-data:
-    name: infdb-import-data
+    external: true
+    name: ${IMPORT_DATA_VOLUME:-infdb-import-data}

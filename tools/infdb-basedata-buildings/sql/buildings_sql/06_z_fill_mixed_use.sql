@@ -205,7 +205,7 @@ DECLARE
     src_srid   int;
     scope_geom geometry;
 BEGIN
-    IF to_regclass('{input_schema}.osm_building_polygon') IS NULL THEN
+    IF NOT {mu_osm_available} OR to_regclass('{input_schema}.osm_building_polygon') IS NULL THEN
         RAISE NOTICE '[MixedUse] osm_building_polygon not present - OSM evidence skipped';
         RETURN;
     END IF;
@@ -268,7 +268,7 @@ BEGIN
     DROP TABLE IF EXISTS temp_mix_osm_feature;
     CREATE TEMP TABLE temp_mix_osm_feature (flag text, is_area boolean, geom geometry);
 
-    IF to_regclass('{input_schema}.osm_amenity_polygon') IS NOT NULL THEN
+    IF {mu_osm_amenity_polygon_available} AND to_regclass('{input_schema}.osm_amenity_polygon') IS NOT NULL THEN
         SELECT ST_SRID(geom) INTO src_srid FROM {input_schema}.osm_amenity_polygon LIMIT 1;
         scope_geom := ST_Transform((SELECT geom FROM temp_mix_extent), src_srid);
         INSERT INTO temp_mix_osm_feature
@@ -282,7 +282,7 @@ BEGIN
           AND osm_type IN ('school', 'university', 'college', 'hospital', 'clinic', 'parking', 'theatre');
     END IF;
 
-    IF to_regclass('{input_schema}.osm_landuse_polygon') IS NOT NULL THEN
+    IF {mu_osm_landuse_polygon_available} AND to_regclass('{input_schema}.osm_landuse_polygon') IS NOT NULL THEN
         SELECT ST_SRID(geom) INTO src_srid FROM {input_schema}.osm_landuse_polygon LIMIT 1;
         scope_geom := ST_Transform((SELECT geom FROM temp_mix_extent), src_srid);
         INSERT INTO temp_mix_osm_feature
@@ -295,7 +295,7 @@ BEGIN
           AND osm_type IN ('construction', 'railway', 'education');
     END IF;
 
-    IF to_regclass('{input_schema}.osm_infrastructure_polygon') IS NOT NULL THEN
+    IF {mu_osm_infrastructure_polygon_available} AND to_regclass('{input_schema}.osm_infrastructure_polygon') IS NOT NULL THEN
         SELECT ST_SRID(geom) INTO src_srid FROM {input_schema}.osm_infrastructure_polygon LIMIT 1;
         scope_geom := ST_Transform((SELECT geom FROM temp_mix_extent), src_srid);
         INSERT INTO temp_mix_osm_feature
@@ -305,7 +305,7 @@ BEGIN
           AND ((osm_type = 'power' AND osm_subtype IN ('substation', 'plant')) OR osm_type = 'utility');
     END IF;
 
-    IF to_regclass('{input_schema}.osm_poi_point') IS NOT NULL THEN
+    IF {mu_osm_poi_point_available} AND to_regclass('{input_schema}.osm_poi_point') IS NOT NULL THEN
         SELECT ST_SRID(geom) INTO src_srid FROM {input_schema}.osm_poi_point LIMIT 1;
         scope_geom := ST_Transform((SELECT geom FROM temp_mix_extent), src_srid);
         INSERT INTO temp_mix_osm_feature
@@ -314,7 +314,7 @@ BEGIN
         WHERE geom && scope_geom AND osm_type = 'tourism' AND osm_subtype = 'hotel';
     END IF;
 
-    IF to_regclass('{input_schema}.osm_amenity_point') IS NOT NULL THEN
+    IF {mu_osm_amenity_point_available} AND to_regclass('{input_schema}.osm_amenity_point') IS NOT NULL THEN
         SELECT ST_SRID(geom) INTO src_srid FROM {input_schema}.osm_amenity_point LIMIT 1;
         scope_geom := ST_Transform((SELECT geom FROM temp_mix_extent), src_srid);
         INSERT INTO temp_mix_osm_feature
@@ -329,7 +329,7 @@ BEGIN
                            'cinema', 'theatre', 'nightclub', 'events_venue', 'arts_centre', 'gambling');
     END IF;
 
-    IF to_regclass('{input_schema}.osm_leisure_point') IS NOT NULL THEN
+    IF {mu_osm_leisure_point_available} AND to_regclass('{input_schema}.osm_leisure_point') IS NOT NULL THEN
         SELECT ST_SRID(geom) INTO src_srid FROM {input_schema}.osm_leisure_point LIMIT 1;
         scope_geom := ST_Transform((SELECT geom FROM temp_mix_extent), src_srid);
         INSERT INTO temp_mix_osm_feature
@@ -338,7 +338,7 @@ BEGIN
         WHERE geom && scope_geom AND osm_type IN ('adult_gaming_centre', 'dance');
     END IF;
 
-    IF to_regclass('{input_schema}.osm_infrastructure_point') IS NOT NULL THEN
+    IF {mu_osm_infrastructure_point_available} AND to_regclass('{input_schema}.osm_infrastructure_point') IS NOT NULL THEN
         SELECT ST_SRID(geom) INTO src_srid FROM {input_schema}.osm_infrastructure_point LIMIT 1;
         scope_geom := ST_Transform((SELECT geom FROM temp_mix_extent), src_srid);
         INSERT INTO temp_mix_osm_feature
@@ -379,7 +379,7 @@ DECLARE
     src_srid   int;
     scope_geom geometry;
 BEGIN
-    IF to_regclass('{input_schema}.basemap_siedlungsflaeche') IS NULL THEN
+    IF NOT {mu_landuse_available} OR to_regclass('{input_schema}.basemap_siedlungsflaeche') IS NULL THEN
         RAISE NOTICE '[MixedUse] basemap_siedlungsflaeche not present - land-use evidence skipped';
         RETURN;
     END IF;
@@ -432,7 +432,7 @@ DECLARE
     src_srid   int;
     scope_geom geometry;
 BEGIN
-    IF to_regclass('{input_schema}.basemap_verkehrslinie') IS NULL THEN
+    IF NOT {mu_pedestrian_available} OR to_regclass('{input_schema}.basemap_verkehrslinie') IS NULL THEN
         RAISE NOTICE '[MixedUse] basemap_verkehrslinie not present - pedestrian zone evidence skipped';
         RETURN;
     END IF;
@@ -582,7 +582,7 @@ WHERE b.id = d.id AND d.exclusion_reason IS NOT NULL;
 -- imported no cell has a quota and this step is a no-op.
 DO $$
 BEGIN
-    IF to_regclass('{input_schema}.zensus_2011_100m_gebaeude_art') IS NULL THEN
+    IF NOT {mu_zensus_2011_100m_gebaeude_art_available} OR to_regclass('{input_schema}.zensus_2011_100m_gebaeude_art') IS NULL THEN
         RAISE NOTICE '[MixedUse] zensus_2011_100m_gebaeude_art not present - cell quota skipped';
         RETURN;
     END IF;

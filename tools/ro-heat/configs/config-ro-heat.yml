@@ -28,8 +28,44 @@ ro-heat:
             simulation_year: 2023
             heating_setpoint: 20.0 # heating setpoint in °C
             random_seed: 42 # explain this value
-            method: 1R0C_internal # 1R1C or 1R0C or 1R0C_internal
+            method: 1R0C_internal # 1R1C or 1R0C or 1R0C_internal or 5R1C (ISO 13790)
             Heated_Area_Ratio: 0.8 # ratio of heated area to total area (0-1)
+            iso13790:
+                air_change_rate: 0.5 # 5R1C only: constant air changes per hour [h-1], without heat recovery
+                ground_temperature_factor: 0.5 # 5R1C only: b_tr in [0,1], TABULA soil-contact approximation; 1 for outdoor air
+
+            heating_season:
+                mode: disabled # disabled, date_window or temperature
+                start: "10-01" # MM-DD, inclusive; used by date_window
+                end: "04-30" # MM-DD, inclusive; may wrap into the next year
+                limit_temperature: 15.0 # °C; heating only if daily mean is below this limit
+
+            heat_balance:
+                ventilation:
+                    enabled: false # opt in; preserve existing results by default
+                    air_changes_per_hour: 0.5 # TABULA default [1/h]
+                    air_heat_capacity_wh_per_m3_k: 0.33 # volumetric air heat capacity [Wh/(m³ K)]
+                internal_gains:
+                    enabled: false # opt in independently of ventilation
+                    watts_per_m2: 3.0 # TABULA default per reference floor area [W/m²]
+
+            window_model:
+                enabled: false # requires method: 1R1C and the radiation inputs below
+                orientation_source: lod2 # lod2 wall normals; cardinal = equal N/E/S/W shares
+                g_value: 0.6 # glazing transmittance; assumption, not TABULA solar_absorp
+                shading: 0.9 # transmitted fraction; 1 = unshaded
+                frame_fraction: 0.2 # remove frame from solar aperture only
+                # Add shortwave_radiation_instant, diffuse_radiation_instant and
+                # direct_normal_irradiance_instant to infdb-import.sources.openmeteo.data.
+                # Reimport weather and rebuild bld2ts before enabling this model.
+
+            shared_walls:
+                enabled: false # opt in; false preserves the existing RC model
+                surface_schema: opendata # geometry-bearing building_surface from the LoD2 importer
+                adiabatic_neighbor_ids: [] # only neighbors confirmed at the modeled heating temperature
+                distance_tolerance: 0.05 # maximum distance to the wall plane, in metres
+                angle_tolerance_degrees: 1.0 # maximum angle between wall planes
+                min_overlap_area: 0.1 # shared if projected intersection area is greater, in m²
         refurbishment:
             outer_wall:
                 quota: 0.33

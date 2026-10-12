@@ -11,8 +11,9 @@
 --   - Other workers wait briefly then proceed
 --   - All workers verify critical resources exist before continuing
 --
--- Only the tables required by the configured method are created, so an unused
--- method's output table never exists as an empty table.
+-- annual_heating_demand is the shared kWh/W interface for all methods.
+-- EnTiSe additionally retains its native Wh/W heating/cooling summary.
+-- Existing EnTiSe schemas are upgraded when the annual interface is missing.
 -- ============================================================
 
 DO $$
@@ -40,11 +41,22 @@ BEGIN
         -- PATH A: This worker won the lock race
         -- ============================================================
 
-        -- Idempotency check: only create shared resources if missing
+        -- Initialize if the configured method or its shared annual interface
+        -- is missing; an existing EnTiSe summary alone is not sufficient.
         IF NOT EXISTS (
             SELECT 1 FROM pg_tables
             WHERE schemaname = '{output_schema}'
               AND tablename = sentinel
+        ) OR NOT EXISTS (
+            SELECT 1 FROM pg_tables
+            WHERE schemaname = '{output_schema}'
+              AND tablename = 'annual_heating_demand'
+        ) OR (
+            '{method}' = '1R0C_internal' AND NOT EXISTS (
+                SELECT 1 FROM pg_views
+                WHERE schemaname = '{output_schema}'
+                  AND viewname = 'debug_demand'
+            )
         ) THEN
             CREATE SCHEMA IF NOT EXISTS {output_schema};
 
@@ -74,17 +86,20 @@ BEGIN
                 changelog_id      BIGINT REFERENCES public.changelog(id) ON DELETE SET NULL
             );
 
-            IF '{method}' = '1R0C_internal' THEN
-                -- Annual heating demand
-                CREATE TABLE IF NOT EXISTS {output_schema}.annual_heating_demand
-                (
-                    building_objectid text PRIMARY KEY,
-                    "heating:demand[kWh]" double precision,
-                    pmax double precision,
-                    changelog_id      BIGINT REFERENCES public.changelog(id) ON DELETE SET NULL
-                );
+            -- Common annual interface: heating energy in kWh, peak power in W.
+            CREATE TABLE IF NOT EXISTS {output_schema}.annual_heating_demand
+            (
+                building_objectid text PRIMARY KEY,
+                "heating:demand[kWh]" double precision,
+                pmax double precision,
+                changelog_id      BIGINT REFERENCES public.changelog(id) ON DELETE SET NULL
+            );
 
+            IF '{method}' = '1R0C_internal' THEN
                 -- Heat demand joined with building attributes for inspection
+                -- This persistent debug view cannot reference session TEMP views.
+                -- Remote-only runs still compute results without local basedata.
+                IF to_regclass('basedata.buildings') IS NOT NULL THEN
                 CREATE OR REPLACE VIEW {output_schema}.debug_demand AS
                 SELECT
                     ahd."heating:demand[kWh]",
@@ -110,6 +125,7 @@ BEGIN
                 JOIN {output_schema}.annual_heating_demand ahd ON brs.building_objectid = ahd.building_objectid
                 JOIN {output_schema}.buildings_rc brc ON brs.building_objectid = brc.building_objectid
                 JOIN basedata.buildings bbl ON brs.building_objectid = bbl.objectid;
+                END IF;
             ELSE
                 -- Time series summary
                 CREATE TABLE IF NOT EXISTS {output_schema}.entise_summary
@@ -141,8 +157,12 @@ BEGIN
         SELECT 1 FROM pg_tables
         WHERE schemaname = '{output_schema}'
           AND tablename = sentinel
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_tables
+        WHERE schemaname = '{output_schema}'
+          AND tablename = 'annual_heating_demand'
     ) THEN
-        RAISE EXCEPTION '[Init] FATAL ERROR: {output_schema}.% does not exist after initialization. Check logs for errors.', sentinel;
+        RAISE EXCEPTION '[Init] FATAL ERROR: {output_schema}.% or its annual_heating_demand interface does not exist after initialization. Check logs for errors.', sentinel;
     END IF;
 
 END $$;

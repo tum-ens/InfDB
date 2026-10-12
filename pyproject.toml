@@ -75,4 +75,25 @@ line-length = 120
 target-version = "py312"
 
 [tool.mypy]
-mypy_path = ["src/infdb_package"]
+mypy_path = ["$MYPY_CONFIG_FILE_DIR/src/infdb_package", "."]
+explicit_package_bases = true
+
+# Service/tool dependencies not installed by the shared root uv environment,
+# or libraries without type stubs. Keep repository imports checked.
+[[tool.mypy.overrides]]
+module = [
+  "bs4.*",
+  "chardet.*",
+  "entise.*",
+  "fastapi.*",
+  "geopandas.*",
+  "httpx.*",
+  "openmeteo_requests.*",
+  "psycopg.*",
+  "pySmartDL.*",
+  "requests.*",
+  "requests_cache.*",
+  "retry_requests.*",
+  "wetterdienst.*",
+]
+ignore_missing_imports = true

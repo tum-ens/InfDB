@@ -18,7 +18,8 @@ $ psql --username=infdb_user -W --dbname=infdb  # Executed inside the container 
 ```
 Once inside the Postgres database within the Docker container:
 ```sql
-SELECT * FROM linear_heat_density.linear_heat_density LIMIT 10;
+SELECT street_id, linear_heat_density_residential
+FROM linear_heat_density.linear_heat_density LIMIT 10;
 ```
 
 You can also use pgAdmin or any other database client to connect to the database using the credentials and port specified in the configuration.

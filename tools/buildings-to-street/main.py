@@ -7,6 +7,7 @@ Handles InfDB initialization, database connection, logging, and demo execution.
 import os
 
 from pyinfdb import InfDB
+from pyinfdb.tool_dependencies import preflight_tool
 
 from src import buildings_to_street
 
@@ -67,8 +68,14 @@ def main():
             "output_schema": infdb.get_config_value([infdb.get_toolname(), "data", "output", "schema"]),
             "output_table": infdb.get_config_value([infdb.get_toolname(), "data", "output", "table"]),
         }
+        preflight_tool(infdb, ags, format_params)
         SQL_DIR = os.path.join("sql")  # add subfolders here if needed ("sql/subfolder")
-        infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)
+        with infdb.connect() as db:
+            for source in ("streets", "buildings"):
+                format_params[f"{source}_schema"] = db.prepare_source_views(
+                    [format_params[f"{source}_table"]], ags, format_params[f"{source}_schema"]
+                )
+            db.execute_sql_files(SQL_DIR, format_params=format_params)
         infdb.stop_logger()
 
     except Exception as e:

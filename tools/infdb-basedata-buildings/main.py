@@ -3,6 +3,9 @@ import time
 from typing import Any, Dict
 
 from pyinfdb import InfDB
+from pyinfdb.output_precision import OUTPUT_DECIMAL_PLACES
+
+from pyinfdb.tool_dependencies import preflight_tool
 
 
 def main() -> None:
@@ -35,6 +38,7 @@ def main() -> None:
 
     format_params: Dict[str, Any] = {
         "ags": ags,
+        "output_decimal_places": OUTPUT_DECIMAL_PLACES,
         "input_schema": input_schema,
         "output_schema": output_schema,
         "list_gemeindeschluessel": ags,
@@ -57,6 +61,25 @@ def main() -> None:
     BUILDINGS_SQL_DIR: str = os.path.join("sql", "buildings_sql")
     # Database work (context-managed)
     with infdb.connect() as db:
+        optional_inputs = [
+            "osm_building_polygon", "osm_poi_point", "osm_poi_polygon", "basemap_siedlungsflaeche",
+            "basemap_verkehrslinie", "osm_amenity_polygon", "osm_landuse_polygon", "osm_infrastructure_polygon",
+            "osm_amenity_point", "osm_leisure_point", "osm_infrastructure_point", "zensus_2011_100m_gebaeude_art",
+        ]
+        source_inputs = [
+            "building_view", "building_surface", "bkg_vg5000_gem", "grid_cells", "postcodes_germany",
+            "openmeteo_ts_metadata", "zensus_2022_100m_bevoelkerungszahl",
+            "zensus_2022_100m_durchschn_haushaltsgroesse", "zensus_2022_100m_gebaeude_baujahr_mikrozensus",
+            "zensus_2022_100m_gebaeude_typ_groesse",
+            f"zensus_2022_{census_building_type_resolution}_gebaeude_typ_groesse",
+        ]
+        format_params["input_schema"] = db.prepare_source_views(
+            source_inputs + optional_inputs, ags, input_schema, optional=optional_inputs
+        )
+        format_params["citydb_schema"] = db.prepare_source_views(["feature", "property"], ags, "citydb")
+
+        preflight_tool(infdb, ags, format_params, db=db,
+                       schema_bindings={input_schema: format_params["input_schema"], "citydb": format_params["citydb_schema"]})
 
         # Execute BUILDINGS scripts
         # if you wish to fully reset buildings table, use the following line:

@@ -216,3 +216,4 @@ def load(infdb: InfDB) -> bool:
         log.info("BKG data loaded successfully")
     except Exception as err:
         log.exception("An error occurred while processing BKG data: %s", str(err))
+        raise

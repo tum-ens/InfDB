@@ -25,6 +25,7 @@ infdb-basedata-ways:
     data:
         input_schema: opendata
         output_schema: basedata #also needs to be changed in env_changelog.list if other than basedata
+        boundary_buffer_m: 500 # road candidates near BKG boundary; match import clip_buffer_m
         use_address_information: true
         klasse_filter:
             - "Wirtschaftsweg"

@@ -12,25 +12,33 @@ services:
             POSTGRES_DB: ${SERVICES_POSTGRES_DB}
             POSTGRES_USER: ${SERVICES_POSTGRES_USER}
             POSTGRES_PASSWORD: ${SERVICES_POSTGRES_PASSWORD}
+            SERVICES_POSTGRES_FDW_USER: ${SERVICES_POSTGRES_FDW_USER:-}
+            SERVICES_POSTGRES_FDW_PASSWORD: ${SERVICES_POSTGRES_FDW_PASSWORD:-}
+            SERVICES_POSTGRES_TOOL_USER: ${SERVICES_POSTGRES_TOOL_USER:-}
+            SERVICES_POSTGRES_TOOL_PASSWORD: ${SERVICES_POSTGRES_TOOL_PASSWORD:-}
+            SERVICES_POSTGRES_TOOL_SCHEMAS: ${SERVICES_POSTGRES_TOOL_SCHEMAS:-}
             PGDATA: /infdb-data
             SRID: ${SERVICES_POSTGRES_EPSG}
             POSTGIS_ENABLE_OUTDB_RASTERS: "1"
             POSTGIS_GDAL_ENABLED_DRIVERS: "ENABLE_ALL"
         ports:
-            - ${SERVICES_POSTGRES_EXPOSED_PORT}:5432
+            - "${SERVICES_BIND_IP:-0.0.0.0}:${SERVICES_POSTGRES_EXPOSED_PORT}:5432"
         volumes:
             - infdb-db-data:/infdb-data
             - infdb-import-data:/workspaces/data:ro
         networks:
             - infdb_network
         healthcheck:
-            test: [ "CMD-SHELL", "pg_isready -U ${SERVICES_POSTGRES_USER} -d ${SERVICES_POSTGRES_DB}" ]
+            test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${SERVICES_POSTGRES_USER} -d ${SERVICES_POSTGRES_DB}" ]
             interval: 10s
             timeout: 5s
             retries: 5
+            start_period: ${SERVICES_POSTGRES_HEALTHCHECK_START_PERIOD:-10m}
 
 volumes:
   infdb-db-data:
     name: ${BASE_NAME}-db-data
+  # Shared by all installations on this host; created by infdb.sh, never removed by `down -v`.
   infdb-import-data:
-    name: infdb-import-data
+    external: true
+    name: ${IMPORT_DATA_VOLUME:-infdb-import-data}

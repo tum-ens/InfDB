@@ -1,1 +1,1 @@
-:::infdb_package.pyinfdb.client.InfdbClient
+:::pyinfdb.client.InfdbClient

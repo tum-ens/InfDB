@@ -4,6 +4,8 @@ import os
 import sys
 from logging.handlers import QueueHandler, QueueListener
 
+from .redaction import add_db_log_filter
+
 # ============================== Constants ==============================
 
 LOGGER_NAME: str = "infdb"
@@ -53,6 +55,7 @@ class InfdbLogger:
         self.root_logger.handlers.clear()
         self.root_logger.addHandler(console_handler)
         self.root_logger.addHandler(file_handler)
+        self._db_log_filter = add_db_log_filter(self.root_logger)
 
         # Queue + listener for worker process logs
         self.log_queue: multiprocessing.Queue = multiprocessing.Queue()
@@ -78,5 +81,6 @@ class InfdbLogger:
         logger.setLevel(self.root_logger.level)
         logger.handlers.clear()
         logger.addHandler(QueueHandler(self.log_queue))
+        add_db_log_filter(logger, shared_filter=self._db_log_filter)
         logger.propagate = False
         return logger

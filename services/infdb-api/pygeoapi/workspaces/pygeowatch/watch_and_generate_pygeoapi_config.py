@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import psycopg
 import yaml
 from pyinfdb import InfDB
+from pyinfdb.redaction import add_db_log_filter
 # from infdb.utils import atomic_write_yaml, build_dsn_from_env, read_env
 import utils # import atomic_write_yaml, build_dsn_from_env, read_env
 from psycopg import sql
@@ -57,6 +58,7 @@ if PYGEOAPI_HOST is None:
 
 POSTGRES_USER: str = str(utils.read_env("SERVICES_POSTGRES_USER", required=True))
 POSTGRES_PASSWORD: str = str(utils.read_env("SERVICES_POSTGRES_PASSWORD", required=True))
+add_db_log_filter(log, (POSTGRES_PASSWORD,))
 POSTGRES_DB: str = str(utils.read_env("SERVICES_POSTGRES_DB", required=True))
 POSTGRES_HOST: str = str(utils.read_env("SERVICES_POSTGRES_HOST", required=True))
 POSTGRES_PORT_STRING: str = str(utils.read_env("SERVICES_POSTGRES_EXPOSED_PORT", required=True))
@@ -189,7 +191,7 @@ def get_schema_signature(connection: psycopg.Connection[Any]) -> str:
                 AND t.typname IN ('geometry','geography')
             )
             SELECT COALESCE(
-              string_agg(schema_name||'.'||table_name||'.'||geom_col||':'||COALESCE(srid::text,''),'|' 
+              string_agg(schema_name||'.'||table_name||'.'||geom_col||':'||COALESCE(srid::text,''),'|'
                 ORDER BY schema_name,table_name,geom_col),''
             ) AS sig
             FROM geomcols;
@@ -660,6 +662,10 @@ def build_config_on_conn(connection: psycopg.Connection[Any]) -> None:
                 "srid": srid_code_effective,
             }
 
+            # Only opt in for an unambiguous, typed observation timestamp.
+            if any(name == "time" and typ in ("timestamp", "timestamptz") for name, typ in columns):
+                provider_block["time_field"] = "time"
+
             resources[resource_id] = {
                 "type": "collection",
                 "title": resource_title,
@@ -697,7 +703,7 @@ def build_config_on_conn(connection: psycopg.Connection[Any]) -> None:
             "logging": {"level": "DEBUG"},
             "metadata": {
                 "identification": {
-                    "title": "pygeoapi Demo instance - running latest GitHub version",
+                    "title": "InfDB pygeoapi",
                     "description": "pygeoapi provides an API to geospatial data",
                     "keywords": ["geospatial", "data", "api"],
                     "keywords_type": "theme",

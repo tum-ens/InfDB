@@ -1,4 +1,3 @@
-DROP TABLE IF EXISTS public.changelog CASCADE;
 CREATE TABLE IF NOT EXISTS  public.changelog (
     id          BIGSERIAL PRIMARY KEY,
     tool        TEXT,

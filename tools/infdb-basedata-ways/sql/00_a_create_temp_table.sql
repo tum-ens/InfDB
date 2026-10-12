@@ -2,7 +2,7 @@
 -- Temporary tables for road segments and connection line segments
 --
 -- Notes:
--- - Build `ways_tem` from basemap_verkehrslinie intersecting the `{ags}` boundary
+-- - Build `ways_tem` from basemap_verkehrslinie intersecting the buffered `{ags}` boundary
 -- - Keep one LINESTRING part per source feature (longest)
 -- - Add common enrichment / length columns used later in the pipeline
 -- - Create indexes for spatial predicates and key lookups
@@ -14,7 +14,7 @@ DROP TABLE IF EXISTS ways_tem; -- ensure clean temp table for this session
 CREATE TEMP TABLE ways_tem AS
 WITH src AS (
   SELECT
-    v.ogc_fid::text AS src_id,          -- source feature id as text
+    g.ags::text || ':' || v.ogc_fid::text AS src_id, -- scope-qualified id for overlapping road buffers
     v.klasse,                           -- feature class
     v.objektart,                        -- feature type
     v.geom,                             -- source geometry (may be multi-part)
@@ -22,7 +22,8 @@ WITH src AS (
   FROM {input_schema}.basemap_verkehrslinie v
   JOIN {input_schema}.bkg_vg5000_gem g
     ON g.ags = '{ags}'                  -- restrict to target AGS
-   AND ST_Within(ST_Centroid(v.geom), g.geom)    -- keep features whose centroid is within the AGS polygon
+   AND ST_Intersects(v.geom, ST_Transform(
+         ST_Buffer(ST_Transform(g.geom, 3035), {boundary_buffer_m}), ST_SRID(g.geom)))
 ),
 dumped AS (
   SELECT

@@ -2,15 +2,14 @@ import os
 
 import pandas as pd
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import URL, create_engine, inspect, text
 from src.core import config
 
 load_dotenv()
-CITYDBV4_DB = "citydb"
-CITYDBV4_USER = "citydb_user"
-CITYDBV4_PASSWORD = "citydb_password"
+CITYDBV4_DB = os.environ.get("CITYDBV4_DB", "citydb")
+CITYDBV4_USER = os.environ.get("CITYDBV4_USER", "citydb_user")
 CITYDBV4_EPSG = 25832
-CITYDBV4_HOST = "citydbv4"
+CITYDBV4_HOST = os.environ.get("CITYDBV4_HOST", "citydbv4")
 CITYDBV4_PORT = "5432"
 
 SCHEMA = "sunpot"
@@ -18,7 +17,13 @@ OUTPUT_DIR = config.get_value(["base", "base_sunset_dir"])
 
 
 def export_to_csv():
-    engine_url = f"postgresql://{CITYDBV4_USER}:{CITYDBV4_PASSWORD}@{CITYDBV4_HOST}:{CITYDBV4_PORT}/{CITYDBV4_DB}"
+    password = os.environ.get("CITYDBV4_PASSWORD")
+    if not password:
+        raise RuntimeError("CITYDBV4_PASSWORD must be set for the Sunpot export.")
+    engine_url = URL.create(
+        "postgresql", username=CITYDBV4_USER, password=password,
+        host=CITYDBV4_HOST, port=int(CITYDBV4_PORT), database=CITYDBV4_DB,
+    )
     engine = create_engine(engine_url)
     os.makedirs(OUTPUT_DIR, exist_ok=True)
 

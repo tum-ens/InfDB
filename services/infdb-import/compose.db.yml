@@ -1,0 +1,6 @@
+# Merged with compose.yml only when the local db profile is selected.
+services:
+    infdb-import:
+        depends_on:
+            postgres:
+                condition: service_healthy

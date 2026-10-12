@@ -1,3 +1,25 @@
+# Residential linear heat density
+
+The default RO-Heat/TABULA chain estimates residential-model annual heating demand.
+Its result is `linear_heat_density.linear_heat_density.linear_heat_density_residential`,
+in kWh/(m a). Demand outside this model, including commercial/industrial demand,
+is not included. The result is not the complete heat density of all consumers.
+The configured heat-demand input must supply residential-model energy in kWh.
+
+Existing result tables are upgraded at initialization by renaming the old
+`linear_heat_density` column to `linear_heat_density_residential`, preserving values
+and PostgreSQL-tracked dependencies. The schema and table names remain unchanged.
+Update external SQL/API/GIS consumers that explicitly refer to the old column name.
+Dependent database views keep their own output names. If both old and new columns
+exist, initialization fails instead of choosing between possibly different data.
+The metadata change does not recalculate historical results or improve coverage.
+
+The PostGIS regression tests use a disposable container without network, host ports
+or persistent database volumes:
+```bash
+INFDB_SQL_TEST_IMAGE=postgis/postgis:17-3.5 python -B -m unittest discover -s tools/linear-heat-density/tests -v
+```
+
 # InfDB Dev Container Template
 
 A reusable template for creating Docker-based development containers that interact with the InfDB infrastructure. This template provides a standardized structure for importing (eg. infdb-laoder) data,  processing tools (eg infdb-basedata), and analysis scripts (kwp) that work with the InfDB PostgreSQL/PostGIS database.

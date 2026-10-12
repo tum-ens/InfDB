@@ -75,7 +75,7 @@ Default configuration settings and the database service activated:
 # SERVICE ACTIVATION
 # ==============================================================================
 # Select profiles to activate
-COMPOSE_PROFILES=db  # db,admin,notebook,qwc,api
+COMPOSE_PROFILES=db  # db,admin,notebook,mcp,qwc,api
 
 # ==============================================================================
 # POSTGRESQL DATABASE (Db Service)
@@ -96,6 +96,9 @@ SERVICES_POSTGRES_EXPOSED_PORT=54328
 # EPSG code for spatial reference system (25832 = ETRS89 / UTM zone 32N)
 SERVICES_POSTGRES_EPSG=25832
 ```
+
+The optional `mcp` profile provides [read-only MCP tools for AI agents](services/infdb-mcp/README.md).
+It requires a dedicated database reader role, separate credentials and an HTTP bearer token.
 
 ### Quick Start
 You can quickly start InfDB with default configuration and credentials as mentioned above by following these steps:
