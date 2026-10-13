@@ -24,7 +24,8 @@ dependencies = [
     "charset-normalizer",
     "pyinfdb",
     #"open-mastr==1.0.0",
-    "open-mastr @ git+https://github.com/OpenEnergyPlatform/open-MaStR.git@ebc94e21fb3c15233b1361e32ae0c271cde4dc25",
+    #"open-mastr @ git+https://github.com/OpenEnergyPlatform/open-MaStR.git@ebc94e21fb3c15233b1361e32ae0c271cde4dc25",  # bugfix
+    "open-mastr @ git+https://github.com/OpenEnergyPlatform/open-MaStR.git@fe8f19f24d6695e77d30700cdab9c29c16652cfc",  # issue
 ]
 
 [tool.uv.sources]
