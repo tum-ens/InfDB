@@ -37,3 +37,18 @@ The HTML report is written to `htmlcov/index.html`.
 ## Automated CI
 
 Tests are executed automatically on every push via the GitLab CI pipeline (see `.gitlab-ci.yml`). The pipeline runs the full test suite and publishes a Cobertura coverage report alongside the build artifacts.
+
+## Supported shared import data workflow
+
+One instance must complete downloading and preparing the data before two InfDB
+instances import those shared files concurrently into their own databases and
+ports. Concurrent downloads or cache refreshes from multiple instances are not
+supported. Stop readers before refreshing shared data; an external Docker volume
+controls ownership and lifetime, not writer synchronization.
+
+The manual GitLab job parallel-import prepares its disposable shared cache once,
+recreates the preparation database, starts both imports concurrently, checks both
+exit codes and populated/equal table counts, and compares SHA-256 file manifests
+before and after the parallel phase. Equal table counts alone do not establish
+attribute or geometry equality. The job shared-import-volume separately checks
+that removing one installation preserves the shared volume and its data.
