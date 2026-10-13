@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable, List, Optional, Union
 from urllib.parse import urljoin, urlparse
@@ -282,17 +283,31 @@ def download_files(
             results.append(_requests_download(url, base_path, infdb, username=username, access_token=access_token))
         return results
 
-    files: list[str] = []
-    for url in url_list:
+    def download_one(url: str) -> str:
         target = SmartDL(url, file_path, progress_bar=WGET_PROGRESS_BAR).get_dest()
 
-        def fetch(temporary: Path, source_url: str = url) -> None:
-            downloader = SmartDL(source_url, str(temporary), progress_bar=WGET_PROGRESS_BAR)
-            downloader.start(blocking=True)
+        def fetch(temporary: Path) -> None:
+            downloader = SmartDL(url, str(temporary), progress_bar=WGET_PROGRESS_BAR)
+            downloader.start(blocking=False)
+            downloader.wait()
             if not downloader.isSuccessful():
-                raise RuntimeError(f"Download failed: {downloader.get_errors()}")
+                raise RuntimeError("Download provider reported failure")
 
-        files.append(cached_download(target, fetch))
+        return cached_download(target, fetch)
+
+    if not url_list:
+        return []
+    files: list[str] = []
+    failures: list[str] = []
+    with ThreadPoolExecutor(max_workers=min(8, len(url_list))) as downloads:
+        pending = [downloads.submit(download_one, url) for url in url_list]
+        for url, future in zip(url_list, pending, strict=True):
+            try:
+                files.append(future.result())
+            except Exception:
+                failures.append(os.path.basename(urlparse(url).path))
+    if failures:
+        raise RuntimeError(f"{len(failures)} download(s) failed; first file: {failures[0]}")
     return files
 
 
