@@ -164,7 +164,7 @@ EOF
 # Setup before initialization of services that require it.
 setup_services() {
     local profiles=("$@")
-    
+
     for profile in "${profiles[@]}"; do
         case "$profile" in
             lizmap)
