@@ -186,7 +186,7 @@ class SharedImportFilesTest(unittest.TestCase):
 
         with (
             patch.object(self.utils, "SmartDL", BrokenDownloader),
-            self.assertRaisesRegex(RuntimeError, "provider failed"),
+            self.assertRaisesRegex(RuntimeError, "download.*failed"),
         ):
             self.utils.download_files("https://fixture/failed.zip", str(target), self.infdb)
         self.assertFalse(target.exists())
