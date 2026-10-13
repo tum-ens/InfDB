@@ -1,7 +1,8 @@
 -- Summary: Calculates the number of households for residential buildings.
 -- It derives this count from the estimated number of occupants and the average
--- household size from the corresponding grid cell, using nearest neighbor logic
--- for missing data.
+-- household size from the corresponding grid cell. Empty buildings have no
+-- households; absent or zero household size leaves an occupied building's
+-- household estimate unknown rather than crashing or inventing a value.
 
 -- Step 1: Create temp table linking buildings to avg household size grid
 DROP TABLE IF EXISTS temp_building_hh_grid;
@@ -23,7 +24,11 @@ CREATE INDEX ON temp_building_hh_grid (building_id);
 DROP TABLE IF EXISTS temp_building_households;
 CREATE TEMP TABLE temp_building_households AS
 SELECT building_id,
-       GREATEST(ROUND(occupants / durchschnhhgroesse)::int, 1) AS estimated_households
+       CASE
+           WHEN occupants = 0 THEN 0
+           WHEN durchschnhhgroesse > 0 THEN GREATEST(ROUND(occupants / durchschnhhgroesse)::int, 1)
+           ELSE NULL
+       END AS estimated_households
 FROM temp_building_hh_grid;
 
 CREATE INDEX ON temp_building_households (building_id);
@@ -34,35 +39,14 @@ SET households = bh.estimated_households
 FROM temp_building_households bh
 WHERE b.id = bh.building_id;
 
--- Handle buildings without occupants using nearest neighbor
--- Step 4: Find nearest grid cell with occupancy data for each unassigned building
-DROP TABLE IF EXISTS temp_nearest_grid_households;
-
-CREATE TEMP TABLE temp_nearest_grid_households AS
-SELECT
-    b.id AS building_id,
-    -- (bo.weight / bo.total_weight) * nearest.nearest_einwohner * (bo.total_weight / cw.total_weight) as assigned_occupants, -- ratio of building weight * closest occupancy count * ratio of total weights
-    GREATEST(ROUND((bo.weight / cw.total_weight) * nearest.nearest_einwohner)::int, 1) as assigned_occupants
-FROM temp_buildings b
-CROSS JOIN LATERAL (
-    SELECT g.id as bevoelkerungszahl_id,
-           g.einwohner as nearest_einwohner
-    FROM temp_buildings_grid_100m g
-    WHERE g.id IS NOT NULL
-      AND g.einwohner IS NOT NULL
-    ORDER BY g.geom <-> ST_Centroid(b.geom)
-    LIMIT 1
-) nearest
-JOIN temp_building_occupants bo ON b.id = bo.building_id
-JOIN temp_cell_weights cw ON nearest.bevoelkerungszahl_id = cw.bevoelkerungszahl_id
-WHERE b.occupants IS NULL
-  AND b.residential_floor_area > 0;
+-- The previous nearest-neighbour block calculated occupants rather than
+-- households and never updated any building. Missing household-size evidence
+-- remains NULL; assigning a nearest-cell estimate needs an explicit policy.
 
 -- release memory
 DROP TABLE IF EXISTS temp_building_hh_grid;
 DROP TABLE IF EXISTS temp_building_households;
-DROP TABLE IF EXISTS temp_nearest_grid_households;
 
--- from 09_fill_occupants.sql
+-- from 07_fill_occupants.sql
 DROP TABLE IF EXISTS temp_cell_weights;
 DROP TABLE IF EXISTS temp_building_occupants;
