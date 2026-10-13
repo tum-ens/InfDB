@@ -2,6 +2,7 @@ import os
 import shutil
 import sys
 import time
+from pathlib import Path
 from typing import Sequence
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
@@ -33,18 +34,26 @@ def _download_file(url: str, file_path: str, log, attempts: int = 20, wait_secon
     """
     if urlparse(url).scheme not in {"https", "http"}:
         raise ValueError("PLZ downloads require an HTTP(S) URL")
-    tmp_path = f"{file_path}.part"
-    for attempt in range(1, attempts + 1):
-        request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urlopen(request, timeout=60) as response, open(tmp_path, "wb") as out_file:  # nosec B310: HTTP(S) validated above
-            shutil.copyfileobj(response, out_file)
-        if _is_feature_collection(tmp_path):
-            os.replace(tmp_path, file_path)
-            return
-        log.warning("No GeoJSON yet from %s (attempt %d/%d), retrying in %ds", url, attempt, attempts, wait_seconds)
-        time.sleep(wait_seconds)
-    os.remove(tmp_path)
-    raise RuntimeError(f"No GeoJSON FeatureCollection from {url} after {attempts} attempts")
+
+    def fetch(temporary: Path) -> None:
+        for attempt in range(1, attempts + 1):
+            request = Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            # URL scheme validated above, custom/local protocols rejected.
+            with urlopen(request, timeout=60) as response, temporary.open("wb") as out_file:  # nosec B310: HTTP(S) validated above
+                shutil.copyfileobj(response, out_file)
+            if _is_feature_collection(str(temporary)):
+                return
+            log.warning(
+                "No GeoJSON yet from %s (attempt %d/%d), retrying in %ds",
+                url,
+                attempt,
+                attempts,
+                wait_seconds,
+            )
+            time.sleep(wait_seconds)
+        raise RuntimeError(f"No GeoJSON FeatureCollection from {url} after {attempts} attempts")
+
+    utils.cached_download(file_path, fetch, valid=lambda path: _is_feature_collection(str(path)))
 
 
 def _ensure_consumer_columns(infdb: InfDB, schema: str, table: str) -> None:
