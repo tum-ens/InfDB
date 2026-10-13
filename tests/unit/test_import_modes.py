@@ -8,13 +8,22 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
-from zipfile import ZipFile
-
+from zipfile import BadZipFile, ZipFile
 
 REPO = Path(__file__).resolve().parents[2]
 
 
 def load_module(name, relative):
+    if name in ("src.utils", "src.openmeteo"):
+        from types import ModuleType
+
+        parent = ModuleType(name.replace(".", "_") + "_fixture")
+        parent.__path__ = [str(REPO / "services/infdb-import/src")]
+        sys.modules[parent.__name__] = parent
+        if name == "src.openmeteo":
+            parent.utils = MagicMock()
+            sys.modules[parent.__name__ + ".utils"] = parent.utils
+        name = parent.__name__ + "." + name.split(".")[-1]
     spec = importlib.util.spec_from_file_location(name, REPO / relative)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -25,10 +34,15 @@ state = load_module("import_state", "services/infdb-import/src/import_state.py")
 
 
 def load_lod2():
-    dependencies = {name: MagicMock() for name in
-                    ("pyinfdb", "src", "shapely", "shapely.wkt", "shapely.geometry")}
+    dependencies = {name: MagicMock() for name in ("pyinfdb", "src", "shapely", "shapely.wkt", "shapely.geometry")}
     with patch.dict(sys.modules, dependencies):
-        return load_module("src.lod2", "services/infdb-import/src/lod2.py")
+        lod2 = load_module("src.lod2", "services/infdb-import/src/lod2.py")
+    from urllib.parse import urlparse
+
+    lod2.utils._aria2_targets.side_effect = lambda urls: [(url, Path(urlparse(url).path).name) for url in urls]
+    lod2.utils.download_aria2c_many.return_value = set()
+    lod2._redownload_invalid_gml_tiles = MagicMock()
+    return lod2
 
 
 class ModeDecisionTest(unittest.TestCase):
@@ -45,9 +59,12 @@ class ModeDecisionTest(unittest.TestCase):
                 state.resolve_mode(config_mode=value)
 
     def test_only_complete_unchanged_active_sources_are_skipped(self):
-        for checkpoint in (None, {"status": "running", "config_hash": "same"},
-                           {"status": "failed", "config_hash": "same"},
-                           {"status": "complete", "config_hash": "changed"}):
+        for checkpoint in (
+            None,
+            {"status": "running", "config_hash": "same"},
+            {"status": "failed", "config_hash": "same"},
+            {"status": "complete", "config_hash": "changed"},
+        ):
             self.assertTrue(state.should_run("update", True, "same", checkpoint))
         complete = {"status": "complete", "config_hash": "same"}
         self.assertFalse(state.should_run("update", True, "same", complete))
@@ -55,8 +72,10 @@ class ModeDecisionTest(unittest.TestCase):
         self.assertFalse(state.should_run("clean", False, "same", None))
 
     def test_hash_covers_scope_epsg_source_and_bkg_but_not_mode_or_other_sources(self):
-        config = {"scope": ["09185149"], "sources": {
-            "basemap": {"status": "active", "url": "old"}, "bkg": {"url": "boundary"}}}
+        config = {
+            "scope": ["09185149"],
+            "sources": {"basemap": {"status": "active", "url": "old"}, "bkg": {"url": "boundary"}},
+        }
         digest = state.config_hash(config, "basemap", 25832)
         reordered = {"sources": config["sources"], "scope": config["scope"], "mode": "update"}
         reordered["sources"]["tabula"] = {"status": "active"}
@@ -87,23 +106,33 @@ class SourceOutputTest(unittest.TestCase):
             self.assertEqual(basemap_hash, state.config_hash(config, "basemap", 25832))
 
     def test_bkg_unprefixed_grid_and_openmeteo_fixed_table(self):
-        bkg = self.targets("bkg", schema="opendata", prefix="bkg",
-                           vg5000={"layer": ["vg5000_gem"]}, geogitter={"table_name": "grid_cells"})
+        bkg = self.targets(
+            "bkg",
+            schema="opendata",
+            prefix="bkg",
+            vg5000={"layer": ["vg5000_gem"]},
+            geogitter={"table_name": "grid_cells"},
+        )
         self.assertIn({"schema": "opendata", "name": "grid_cells"}, bkg)
         meteo = self.targets("openmeteo", schema="weather", prefix="custom")
         self.assertIn({"schema": "weather", "name": "openmeteo_ts_data"}, meteo)
         self.assertIn({"schema": "weather", "name": "custom_ts_metadata"}, meteo)
 
     def test_kwp_does_not_match_oberhausen_prefix(self):
-        targets = self.targets("kwp-nrw", schema="opendata", prefix="kwp_nrw",
-                               datasets=[{"table_name": "waermebedarf", "layer": ["input"]}])
+        targets = self.targets(
+            "kwp-nrw",
+            schema="opendata",
+            prefix="kwp_nrw",
+            datasets=[{"table_name": "waermebedarf", "layer": ["input"]}],
+        )
         self.assertTrue(any(state.matches_target("opendata", "kwp_nrw_waermebedarf", t) for t in targets))
-        self.assertFalse(any(state.matches_target("opendata", "kwp_nrw_oberhausen_waermebedarf", t)
-                             for t in targets))
+        self.assertFalse(any(state.matches_target("opendata", "kwp_nrw_oberhausen_waermebedarf", t) for t in targets))
 
     def test_unprefixed_cloud_layers_and_dynamic_dwd(self):
-        self.assertEqual(self.targets("nrw-opencloud", schema="need_intern", layer=["Raumwaermebedarf_ist"]),
-                         [{"schema": "need_intern", "name": "raumwaermebedarf_ist"}])
+        self.assertEqual(
+            self.targets("nrw-opencloud", schema="need_intern", layer=["Raumwaermebedarf_ist"]),
+            [{"schema": "need_intern", "name": "raumwaermebedarf_ist"}],
+        )
         dwd = self.targets("dwd", schema="need_intern", status="active")
         self.assertTrue(state.matches_target("need_intern", "dwd_new_layer", dwd[0]))
         self.assertFalse(state.matches_target("opendata", "dwd_new_layer", dwd[0]))
@@ -114,36 +143,56 @@ class SourceOutputTest(unittest.TestCase):
         self.assertFalse(any(t["schema"] == "citydb" for t in targets))
 
     def test_census_staging_and_bavaria_outputs(self):
-        census = self.targets("zensus_2022", schema="opendata", prefix="zensus", resolutions=["100m"],
-                              datasets=[{"year": 2022, "table_name": "population"}])
+        census = self.targets(
+            "zensus_2022",
+            schema="opendata",
+            prefix="zensus",
+            resolutions=["100m"],
+            datasets=[{"year": 2022, "table_name": "population"}],
+        )
         self.assertIn({"schema": "opendata", "name": "zensus_2022_100m_population__staging"}, census)
-        bavaria = self.targets("opendata_bavaria", schema="custom", datasets={
-            "gelaendemodell_1m": {"table_name": "dgm"},
-            "tatsaechliche_nutzung": {"table_name": "tn"}})
+        bavaria = self.targets(
+            "opendata_bavaria",
+            schema="custom",
+            datasets={"gelaendemodell_1m": {"table_name": "dgm"}, "tatsaechliche_nutzung": {"table_name": "tn"}},
+        )
         self.assertIn({"schema": "custom", "name": "o_4_dgm"}, bavaria)
         self.assertIn({"schema": "opendata", "name": "tn"}, bavaria)
 
     def test_quoted_tabula_and_census_identifiers_preserve_case(self):
         tabula = self.targets("tabula", schema="opendata", prefix="Custom")
         self.assertIn({"schema": "opendata", "name": "Custom_layers"}, tabula)
-        census = self.targets("zensus_2022", schema="opendata", prefix="Custom", resolutions=["100m"],
-                              datasets=[{"year": 2022, "table_name": "Population"}])
+        census = self.targets(
+            "zensus_2022",
+            schema="opendata",
+            prefix="Custom",
+            resolutions=["100m"],
+            datasets=[{"year": 2022, "table_name": "Population"}],
+        )
         self.assertIn({"schema": "opendata", "name": "Custom_2022_100m_Population"}, census)
 
     def test_census_inventory_covers_both_layouts_and_omitted_resolutions(self):
-        targets = self.targets("zensus_2022", schema="opendata", prefix="Custom", resolutions=["100m"],
-                               datasets=[{"year": 2022, "table_name": "Population"}])
+        targets = self.targets(
+            "zensus_2022",
+            schema="opendata",
+            prefix="Custom",
+            resolutions=["100m"],
+            datasets=[{"year": 2022, "table_name": "Population"}],
+        )
         self.assertIn({"schema": "opendata", "name": "Custom_2022_Population"}, targets)
         for resolution in ("100m", "1km", "10km"):
             for suffix in ("", "__staging", "_cells"):
-                self.assertIn({"schema": "opendata", "name": f"Custom_2022_{resolution}_Population{suffix}"},
-                              targets)
-        self.assertFalse(any(state.matches_target("opendata", "Custom_2022_Population_extra", t)
-                             for t in targets))
+                self.assertIn({"schema": "opendata", "name": f"Custom_2022_{resolution}_Population{suffix}"}, targets)
+        self.assertFalse(any(state.matches_target("opendata", "Custom_2022_Population_extra", t) for t in targets))
 
     def test_census_removal_drops_cells_then_compatibility_views_then_category(self):
-        targets = self.targets("zensus_2022", schema="opendata", prefix="zensus", resolutions=["100m"],
-                               datasets=[{"year": 2022, "table_name": "population"}])
+        targets = self.targets(
+            "zensus_2022",
+            schema="opendata",
+            prefix="zensus",
+            resolutions=["100m"],
+            datasets=[{"year": 2022, "table_name": "population"}],
+        )
         infdb = MagicMock()
         db = infdb.connect.return_value.__enter__.return_value
         db.execute_query.return_value = [
@@ -152,15 +201,20 @@ class SourceOutputTest(unittest.TestCase):
             ("opendata", "zensus_2022_100m_population_cells", "m"),
             ("opendata", "zensus_2022_1km_population", "v"),
             ("opendata", "zensus_2022_1km_population_cells", "m"),
-            ("opendata", "other_source", "r")]
+            ("opendata", "other_source", "r"),
+        ]
         state.drop_outputs(infdb, targets, remove_source="zensus_2022")
         queries = [call.args[0] for call in db.execute_query.call_args_list]
-        self.assertEqual(queries[1:4], [
-            'DROP MATERIALIZED VIEW IF EXISTS "opendata"."zensus_2022_100m_population_cells", '
-            '"opendata"."zensus_2022_1km_population_cells" RESTRICT;',
-            'DROP VIEW IF EXISTS "opendata"."zensus_2022_100m_population", '
-            '"opendata"."zensus_2022_1km_population" RESTRICT;',
-            'DROP TABLE IF EXISTS "opendata"."zensus_2022_population" RESTRICT;'])
+        self.assertEqual(
+            queries[1:4],
+            [
+                'DROP MATERIALIZED VIEW IF EXISTS "opendata"."zensus_2022_100m_population_cells", '
+                '"opendata"."zensus_2022_1km_population_cells" RESTRICT;',
+                'DROP VIEW IF EXISTS "opendata"."zensus_2022_100m_population", '
+                '"opendata"."zensus_2022_1km_population" RESTRICT;',
+                'DROP TABLE IF EXISTS "opendata"."zensus_2022_population" RESTRICT;',
+            ],
+        )
         self.assertTrue(queries[4].startswith("DELETE FROM infdb_import.source_checkpoint"))
         self.assertFalse(any("CASCADE" in query or "other_source" in query for query in queries))
         db.conn.commit.assert_called_once()
@@ -187,8 +241,7 @@ class SourceOutputTest(unittest.TestCase):
     def test_removal_is_transactional_and_preserves_other_sources(self):
         infdb = MagicMock()
         db = infdb.connect.return_value.__enter__.return_value
-        db.execute_query.return_value = [
-            ("opendata", "bkg_vg5000_gem", "r"), ("opendata", "tabula_layers", "r")]
+        db.execute_query.return_value = [("opendata", "bkg_vg5000_gem", "r"), ("opendata", "tabula_layers", "r")]
         targets = [{"schema": "opendata", "name": "bkg_vg5000_gem"}]
         state.drop_outputs(infdb, targets, remove_source="bkg")
         queries = [call.args[0] for call in db.execute_query.call_args_list]
@@ -214,8 +267,12 @@ class ImportLifecycleTest(unittest.TestCase):
             self.main = load_module("import_main", "services/infdb-import/main.py")
         self.infdb = self.main.InfDB.return_value
         self.infdb.get_toolname.return_value = "infdb-import"
-        self.config = {"sources": {source: {"status": "active", "schema": "opendata", "prefix": source}
-                                   for source in ("bkg", "tabula", "osm")}}
+        self.config = {
+            "sources": {
+                source: {"status": "active", "schema": "opendata", "prefix": source}
+                for source in ("bkg", "tabula", "osm")
+            }
+        }
         self.infdb.get_config_value.return_value = self.config
         self.infdb.get_db_parameters_dict.return_value = {"epsg": 25832}
         self.db = self.infdb.connect.return_value.__enter__.return_value
@@ -234,9 +291,12 @@ class ImportLifecycleTest(unittest.TestCase):
             self.checkpoints[source]["status"] = "complete" if success else "failed"
 
         for name, kwargs in (
-            ("ensure_state", {}), ("reset_checkpoints", {}), ("drop_outputs", {}),
+            ("ensure_state", {}),
+            ("reset_checkpoints", {}),
+            ("drop_outputs", {}),
             ("get_checkpoint", {"side_effect": lambda infdb, source: self.checkpoints.get(source)}),
-            ("mark_started", {"side_effect": started}), ("mark_finished", {"side_effect": finished}),
+            ("mark_started", {"side_effect": started}),
+            ("mark_finished", {"side_effect": finished}),
         ):
             patcher = patch.object(state, name, **kwargs)
             patcher.start()
@@ -264,8 +324,10 @@ class ImportLifecycleTest(unittest.TestCase):
             def is_alive(self):
                 return False
 
-        with patch.dict(os.environ, INFDB_IMPORT_REPLACE="true", INFDB_IMPORT_MODE="update"), \
-                patch.object(self.main.mp, "Process", InlineProcess):
+        with (
+            patch.dict(os.environ, INFDB_IMPORT_REPLACE="true", INFDB_IMPORT_MODE="update"),
+            patch.object(self.main.mp, "Process", InlineProcess),
+        ):
             self.main.main()
 
     def test_update_resumes_only_failed_source_and_keeps_completed_sources(self):
@@ -273,9 +335,17 @@ class ImportLifecycleTest(unittest.TestCase):
         self.main.osm.load.return_value = False
         with self.assertRaisesRegex(RuntimeError, "osm"):
             self.run_update()
-        self.assertEqual(self.events, [("bkg", "running"), ("bkg", "complete"),
-                                      ("tabula", "running"), ("tabula", "complete"),
-                                      ("osm", "running"), ("osm", "failed")])
+        self.assertEqual(
+            self.events,
+            [
+                ("bkg", "running"),
+                ("bkg", "complete"),
+                ("tabula", "running"),
+                ("tabula", "complete"),
+                ("osm", "running"),
+                ("osm", "failed"),
+            ],
+        )
         self.events.clear()
         self.main.osm.load.return_value = True
         self.run_update()
@@ -283,8 +353,12 @@ class ImportLifecycleTest(unittest.TestCase):
         self.main.bkg.load.assert_called_once()
         self.main.tabula.load.assert_called_once()
         self.assertEqual(self.main.osm.load.call_count, 2)
-        self.assertFalse(any("DROP SCHEMA" in call.args[0] or "pg_terminate_backend" in call.args[0]
-                             for call in self.db.execute_query.call_args_list))
+        self.assertFalse(
+            any(
+                "DROP SCHEMA" in call.args[0] or "pg_terminate_backend" in call.args[0]
+                for call in self.db.execute_query.call_args_list
+            )
+        )
         state.reset_checkpoints.assert_not_called()
 
     def test_lod2_derived_table_failure_keeps_source_unfinished(self):
@@ -300,10 +374,12 @@ class ImportLifecycleTest(unittest.TestCase):
         self.main.LOADERS = [("lod2", lod2.load)]
         lod2.utils.get_number_processes.return_value = 1
         urls = ["https://example.test/first.gml", "https://example.test/second.gml"]
-        with tempfile.TemporaryDirectory() as folder, \
-                patch.object(lod2, "_build_urls_for_region", return_value=urls), \
-                patch.object(lod2, "_build_url_for_hesse_bergstrasse", return_value=[]), \
-                patch.object(lod2, "_import_lod2_files_in_parallel", return_value=True) as citydb:
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(lod2, "_build_urls_for_region", return_value=urls),
+            patch.object(lod2, "_build_url_for_hesse_bergstrasse", return_value=[]),
+            patch.object(lod2, "_import_lod2_files_in_parallel", return_value=True) as citydb,
+        ):
             self.infdb.get_config_path.return_value = folder
             Path(folder, "first.gml").write_text("<CityModel/>")
             with self.assertRaisesRegex(RuntimeError, "lod2"):
@@ -316,8 +392,9 @@ class ImportLifecycleTest(unittest.TestCase):
             self.events.clear()
             self.run_update()
             self.assertEqual(self.events, [("lod2", "running"), ("lod2", "complete")])
-            self.assertEqual(citydb.call_args.kwargs["gml_files"],
-                             [str(Path(folder, name)) for name in ("first.gml", "second.gml")])
+            self.assertEqual(
+                citydb.call_args.kwargs["gml_files"], [str(Path(folder, name)) for name in ("first.gml", "second.gml")]
+            )
             self.main.utils.create_building_tables.assert_called_once()
             self.run_update()
             citydb.assert_called_once()
@@ -325,19 +402,32 @@ class ImportLifecycleTest(unittest.TestCase):
     def test_census_missing_resolution_is_retried_by_update(self):
         with patch.dict(sys.modules, {"pyinfdb": MagicMock(), "src": MagicMock()}):
             census = load_module("src.census2022", "services/infdb-import/src/census2022_2011.py")
-        dataset = {"name": "Population", "status": "active", "year": 2022,
-                   "table_name": "population", "url": "https://example.test/population.zip"}
-        self.config["sources"] = {"zensus_2022": {
-            "status": "active", "schema": "opendata", "prefix": "zensus",
-            "years": [2022], "resolutions": ["100m", "1km"], "datasets": [dataset],
-            "url": "https://example.test/census"}}
+        dataset = {
+            "name": "Population",
+            "status": "active",
+            "year": 2022,
+            "table_name": "population",
+            "url": "https://example.test/population.zip",
+        }
+        self.config["sources"] = {
+            "zensus_2022": {
+                "status": "active",
+                "schema": "opendata",
+                "prefix": "zensus",
+                "years": [2022],
+                "resolutions": ["100m", "1km"],
+                "datasets": [dataset],
+                "url": "https://example.test/census",
+            }
+        }
         self.main.LOADERS = [("zensus_2022", census.load)]
         census.InfDB.return_value = self.infdb
+        census.census_tables.RESOLUTIONS = ("100m", "1km", "10km")
 
         def config_value(keys):
             value = self.config
             for key in keys[1:]:
-                value = value[key]
+                value = value.get(key) if isinstance(value, dict) else None
             return value
 
         self.infdb.get_config_value.side_effect = config_value
@@ -351,8 +441,8 @@ class ImportLifecycleTest(unittest.TestCase):
             self.infdb.get_config_path.return_value = folder
             census.utils.download_files.return_value = [str(Path(folder, "population.zip"))]
             census.utils.get_file.side_effect = lambda _, resolution, *_args: (
-                str(Path(folder, resolution + ".csv"))
-                if Path(folder, resolution + ".csv").is_file() else None)
+                str(Path(folder, resolution + ".csv")) if Path(folder, resolution + ".csv").is_file() else None
+            )
             Path(folder, "100m.csv").write_text("x_mp_100m;y_mp_100m\n")
             with self.assertRaisesRegex(RuntimeError, "zensus_2022"):
                 self.run_update()
@@ -390,10 +480,15 @@ class ImportLifecycleTest(unittest.TestCase):
             dwd.utils.import_layers.assert_called_once()
 
     def test_census_transactional_publisher_keeps_2022_outputs_during_update(self):
-        self.config["sources"] = {"zensus_2022": {
-            "status": "active", "schema": "opendata", "prefix": "zensus", "resolutions": ["100m"],
-            "datasets": [{"year": 2022, "table_name": "population"},
-                         {"year": 2011, "table_name": "population"}]}}
+        self.config["sources"] = {
+            "zensus_2022": {
+                "status": "active",
+                "schema": "opendata",
+                "prefix": "zensus",
+                "resolutions": ["100m"],
+                "datasets": [{"year": 2022, "table_name": "population"}, {"year": 2011, "table_name": "population"}],
+            }
+        }
         publisher = MagicMock()
         namespace = {"census_tables": publisher}
         exec("def load(infdb):\n    census_tables.publish_category(infdb)\n", namespace)
@@ -408,9 +503,13 @@ class ImportLifecycleTest(unittest.TestCase):
                 else:
                     self.main._load_source(self.infdb, "zensus_2022", namespace["load"], "update")
                     self.assertEqual(self.checkpoints["zensus_2022"]["status"], "complete")
-                self.assertEqual(state.drop_outputs.call_args.args[1], [
-                    {"schema": "opendata", "name": "zensus_2011_100m_population"},
-                    {"schema": "opendata", "name": "zensus_2011_100m_population__staging"}])
+                self.assertEqual(
+                    state.drop_outputs.call_args.args[1],
+                    [
+                        {"schema": "opendata", "name": "zensus_2011_100m_population"},
+                        {"schema": "opendata", "name": "zensus_2011_100m_population__staging"},
+                    ],
+                )
         self.assertEqual(publisher.publish_category.call_count, 2)
 
     def test_interruption_and_nonzero_system_exit_are_not_complete(self):
@@ -442,16 +541,20 @@ class ImportLifecycleTest(unittest.TestCase):
 
     def test_invalid_mode_or_source_never_connects(self):
         for value in ("typo", "remove unknown"):
-            with self.subTest(value=value), \
-                    patch.dict(os.environ, INFDB_IMPORT_REPLACE="true", INFDB_IMPORT_MODE=value), \
-                    self.assertRaises(ValueError):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, INFDB_IMPORT_REPLACE="true", INFDB_IMPORT_MODE=value),
+                self.assertRaises(ValueError),
+            ):
                 self.main.main()
         self.infdb.connect.assert_not_called()
 
     def test_busy_import_lock_never_modifies_state(self):
         self.db.execute_query.return_value = [(False,)]
-        with patch.dict(os.environ, INFDB_IMPORT_REPLACE="true", INFDB_IMPORT_MODE="update"), \
-                self.assertRaisesRegex(RuntimeError, "already running"):
+        with (
+            patch.dict(os.environ, INFDB_IMPORT_REPLACE="true", INFDB_IMPORT_MODE="update"),
+            self.assertRaisesRegex(RuntimeError, "already running"),
+        ):
             self.main.main()
         state.ensure_state.assert_not_called()
 
@@ -465,9 +568,11 @@ class LoaderFailureTest(unittest.TestCase):
             Path(folder, "invalid.zip").write_text("Not a ZIP")
             Path(folder, "unsupported.txt").write_text("Not GML")
             for filename in ("missing.gml", "empty.zip", "invalid.zip", "unsupported.txt"):
-                with self.subTest(filename=filename), self.assertRaises(RuntimeError):
-                    lod2._urls_to_local_citygml_paths(
-                        ["https://example.test/" + filename], folder, MagicMock())
+                with (
+                    self.subTest(filename=filename),
+                    self.assertRaises(BadZipFile if filename == "invalid.zip" else RuntimeError),
+                ):
+                    lod2._urls_to_local_citygml_paths(["https://example.test/" + filename], folder, MagicMock())
 
     def test_bkg_failure_reaches_checkpoint_wrapper(self):
         with patch.dict(sys.modules, {"pyinfdb": MagicMock(), "src": MagicMock()}):
@@ -478,8 +583,10 @@ class LoaderFailureTest(unittest.TestCase):
             bkg.load(infdb)
 
     def test_building_table_failure_is_not_swallowed(self):
-        dependencies = {name: MagicMock() for name in
-                        ("pyinfdb", "chardet", "geopandas", "psycopg2", "requests", "bs4", "pySmartDL")}
+        dependencies = {
+            name: MagicMock()
+            for name in ("pyinfdb", "chardet", "geopandas", "psycopg2", "requests", "bs4", "pySmartDL")
+        }
         with patch.dict(sys.modules, dependencies):
             utils = load_module("src.utils", "services/infdb-import/src/utils.py")
         infdb = MagicMock()
@@ -489,12 +596,21 @@ class LoaderFailureTest(unittest.TestCase):
             utils.create_building_tables(infdb)
 
     def test_openmeteo_metadata_failure_does_not_report_success(self):
-        dependencies = {name: MagicMock() for name in
-                        ("pyinfdb", "src", "openmeteo_requests", "pandas", "requests_cache", "retry_requests")}
+        dependencies = {
+            name: MagicMock()
+            for name in ("pyinfdb", "src", "openmeteo_requests", "pandas", "requests_cache", "retry_requests")
+        }
         with patch.dict(sys.modules, dependencies):
             meteo = load_module("src.openmeteo", "services/infdb-import/src/openmeteo.py")
+        meteo.create_session = MagicMock()
         for query_number in (1, 2):
             infdb = MagicMock()
+            infdb.get_config_value.side_effect = lambda keys: {
+                "start_time": "2025-01-01",
+                "end_time": "2025-12-31",
+                "schema": "opendata",
+                "prefix": "openmeteo",
+            }.get(keys[-1])
             db = infdb.connect.return_value.__enter__.return_value
             db.execute_query.side_effect = [None] * (query_number - 1) + [RuntimeError("metadata")] + [None] * 3
             with self.subTest(query_number=query_number), self.assertRaisesRegex(RuntimeError, "metadata"):

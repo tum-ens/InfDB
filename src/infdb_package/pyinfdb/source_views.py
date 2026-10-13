@@ -16,16 +16,19 @@ from .source_resolution import (
     temp_view_name,
 )
 
-
 CONFIG_TABLE = "public.infdb_source_config"
 
 
 def resolver_options(fdw_config):
     mappings = fdw_config.get("foreign_schemas")
     if mappings is None:
-        mappings = [{"foreign_schema": fdw_config.get("foreign_schema", "opendata"),
-                     "local_schema": fdw_config.get("local_schema", "opendata_fdw"),
-                     "source_schema": "opendata"}]
+        mappings = [
+            {
+                "foreign_schema": fdw_config.get("foreign_schema", "opendata"),
+                "local_schema": fdw_config.get("local_schema", "opendata_fdw"),
+                "source_schema": "opendata",
+            }
+        ]
     if not isinstance(mappings, list) or not mappings:
         raise ValueError("fdw.foreign_schemas must be a nonempty list of schema mappings")
     providers = {}
@@ -36,11 +39,16 @@ def resolver_options(fdw_config):
         foreign = mapping["foreign_schema"]
         target = mapping["local_schema"]
         source = mapping.get("source_schema", foreign)
-        if any(not isinstance(name, str) or not re.fullmatch(r"[a-z_][a-z0-9_]*", name)
-               or len(name.encode()) > 63 for name in (foreign, target, source)):
+        if any(
+            not isinstance(name, str) or not re.fullmatch(r"[a-z_][a-z0-9_]*", name) or len(name.encode()) > 63
+            for name in (foreign, target, source)
+        ):
             raise ValueError("FDW schema names must be lowercase SQL identifiers of at most 63 bytes")
-        if (target in ("opendata", "basedata", "citydb", "citydb_pkg", "public", "information_schema") or target.startswith("pg_")
-                or target == source):
+        if (
+            target in ("opendata", "basedata", "citydb", "citydb_pkg", "public", "information_schema")
+            or target.startswith("pg_")
+            or target == source
+        ):
             raise ValueError("FDW must use a separate provider schema, normally <source>_fdw")
         if source in providers or target in targets:
             raise ValueError("FDW source and target schemas must be unique")
@@ -67,10 +75,13 @@ def configure_source_resolver(db, options=None):
             config jsonb NOT NULL
         );
     """)
-    db.execute_query(f"""
+    db.execute_query(
+        f"""
         INSERT INTO {CONFIG_TABLE} (singleton, config) VALUES (true, %s::jsonb)
         ON CONFLICT (singleton) DO UPDATE SET config = EXCLUDED.config;
-    """, (json.dumps(options),))
+    """,
+        (json.dumps(options),),
+    )
     db.execute_query(f"GRANT SELECT ON {CONFIG_TABLE} TO PUBLIC;")
 
 
@@ -124,14 +135,17 @@ def prepare_source_views(db, relations, scope, local_schema="opendata", optional
             if source not in providers:
                 columns[key] = []
                 return []
-            rows = db.execute_query("""
+            rows = db.execute_query(
+                """
                 SELECT a.attname, a.atttypid, a.atttypmod
                 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname = %s AND c.relname = %s
                   AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
                   AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum;
-            """, (schemas[provider][source], name))
+            """,
+                (schemas[provider][source], name),
+            )
             columns[key] = [(name, (oid, typmod)) for name, oid, typmod in rows]
         return columns[key]
 
@@ -154,7 +168,10 @@ def prepare_source_views(db, relations, scope, local_schema="opendata", optional
         groups = {rules.get(name, {}).get("group") for name in weather}
         if None in groups or len(groups) != 1:
             raise ValueError("Open-Meteo metadata and data must declare the same provider group")
-        for name, ids in (("opendata.openmeteo_ts_metadata", ["id"]), ("opendata.openmeteo_ts_data", ["ts_metadata_id"])):
+        for name, ids in (
+            ("opendata.openmeteo_ts_metadata", ["id"]),
+            ("opendata.openmeteo_ts_data", ["ts_metadata_id"]),
+        ):
             if rules[name].get("id_columns") != ids:
                 raise ValueError(f"{name}: declare id_columns={ids} to prevent cross-provider ID collisions")
 
@@ -163,10 +180,14 @@ def prepare_source_views(db, relations, scope, local_schema="opendata", optional
             continue
         mapping = rules.get(relation, {})
         if mapping.get("fdw_coverage"):
-            if (not mapping.get("group")
-                    or any(rules.get(name, {}).get("group") != mapping["group"] for name in weather)
-                    or mapping.get("id_columns") != ["ts_metadata_id"]):
-                raise ValueError(f"{relation}: foreign mappings require the weather group and id_columns=[ts_metadata_id]")
+            if (
+                not mapping.get("group")
+                or any(rules.get(name, {}).get("group") != mapping["group"] for name in weather)
+                or mapping.get("id_columns") != ["ts_metadata_id"]
+            ):
+                raise ValueError(
+                    f"{relation}: foreign mappings require the weather group and id_columns=[ts_metadata_id]"
+                )
 
     citydb = {"citydb.feature", "citydb.property"}
     if requested & citydb and any(rules.get(name, {}).get("fdw_coverage") for name in citydb):
@@ -214,8 +235,11 @@ def prepare_source_views(db, relations, scope, local_schema="opendata", optional
         # Optional enrichment may legitimately contain no rows in a covered scope.
         if rule.get("allow_empty", False):
             return True
-        predicate = ("TRUE" if rule.get("global", False) else
-                     scope_predicate(relation, [ags], rules, schemas[provider], boundaries=boundaries))
+        predicate = (
+            "TRUE"
+            if rule.get("global", False)
+            else scope_predicate(relation, [ags], rules, schemas[provider], boundaries=boundaries)
+        )
         table = provider_table(relation, schemas[provider])
         return bool(db.execute_query(f"SELECT EXISTS (SELECT 1 FROM {table} t WHERE {predicate});")[0][0])
 
@@ -225,8 +249,11 @@ def prepare_source_views(db, relations, scope, local_schema="opendata", optional
             continue
         rule = rules[relation]
         group = rule.get("group")
-        members = sorted(name for name in requested if name in rules
-                         and (rules[name].get("group") == group if group else name == relation))
+        members = sorted(
+            name
+            for name in requested
+            if name in rules and (rules[name].get("group") == group if group else name == relation)
+        )
         global_flags = {rules[name].get("global", False) for name in members}
         if len(global_flags) != 1:
             raise ValueError(f"{relation}: a provider group cannot mix global and regional coverage")
@@ -234,16 +261,19 @@ def prepare_source_views(db, relations, scope, local_schema="opendata", optional
         usable = {provider: [] for provider in priority}
         for ags in group_scope:
             for provider in priority:
-                if all(rules[name].get(f"{provider}_ready", True)
-                       and covers(rules[name].get(f"{provider}_coverage", []), ags) for name in members):
+                if all(
+                    rules[name].get(f"{provider}_ready", True)
+                    and covers(rules[name].get(f"{provider}_coverage", []), ags)
+                    for name in members
+                ):
                     if all(ready(name, provider, ags) for name in members):
                         usable[provider].append(ags)
                         break
-        effective_rule = {"global": rule.get("global", False),
-                          "local_coverage": ["*"], "fdw_coverage": ["*"]}
+        effective_rule = {"global": rule.get("global", False), "local_coverage": ["*"], "fdw_coverage": ["*"]}
         try:
-            plan = resolve_scopes(relation, None if rule.get("global", False) else scope,
-                                  effective_rule, usable, priority)
+            plan = resolve_scopes(
+                relation, None if rule.get("global", False) else scope, effective_rule, usable, priority
+            )
         except ValueError:
             if not all(name in optional for name in members):
                 raise
@@ -253,8 +283,9 @@ def prepare_source_views(db, relations, scope, local_schema="opendata", optional
             continue
         for name in members:
             # CREATE OR REPLACE VIEW cannot reorder existing columns in PostgreSQL.
-            query = relation_query(name, plan, rules, schemas,
-                                   {p: sorted(provider_columns(name, p)) for p in plan}, boundaries)
+            query = relation_query(
+                name, plan, rules, schemas, {p: sorted(provider_columns(name, p)) for p in plan}, boundaries
+            )
             db.execute_query(f"CREATE OR REPLACE TEMP VIEW {identifier(temp_view_name(name))} AS {query};")
             db.log.info("Source %s: %s", name, plan)
         done.update(members)

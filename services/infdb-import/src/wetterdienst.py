@@ -5,6 +5,7 @@ from logging.handlers import QueueHandler
 from typing import Final, Tuple
 from zoneinfo import ZoneInfo
 
+from pyinfdb import InfDB
 from wetterdienst.provider.dwd.observation import DwdObservationRequest
 
 from . import utils
@@ -44,19 +45,20 @@ def _setup_worker_logger(log_queue: mp.Queue) -> logging.Logger:
     return logger
 
 
-def load(log_queue: mp.Queue) -> None:
+def load(infdb: InfDB) -> None:
     """Entry point preserved: uses 'openmeteo' feature flag and prints success message."""
-    _setup_worker_logger(log_queue)
+    global log
+    log = infdb.get_worker_logger()
 
-    if not utils.if_active(TOOL_NAME):
+    if not utils.if_active(TOOL_NAME, infdb):
         return
 
-    stations_filter_by_examples()
+    stations_filter_by_examples(infdb)
 
     log.info("Openmeteo data loaded successfully")
 
 
-def stations_filter_by_examples() -> None:
+def stations_filter_by_examples(infdb: InfDB) -> None:
     """Retrieves DWD stations that measure air temperature; prints demo outputs."""
     request = DwdObservationRequest(
         parameters=("hourly", "temperature_air"),
@@ -69,7 +71,7 @@ def stations_filter_by_examples() -> None:
     print(request.all().df)
 
     print(BBOX_PRINT_LABEL)
-    envelop = utils.get_envelop()
+    envelop = utils.get_envelop(infdb)
     xmin, ymin, xmax, ymax = envelop.to_crs(CRS_WGS84_EPSG).total_bounds
     stations = request.filter_by_bbox(xmin, ymin, xmax, ymax)
     df_bbox = stations.df

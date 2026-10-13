@@ -1,12 +1,12 @@
+import multiprocessing as mp
 import os
 import sys
-from zipfile import ZipFile, BadZipFile
+from datetime import datetime
+from zipfile import BadZipFile, ZipFile
 
 from pyinfdb import InfDB
 from shapely import wkt as shapely_wkt
 from shapely.geometry import box
-import multiprocessing as mp
-from datetime import datetime
 
 from . import utils
 
@@ -42,11 +42,7 @@ def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log, missing_ur
         if filename.lower().endswith(".zip"):
             try:
                 with ZipFile(local_path, "r") as zf:
-                    gml_members = [
-                        member
-                        for member in zf.namelist()
-                        if member.lower().endswith(".gml")
-                    ]
+                    gml_members = [member for member in zf.namelist() if member.lower().endswith(".gml")]
 
                     if not gml_members:
                         raise RuntimeError(f"LoD2 ZIP contains no GML files: {local_path}")
@@ -148,7 +144,7 @@ def _chunk_list(items: list[str], chunk_size: int) -> list[list[str]]:
     if chunk_size <= 0:
         raise ValueError("chunk_size must be > 0")
 
-    return [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
+    return [items[i : i + chunk_size] for i in range(0, len(items), chunk_size)]
 
 
 def _import_lod2_batch(
@@ -246,10 +242,7 @@ def _import_lod2_files_in_parallel(
     with mp.Pool(processes=processes) as pool:
         results = pool.starmap(
             _import_lod2_batch,
-            [
-                (batch, infdb.get_toolname(), i + 1, total_batches)
-                for i, batch in enumerate(batches)
-            ],
+            [(batch, infdb.get_toolname(), i + 1, total_batches) for i, batch in enumerate(batches)],
         )
 
     return all(results)
@@ -348,6 +341,7 @@ def _build_urls_for_region(region_name: str, region_cfg: dict, infdb: InfDB, log
     log.info("%s: %d intersecting tiles resolved.", region_name, len(urls))
     return urls
 
+
 def _build_url_for_hesse_bergstrasse(config: dict, log) -> list[str]:
     """Build the URLs for the Hesse Bergstrasse LoD2 dataset.
 
@@ -363,23 +357,41 @@ def _build_url_for_hesse_bergstrasse(config: dict, log) -> list[str]:
     if not base_url:
         log.warning("Hesse Bergstrasse: incomplete dataset configuration, skipping.")
         return []
-    
-    
+
     today_str = datetime.today().strftime("%Y%m%d")
     base_url = base_url.replace("{date}", today_str)
-    
-    cities = ["Abtsteinach", "Bensheim", "Biblis", "Birkenau", "Buerstadt", "Einhausen", "Fuerth", 
-            "Gorxheimertal", "Grasellenbach", "Gross-Rohrheim", "Heppenheim%20(Bergstrasse)", 
-            "Hirschhorn%20(Neckar)", "Lampertheim", "Lautertal%20(Odenwald)", "Lindenfels", "Lorsch", "Moerlenbach", 
-            "Neckarsteinach", "Rimbach", "Viernheim", "Wald-Michelbach", "Zwingenberg"]
-    
+
+    cities = [
+        "Abtsteinach",
+        "Bensheim",
+        "Biblis",
+        "Birkenau",
+        "Buerstadt",
+        "Einhausen",
+        "Fuerth",
+        "Gorxheimertal",
+        "Grasellenbach",
+        "Gross-Rohrheim",
+        "Heppenheim%20(Bergstrasse)",
+        "Hirschhorn%20(Neckar)",
+        "Lampertheim",
+        "Lautertal%20(Odenwald)",
+        "Lindenfels",
+        "Lorsch",
+        "Moerlenbach",
+        "Neckarsteinach",
+        "Rimbach",
+        "Viernheim",
+        "Wald-Michelbach",
+        "Zwingenberg",
+    ]
+
     download_urls = []
     for city in cities:
         download_url = base_url.replace("{city_name}", city)
         download_urls.append(download_url)
-    
-    return download_urls
 
+    return download_urls
 
 
 def _build_urls_for_single_ags(
@@ -470,7 +482,11 @@ def load(infdb: InfDB) -> bool:
         # mix different server-side file versions into one corrupted tile.
         # aria2c still downloads several files concurrently.
         missing_urls = utils.download_aria2c_many(
-            infdb, urls, output_dir=gml_path, connections=1, max_connection_per_server=1,
+            infdb,
+            urls,
+            output_dir=gml_path,
+            connections=1,
+            max_connection_per_server=1,
             allow_missing=True,
         )
         _redownload_invalid_gml_tiles(infdb, urls, gml_path, log)

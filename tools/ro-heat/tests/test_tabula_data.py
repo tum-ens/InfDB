@@ -13,9 +13,7 @@ RO_HEAT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RO_HEAT))
 from src import tabula_data, tabula_handling  # noqa: E402
 
-CATALOGUE_SQL = (
-    RO_HEAT.parent / "infdb-basedata-buildings/sql/buildings_sql/00_tabula_elements.sql"
-)
+CATALOGUE_SQL = RO_HEAT.parent / "infdb-basedata-buildings/sql/buildings_sql/00_tabula_elements.sql"
 
 
 class SQLiteClient:
@@ -28,9 +26,7 @@ class SQLiteClient:
     def execute_query(self, query, params):
         assert query == "SELECT to_regclass(%s) IS NOT NULL"
         schema, table = params[0].split(".")
-        exists = self.conn.execute(
-            f"SELECT 1 FROM {schema}.sqlite_master WHERE name = ?", (table,)
-        ).fetchone()
+        exists = self.conn.execute(f"SELECT 1 FROM {schema}.sqlite_master WHERE name = ?", (table,)).fetchone()
         return [(exists is not None,)]
 
     def get_pandas_sqlfile(self, path, format_params=None):

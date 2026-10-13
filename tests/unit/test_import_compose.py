@@ -20,9 +20,11 @@ class ImportComposeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="infdb-import-") as temp:
             root = Path(temp)
             shutil.copy(self.repo / "infdb.sh", root)
-            for relative in ("services/infdb-db/compose.yml",
-                             "services/infdb-import/compose.yml",
-                             "services/infdb-import/compose.db.yml"):
+            for relative in (
+                "services/infdb-db/compose.yml",
+                "services/infdb-import/compose.yml",
+                "services/infdb-import/compose.db.yml",
+            ):
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(self.repo / relative, target)
@@ -32,7 +34,8 @@ class ImportComposeTest(unittest.TestCase):
                 f"COMPOSE_PROFILES={profiles}\nBASE_NAME=codex-test\n"
                 "SERVICES_POSTGRES_USER=test\nSERVICES_POSTGRES_PASSWORD=test\n"
                 "SERVICES_POSTGRES_DB=test\nSERVICES_POSTGRES_EXPOSED_PORT=54329\n"
-                "SERVICES_POSTGRES_EPSG=3035\n")
+                "SERVICES_POSTGRES_EPSG=3035\n"
+            )
             (root / "bin").mkdir()
             fake = root / "bin/docker"
             fake.write_text(
@@ -40,12 +43,15 @@ class ImportComposeTest(unittest.TestCase):
                 "if sys.argv[1:3] == ['volume', 'create']: sys.exit(0)\n"
                 "Path('captured.json').write_text(json.dumps({'args':sys.argv[1:],"
                 "'compose':Path('compose.yml').read_text()}))\n"
-                "sys.exit(int(os.environ['TEST_IMPORT_EXIT']))\n")
+                "sys.exit(int(os.environ['TEST_IMPORT_EXIT']))\n"
+            )
             fake.chmod(0o755)
-            env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
-                       TEST_IMPORT_EXIT=str(exit_code))
-            result = subprocess.run([bash, "infdb.sh", "import", *extra], cwd=root,
-                                    env=env, text=True, capture_output=True)
+            env = dict(
+                os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"], TEST_IMPORT_EXIT=str(exit_code)
+            )
+            result = subprocess.run(
+                [bash, "infdb.sh", "import", *extra], cwd=root, env=env, text=True, capture_output=True
+            )
             self.assertEqual(result.returncode, exit_code, result.stderr)
             captured = json.loads((root / "captured.json").read_text())
             restored = (root / "compose.yml").read_text()
@@ -71,16 +77,31 @@ class ImportComposeTest(unittest.TestCase):
         self.assertNotIn("infdb-import", restored)
 
 
-@unittest.skipUnless(os.environ.get("INFDB_TEST_COMPOSE_CLI") == "true",
-                     "Set INFDB_TEST_COMPOSE_CLI=true to run Docker Compose CLI integration checks")
+@unittest.skipUnless(
+    os.environ.get("INFDB_TEST_COMPOSE_CLI") == "true",
+    "Set INFDB_TEST_COMPOSE_CLI=true to run Docker Compose CLI integration checks",
+)
 class ImportComposeCLIIntegrationTest(unittest.TestCase):
     def parse_compose(self, root, profiles):
         # config has no service target, so enable the import profile explicitly.
         env = dict(os.environ, COMPOSE_PROFILES=profiles + ",import")
         parsed = subprocess.run(
-            ["docker", "compose", "--env-file", str(root / ".env"),
-             "-f", str(root / "import-compose.yml"), "config", "--format", "json"],
-            cwd=root, env=env, text=True, capture_output=True)
+            [
+                "docker",
+                "compose",
+                "--env-file",
+                str(root / ".env"),
+                "-f",
+                str(root / "import-compose.yml"),
+                "config",
+                "--format",
+                "json",
+            ],
+            cwd=root,
+            env=env,
+            text=True,
+            capture_output=True,
+        )
         self.assertEqual(parsed.returncode, 0, parsed.stderr)
         return json.loads(parsed.stdout)
 

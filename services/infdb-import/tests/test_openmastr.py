@@ -46,8 +46,13 @@ class ConfigInfDB:
 
 
 def unit(identifier, ags, lon="11.5", lat="48.5"):
-    return {"EinheitMastrNummer": identifier, "Gemeindeschluessel": ags,
-            "Laengengrad": lon, "Breitengrad": lat, "Nettonennleistung": 3.5}
+    return {
+        "EinheitMastrNummer": identifier,
+        "Gemeindeschluessel": ags,
+        "Laengengrad": lon,
+        "Breitengrad": lat,
+        "Nettonennleistung": 3.5,
+    }
 
 
 class OpenMastrTest(unittest.TestCase):
@@ -72,10 +77,20 @@ class OpenMastrTest(unittest.TestCase):
         self.assertTrue(openmastr.load(self.infdb))
 
     def test_invalid_options(self):
-        cases = [("technologies", []), ("technologies", "solar"), ("technologies", ["market"]),
-                 ("technologies", ["solar", "solar"]), ("technologies", [[]]),
-                 ("schema", "opendata; DROP SCHEMA x"), ("prefix", "A"), ("prefix", "x" * 63),
-                 ("chunksize", 0), ("chunksize", True), ("date", 20261003), ("date", "20260230")]
+        cases = [
+            ("technologies", []),
+            ("technologies", "solar"),
+            ("technologies", ["market"]),
+            ("technologies", ["solar", "solar"]),
+            ("technologies", [[]]),
+            ("schema", "opendata; DROP SCHEMA x"),
+            ("prefix", "A"),
+            ("prefix", "x" * 63),
+            ("chunksize", 0),
+            ("chunksize", True),
+            ("date", 20261003),
+            ("date", "20260230"),
+        ]
         for key, value in cases:
             with self.subTest(key=key, value=value):
                 previous = self.options[key]
@@ -87,12 +102,19 @@ class OpenMastrTest(unittest.TestCase):
         self.assertEqual(openmastr.read_options(self.infdb)["date"], "20261003")
 
     def test_exact_ags_selection_and_missing_coordinates(self):
-        frame = pd.DataFrame([
-            unit("inside", "09185149"), unit("zero", "9185149"), unit("other", "09185148"),
-            unit("missing", None), unit("partial", "09"), unit("float", "9185149.0"),
-            unit("hidden", "09185149", None, None), unit("invalid", "09185149", "bad", "91"),
-            unit("second", "05119000"),
-        ])
+        frame = pd.DataFrame(
+            [
+                unit("inside", "09185149"),
+                unit("zero", "9185149"),
+                unit("other", "09185148"),
+                unit("missing", None),
+                unit("partial", "09"),
+                unit("float", "9185149.0"),
+                unit("hidden", "09185149", None, None),
+                unit("invalid", "09185149", "bad", "91"),
+                unit("second", "05119000"),
+            ]
+        )
         result = openmastr.transform_units(frame, ["09185149", "05119000"], 4326)
         self.assertEqual(result["einheitmastrnummer"].tolist(), ["inside", "zero", "hidden", "invalid", "second"])
         self.assertEqual(result.loc[1, "gemeindeschluessel"], "09185149")
@@ -118,8 +140,10 @@ class OpenMastrTest(unittest.TestCase):
 
     def test_empty_scope_fails_before_download(self):
         self.options["status"] = "active"
-        with patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=[]), \
-                patch.object(openmastr, "download_registry") as download:
+        with (
+            patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=[]),
+            patch.object(openmastr, "download_registry") as download,
+        ):
             with self.assertRaises(SystemExit) as exited:
                 openmastr.load(self.infdb)
             self.assertEqual(exited.exception.code, 1)
@@ -131,9 +155,11 @@ class OpenMastrTest(unittest.TestCase):
         self.infdb.get_db_parameters_dict = lambda: {"epsg": 3035}
         with tempfile.TemporaryDirectory(prefix="infdb-161-") as directory:
             self.options["path"]["base"] = directory
-            with patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=["09185149"]), \
-                    patch.object(openmastr, "download_registry", side_effect=RuntimeError("download failed")), \
-                    patch.object(openmastr, "import_units") as import_units:
+            with (
+                patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=["09185149"]),
+                patch.object(openmastr, "download_registry", side_effect=RuntimeError("download failed")),
+                patch.object(openmastr, "import_units") as import_units,
+            ):
                 with self.assertRaises(SystemExit) as exited:
                     openmastr.load(self.infdb)
                 self.assertEqual(exited.exception.code, 1)
@@ -145,9 +171,11 @@ class OpenMastrTest(unittest.TestCase):
         self.infdb.get_db_engine = MagicMock()
         with tempfile.TemporaryDirectory(prefix="infdb-161-") as directory:
             self.options["path"]["base"] = directory
-            with patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=["09185149"]), \
-                    patch.object(openmastr, "download_registry") as download, \
-                    patch.object(openmastr, "import_units") as import_units:
+            with (
+                patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=["09185149"]),
+                patch.object(openmastr, "download_registry") as download,
+                patch.object(openmastr, "import_units") as import_units,
+            ):
                 with self.assertRaises(SystemExit) as exited:
                     openmastr.load(self.infdb)
                 self.assertEqual(exited.exception.code, 0)
@@ -175,10 +203,14 @@ class OpenMastrTest(unittest.TestCase):
                 with patch.dict(sys.modules, {"open_mastr": fake_module}):
                     openmastr.download_registry(options, engine, self.infdb.log)
                     fake_module.Mastr.assert_called_once_with(
-                        engine=engine, output_dir=str(Path(directory) / "strict-snapshots"),
+                        engine=engine,
+                        output_dir=str(Path(directory) / "strict-snapshots"),
                     )
                     fake_registry.download.assert_called_once_with(
-                        method="bulk", data=options["technologies"], date="20261002", english=False,
+                        method="bulk",
+                        data=options["technologies"],
+                        date="20261002",
+                        english=False,
                         add_views_for_old_table_names=False,
                     )
 
@@ -232,18 +264,29 @@ class OpenMastrTest(unittest.TestCase):
         target = MagicMock()
         options = openmastr.read_options(self.infdb)
         options.update(tables=["EinheitenSolar"], chunksize=2)
-        fixture = pd.DataFrame([
-            unit("outside", "09185148"), unit("inside", "09185149"), unit("zero", "9185149"),
-            unit("space", " 09185149 "), unit("tabs", "\t9185149\n"), unit("unicode", "\u00a009185149\u3000"),
-            unit("partial", "09"), unit("float", "9185149.0"), unit("missing", None),
-            unit("second", "05119000"), unit("double-zero", "185149"),
-        ])
+        fixture = pd.DataFrame(
+            [
+                unit("outside", "09185148"),
+                unit("inside", "09185149"),
+                unit("zero", "9185149"),
+                unit("space", " 09185149 "),
+                unit("tabs", "\t9185149\n"),
+                unit("unicode", "\u00a009185149\u3000"),
+                unit("partial", "09"),
+                unit("float", "9185149.0"),
+                unit("missing", None),
+                unit("second", "05119000"),
+                unit("double-zero", "185149"),
+            ]
+        )
         fixture.to_sql("EinheitenSolar", source, index=False)
         expected = ["inside", "zero", "space", "tabs", "unicode", "second"]
         try:
-            with patch.object(pd.DataFrame, "to_sql", autospec=True) as write, \
-                    patch.object(pd, "read_sql", wraps=pd.read_sql) as read, \
-                    patch.object(openmastr, "transform_units", wraps=openmastr.transform_units) as transform:
+            with (
+                patch.object(pd.DataFrame, "to_sql", autospec=True) as write,
+                patch.object(pd, "read_sql", wraps=pd.read_sql) as read,
+                patch.object(openmastr, "transform_units", wraps=openmastr.transform_units) as transform,
+            ):
                 openmastr.import_units(source, target, options, ["09185149", "05119000"], 4326, self.infdb.log)
                 # Observe actual SQLite results at the pandas-to-transform boundary.
                 inputs = [call.args[0] for call in transform.call_args_list if not call.args[0].empty]
@@ -262,11 +305,16 @@ class OpenMastrTest(unittest.TestCase):
         previous_handlers, previous_level = root_log.handlers[:], root_log.level
         source = create_engine("sqlite://")
         try:
-            with tempfile.TemporaryDirectory(prefix="infdb-161-api-") as directory, \
-                    patch.dict(os.environ, {"MASTR_PROJECT_HOME_DIR": directory}), \
-                    patch("logging.StreamHandler.emit"):
-                from open_mastr import mastr
-                from open_mastr.xml_download import utils_download_bulk as bulk
+            with (
+                tempfile.TemporaryDirectory(prefix="infdb-161-api-") as directory,
+                patch.dict(os.environ, {"MASTR_PROJECT_HOME_DIR": directory}),
+                patch("logging.StreamHandler.emit"),
+            ):
+                # Pinned open-mastr 1.0.0 has no stubs or py.typed marker.
+                from open_mastr import mastr  # type: ignore[import-untyped]
+
+                # Pinned open-mastr 1.0.0 has no stubs or py.typed marker.
+                from open_mastr.xml_download import utils_download_bulk as bulk  # type: ignore[import-untyped]
 
                 def local_docs(zipped_docs_file_path, **kwargs):
                     with ZipFile(zipped_docs_file_path, "w") as archive:
@@ -274,8 +322,10 @@ class OpenMastrTest(unittest.TestCase):
                             archive.write(path, f"xsd/{path.name}")
 
                 self.options["path"]["base"] = directory
-                with patch.object(mastr, "download_documentation", side_effect=local_docs), \
-                        patch.object(mastr, "write_mastr_xml_to_database") as write:
+                with (
+                    patch.object(mastr, "download_documentation", side_effect=local_docs),
+                    patch.object(mastr, "write_mastr_xml_to_database") as write,
+                ):
                     yield directory, source, mastr, bulk, write
         finally:
             source.dispose()
@@ -319,11 +369,13 @@ class OpenMastrTest(unittest.TestCase):
             def missing_wind(path, url, tables):
                 self.write_xml_archive(path, ["EinheitenSolar", "AnlagenEegSolar", "Katalogwerte"])
 
-            with patch.object(openmastr, "create_engine", return_value=source), \
-                    patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=["09185149"]), \
-                    patch.object(bulk.requests, "get", return_value=SimpleNamespace(status_code=200)), \
-                    patch.object(bulk, "partial_download_with_unzip_http", side_effect=missing_wind), \
-                    patch.object(openmastr, "import_units") as import_units:
+            with (
+                patch.object(openmastr, "create_engine", return_value=source),
+                patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=["09185149"]),
+                patch.object(bulk.requests, "get", return_value=SimpleNamespace(status_code=200)),
+                patch.object(bulk, "partial_download_with_unzip_http", side_effect=missing_wind),
+                patch.object(openmastr, "import_units") as import_units,
+            ):
                 with self.assertRaises(SystemExit) as exited:
                     openmastr.load(self.infdb)
                 self.assertEqual(exited.exception.code, 1)
@@ -340,13 +392,20 @@ class OpenMastrTest(unittest.TestCase):
             def local_xml(path, url, tables):
                 self.write_xml_archive(path, ["EinheitenSolar", "AnlagenEegSolar", "Katalogwerte"])
 
-            with patch.object(openmastr, "create_engine", return_value=source), \
-                    patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=["09185149"]), \
-                    patch.object(bulk.requests, "get", side_effect=[
-                        SimpleNamespace(status_code=404), SimpleNamespace(status_code=200),
-                    ]) as http, \
-                    patch.object(bulk, "partial_download_with_unzip_http", side_effect=local_xml) as download, \
-                    patch.object(openmastr, "import_units") as import_units:
+            with (
+                patch.object(openmastr, "create_engine", return_value=source),
+                patch.object(openmastr.utils, "fetch_scope_ags_from_db", return_value=["09185149"]),
+                patch.object(
+                    bulk.requests,
+                    "get",
+                    side_effect=[
+                        SimpleNamespace(status_code=404),
+                        SimpleNamespace(status_code=200),
+                    ],
+                ) as http,
+                patch.object(bulk, "partial_download_with_unzip_http", side_effect=local_xml) as download,
+                patch.object(openmastr, "import_units") as import_units,
+            ):
                 with self.assertRaises(SystemExit) as exited:
                     openmastr.load(self.infdb)
                 self.assertEqual(exited.exception.code, 1)
@@ -370,8 +429,10 @@ class OpenMastrTest(unittest.TestCase):
             def local_xml(path, url, missing):
                 self.write_xml_archive(path, tables)
 
-            with patch.object(bulk.requests, "get", return_value=SimpleNamespace(status_code=200)) as http, \
-                    patch.object(bulk, "partial_download_with_unzip_http", side_effect=local_xml):
+            with (
+                patch.object(bulk.requests, "get", return_value=SimpleNamespace(status_code=200)) as http,
+                patch.object(bulk, "partial_download_with_unzip_http", side_effect=local_xml),
+            ):
                 openmastr.download_registry(options, source, self.infdb.log)
                 http.assert_called_once()
                 self.assertIn("20261002", http.call_args.args[0])
@@ -393,9 +454,11 @@ class OpenMastrTest(unittest.TestCase):
             try:
                 for propagate in (False, True):
                     upstream.propagate = propagate
-                    with self.subTest(propagate=propagate), \
-                            patch.dict(os.environ, environment), \
-                            patch.dict(sys.modules, {"open_mastr": fake_module}):
+                    with (
+                        self.subTest(propagate=propagate),
+                        patch.dict(os.environ, environment),
+                        patch.dict(sys.modules, {"open_mastr": fake_module}),
+                    ):
                         with self.assertRaisesRegex(RuntimeError, "transport"):
                             openmastr.download_registry(options, MagicMock(), self.infdb.log)
                         self.assertEqual(upstream.propagate, propagate)

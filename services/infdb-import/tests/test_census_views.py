@@ -60,8 +60,9 @@ class CensusSQLTest(unittest.TestCase):
         self.assertNotIn("DROP ", sql)
 
     def test_identifier_quoting_and_validation(self):
-        params = census_views.view_parameters('odd"schema', 'odd"table',
-                                               ["x_mp_1km", "y_mp_1km", 'odd"column'], "1km", 3035)
+        params = census_views.view_parameters(
+            'odd"schema', 'odd"table', ["x_mp_1km", "y_mp_1km", 'odd"column'], "1km", 3035
+        )
         self.assertEqual(params["source"], '"odd""schema"."odd""table"')
         self.assertIn('"odd""column"', params["columns"])
         with self.assertRaises(ValueError):
@@ -109,10 +110,14 @@ class CensusLoaderTest(unittest.TestCase):
         external.InfDB = MagicMock(return_value=self.infdb)
         with patch.dict(sys.modules, {"pyinfdb": external, "census_test_src": package}):
             self.loader = load_module("census_test_src.census2022", SERVICE / "src" / "census2022_2011.py")
-        self.dataset = {"name": "Population", "status": "active", "year": 2022,
-                        "table_name": "bevoelkerungszahl", "url": "unused"}
-        config = {"years": [2022], "resolutions": ["100m", "1km", "10km"],
-                  "prefix": "zensus", "schema": "opendata"}
+        self.dataset = {
+            "name": "Population",
+            "status": "active",
+            "year": 2022,
+            "table_name": "bevoelkerungszahl",
+            "url": "unused",
+        }
+        config = {"years": [2022], "resolutions": ["100m", "1km", "10km"], "prefix": "zensus", "schema": "opendata"}
         self.infdb.get_config_value.side_effect = lambda keys: config[keys[-1]]
         self.infdb.get_config_path.return_value = "/unused"
         self.infdb.get_db_parameters_dict.return_value = {"epsg": "25832"}
@@ -128,12 +133,13 @@ class CensusLoaderTest(unittest.TestCase):
             self.assertTrue(self.loader.process_dataset(self.dataset, "infdb-import"))
             self.assertEqual([action for action, _ in events], ["copy"] * 3 + ["publish"] + ["view"] * 3)
             self.assertTrue(all(table.startswith("census_load_") for _, table in events[:3]))
-            self.assertEqual(events[4:], [
-                ("view", f"zensus_2022_{resolution}_bevoelkerungszahl")
-                for resolution in ["100m", "1km", "10km"]
-            ])
-            self.assertEqual(create.call_args.args,
-                             (self.infdb, "opendata", "zensus_2022_10km_bevoelkerungszahl", "10km", "25832"))
+            self.assertEqual(
+                events[4:],
+                [("view", f"zensus_2022_{resolution}_bevoelkerungszahl") for resolution in ["100m", "1km", "10km"]],
+            )
+            self.assertEqual(
+                create.call_args.args, (self.infdb, "opendata", "zensus_2022_10km_bevoelkerungszahl", "10km", "25832")
+            )
 
     def test_missing_csv_and_inactive_datasets_do_not_create_views(self):
         with patch.object(census_views, "create_cell_view") as create:

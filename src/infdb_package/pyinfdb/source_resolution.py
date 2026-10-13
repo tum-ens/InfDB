@@ -4,7 +4,6 @@ import hashlib
 import math
 import re
 
-
 PROVIDER_PRIORITY = ("local", "fdw")
 
 
@@ -24,6 +23,8 @@ def temp_view_name(relation):
 
 class SourceSchema(str):
     """Connection-local schema handle for namespaced TEMP relations."""
+
+    logical_schema: str
 
     def __new__(cls, logical_schema):
         value = super().__new__(cls, "pg_temp")
@@ -51,8 +52,13 @@ def format_source_sql(sql, params):
     for key, handle in handles.items():
         marker = replacements[key]
         pattern = re.escape(marker) + r'\.(?:"((?:[^"]|"")+)"|([a-zA-Z_][a-zA-Z0-9_$]*))'
-        sql = re.sub(pattern, lambda match: handle.table(
-            match[1].replace('""', '"') if match[1] is not None else match[2].lower()), sql)
+        sql = re.sub(
+            pattern,
+            lambda match, handle=handle: handle.table(
+                match[1].replace('""', '"') if match[1] is not None else match[2].lower()
+            ),
+            sql,
+        )
         sql = sql.replace(marker, str(handle))
     return sql
 
@@ -102,17 +108,21 @@ def resolve_scopes(relation, scope, rule, usable, priority=PROVIDER_PRIORITY):
         raise ValueError(f"{relation}: a concrete scope is required for a regional relation")
     if rule.get("global", False):
         for provider in priority:
-            if (rule.get(f"{provider}_ready", True)
-                    and covers(rule.get(f"{provider}_coverage", []), "*")
-                    and all(ags in usable.get(provider, ()) for ags in scopes)):
+            if (
+                rule.get(f"{provider}_ready", True)
+                and covers(rule.get(f"{provider}_coverage", []), "*")
+                and all(ags in usable.get(provider, ()) for ags in scopes)
+            ):
                 return {provider: list(scopes)}
         raise ValueError(f"{relation}: no ready provider with confirmed global coverage")
     plan = {}
     for ags in scopes:
         for provider in priority:
-            if (rule.get(f"{provider}_ready", True)
-                    and covers(rule.get(f"{provider}_coverage", []), ags)
-                    and ags in usable.get(provider, ())):
+            if (
+                rule.get(f"{provider}_ready", True)
+                and covers(rule.get(f"{provider}_coverage", []), ags)
+                and ags in usable.get(provider, ())
+            ):
                 plan.setdefault(provider, []).append(ags)
                 break
         else:
@@ -135,25 +145,36 @@ def scope_predicate(relation, scopes, rules, schema, alias="t", boundaries=None,
             raise ValueError(f"{relation}: municipality boundaries are required")
         geom = f"{alias}.{identifier(geometry)}"
         buffer_m = rule.get("scope_buffer_m", 0)
-        if (isinstance(buffer_m, bool) or not isinstance(buffer_m, (int, float))
-                or not math.isfinite(buffer_m) or buffer_m < 0):
+        if (
+            isinstance(buffer_m, bool)
+            or not isinstance(buffer_m, (int, float))
+            or not math.isfinite(buffer_m)
+            or buffer_m < 0
+        ):
             raise ValueError(f"{relation}: scope_buffer_m must be a finite nonnegative number")
         boundary_geom = "b.geom"
         if buffer_m:
             boundary_geom = f"ST_Buffer(ST_Transform(b.geom, 3035), {buffer_m})"
-        return (f"EXISTS (SELECT 1 FROM {boundaries} b WHERE b.ags IN ({scope_values}) "
-                f"AND ST_Intersects({geom}, ST_Transform({boundary_geom}, ST_SRID({geom}))))")
+        return (
+            f"EXISTS (SELECT 1 FROM {boundaries} b WHERE b.ags IN ({scope_values}) "
+            f"AND ST_Intersects({geom}, ST_Transform({boundary_geom}, ST_SRID({geom}))))"
+        )
     reference = rule.get("scope_reference")
     if reference:
         parent = reference["relation"]
         parent_alias = alias + "s"
         is_boundary = parent in ("bkg_vg5000_gem", "opendata.bkg_vg5000_gem")
-        parent_relation = (boundaries if is_boundary and boundaries else provider_table(parent, schema))
-        predicate = (f"{parent_alias}.ags IN ({scope_values})" if is_boundary and boundaries else
-                     scope_predicate(parent, scopes, rules, schema, parent_alias, boundaries, trail + (relation,)))
-        return (f"EXISTS (SELECT 1 FROM {parent_relation} {parent_alias} WHERE "
-                f"{parent_alias}.{identifier(reference['reference_column'])} = "
-                f"{alias}.{identifier(reference['column'])} AND {predicate})")
+        parent_relation = boundaries if is_boundary and boundaries else provider_table(parent, schema)
+        predicate = (
+            f"{parent_alias}.ags IN ({scope_values})"
+            if is_boundary and boundaries
+            else scope_predicate(parent, scopes, rules, schema, parent_alias, boundaries, trail + (relation,))
+        )
+        return (
+            f"EXISTS (SELECT 1 FROM {parent_relation} {parent_alias} WHERE "
+            f"{parent_alias}.{identifier(reference['reference_column'])} = "
+            f"{alias}.{identifier(reference['column'])} AND {predicate})"
+        )
     if rule.get("global", False):
         return "TRUE"
     raise ValueError(f"{relation}: scope_column, geometry_column or scope_reference is required")
@@ -185,12 +206,15 @@ def relation_query(relation, plan, rules, schemas, columns, boundaries=None):
             if provider == "fdw" and name in rule.get("id_columns", []):
                 column = f"-{column}"
             projection.append(f"{column} AS {identifier(name)}")
-        predicate = ("TRUE" if rule.get("global", False) else
-                     scope_predicate(relation, scopes, rules, schemas[provider], boundaries=boundaries))
+        predicate = (
+            "TRUE"
+            if rule.get("global", False)
+            else scope_predicate(relation, scopes, rules, schemas[provider], boundaries=boundaries)
+        )
         if spatial_merge and queries:
-            keys = " AND ".join(f"p.{identifier(key)} IS NOT DISTINCT FROM t.{identifier(key)}"
-                                for key in rule["keys"])
+            keys = " AND ".join(f"p.{identifier(key)} IS NOT DISTINCT FROM t.{identifier(key)}" for key in rule["keys"])
             predicate += f" AND NOT EXISTS (SELECT 1 FROM ({' UNION ALL '.join(queries)}) p WHERE {keys})"
-        queries.append(f"SELECT {', '.join(projection)} FROM "
-                       f"{provider_table(relation, schemas[provider])} t WHERE {predicate}")
+        queries.append(
+            f"SELECT {', '.join(projection)} FROM {provider_table(relation, schemas[provider])} t WHERE {predicate}"
+        )
     return " UNION ALL ".join(queries)

@@ -7,13 +7,47 @@ import subprocess  # nosec B404 - LinkML conversion requires its CLI process.
 import sys
 import tempfile
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Mapping, NotRequired, Optional, TypedDict
 from urllib.parse import quote
 
 import psycopg2
 import yaml
 from dotenv import load_dotenv
 from pyinfdb.redaction import add_db_log_filter, db_command_passwords, redact_db_details, redact_db_errors
+
+
+class ColumnMetadata(TypedDict):
+    table_catalog: str
+    table_schema: str
+    table_name: str
+    column_name: str
+    data_type: str
+    is_nullable: bool
+    column_default: str | None
+    ordinal_position: int
+    id: NotRequired[str]
+
+
+class TableMetadata(TypedDict):
+    id: str
+    table_name: str
+    table_type: str
+    columns: List[ColumnMetadata]
+    primary_key: List[ColumnMetadata]
+
+
+class SchemaMetadata(TypedDict):
+    id: str
+    catalog_name: str
+    schema_name: str
+    tables: List[TableMetadata]
+
+
+class DatabaseMetadata(TypedDict, total=False):
+    id: str
+    name: str
+    schemas: List[SchemaMetadata]
+
 
 # Constants
 HERE = Path(__file__).resolve().parent
@@ -37,7 +71,7 @@ def load_env(log) -> None:
     load_dotenv(PARENT_PATH / ".env")
 
 
-def make_iri(*parts: str) -> str:
+def make_iri(*parts: object) -> str:
     """Construct an IRI by joining the base IRI with encoded parts."""
     base = BASE_IRI.rstrip("/")
     encoded_parts = [quote(str(p), safe="") for p in parts]
@@ -75,10 +109,17 @@ def get_conn(log) -> psycopg2.extensions.connection:
         )
     log.info("Connecting to database...")
     with redact_db_errors(passwords):
-        return psycopg2.connect(**params)
+        return psycopg2.connect(
+            host=params["host"],
+            port=params["port"],
+            user=params["user"],
+            password=params["password"],
+            dbname=params["dbname"],
+            connect_timeout=params["connect_timeout"],
+        )
 
 
-def _fetch_columns(cur, schema: str, table: str) -> List[Dict[str, object]]:
+def _fetch_columns(cur, schema: str, table: str) -> List[ColumnMetadata]:
     """Fetch column metadata for a given schema and table.
 
     Args:
@@ -99,7 +140,7 @@ def _fetch_columns(cur, schema: str, table: str) -> List[Dict[str, object]]:
         """,
         (schema, table),
     )
-    columns = []
+    columns: List[ColumnMetadata] = []
     for (
         table_catalog,
         table_schema,
@@ -125,7 +166,7 @@ def _fetch_columns(cur, schema: str, table: str) -> List[Dict[str, object]]:
     return columns
 
 
-def _fetch_columns_infdb(infdb_client, schema: str, table: str) -> List[Dict[str, object]]:
+def _fetch_columns_infdb(infdb_client, schema: str, table: str) -> List[ColumnMetadata]:
     """Fetch column metadata for a given schema and table.
 
     Args:
@@ -138,7 +179,7 @@ def _fetch_columns_infdb(infdb_client, schema: str, table: str) -> List[Dict[str
     """
     fetched = infdb_client.execute_query(
         """
-        SELECT table_catalog, table_schema, table_name, column_name, 
+        SELECT table_catalog, table_schema, table_name, column_name,
             data_type, is_nullable, column_default, ordinal_position
         FROM information_schema.columns
         WHERE table_schema = %s AND table_name = %s
@@ -146,7 +187,7 @@ def _fetch_columns_infdb(infdb_client, schema: str, table: str) -> List[Dict[str
         """,
         (schema, table),
     )
-    columns = []
+    columns: List[ColumnMetadata] = []
     for (
         table_catalog,
         table_schema,
@@ -172,7 +213,7 @@ def _fetch_columns_infdb(infdb_client, schema: str, table: str) -> List[Dict[str
     return columns
 
 
-def fetch_metadata(log, conn: psycopg2.extensions.connection) -> Dict[str, object]:
+def fetch_metadata(log, conn: psycopg2.extensions.connection) -> DatabaseMetadata:
     """Fetch database schema metadata.
 
     Args:
@@ -210,11 +251,11 @@ def fetch_metadata(log, conn: psycopg2.extensions.connection) -> Dict[str, objec
     )
     table_rows = cur.fetchall()
 
-    tables_by_schema: Dict[str, List[tuple]] = {}
+    tables_by_schema: Dict[str, List[tuple[str, str, str, str]]] = {}
     for table_catalog, table_schema, table_name, table_type in table_rows:
         tables_by_schema.setdefault(table_schema, []).append((table_catalog, table_schema, table_name, table_type))
 
-    schemas: Dict[str, Dict[str, object]] = {}
+    schemas: Dict[str, SchemaMetadata] = {}
     for catalog_name, schema_name in schema_rows:
         log.info(f"  Processing schema: {schema_name}")
         schema_entry = schemas.setdefault(
@@ -226,7 +267,7 @@ def fetch_metadata(log, conn: psycopg2.extensions.connection) -> Dict[str, objec
                 "tables": [],
             },
         )
-        for table_schema, table_name, table_type in tables_by_schema.get(schema_name, []):
+        for _table_catalog, table_schema, table_name, table_type in tables_by_schema.get(schema_name, []):
             # NOTE: print out tables in a schema
             # print(f"    Table: {table_name}", flush=True)
             columns = _fetch_columns(cur, table_schema, table_name)
@@ -251,7 +292,7 @@ def fetch_metadata(log, conn: psycopg2.extensions.connection) -> Dict[str, objec
             column_by_name = {c["column_name"]: c for c in columns}
             primary_key = [column_by_name[name] for name in pk_names if name in column_by_name]
 
-            table_entry = {
+            table_entry: TableMetadata = {
                 "id": make_iri("table", db_name, table_schema, table_name),
                 "table_name": table_name,
                 "table_type": table_type,
@@ -272,7 +313,7 @@ def fetch_metadata(log, conn: psycopg2.extensions.connection) -> Dict[str, objec
     }
 
 
-def fetch_metadata_infdb(log, infdb_client) -> Dict[str, object]:
+def fetch_metadata_infdb(log, infdb_client) -> DatabaseMetadata:
     """Fetch database schema metadata.
 
     Args:
@@ -283,7 +324,7 @@ def fetch_metadata_infdb(log, infdb_client) -> Dict[str, object]:
         Database metadata dictionary.
     """
     log.info("Fetching schema and table list...")
-    db_name = os.getenv("DB_NAME")
+    db_name = os.getenv("DB_NAME") or os.getenv("POSTGRES_DB") or "database"
 
     schema_rows = infdb_client.execute_query(
         """
@@ -307,11 +348,11 @@ def fetch_metadata_infdb(log, infdb_client) -> Dict[str, object]:
     )
     # table_rows = cur.fetchall()
 
-    tables_by_schema: Dict[str, List[tuple]] = {}
+    tables_by_schema: Dict[str, List[tuple[str, str, str, str]]] = {}
     for table_catalog, table_schema, table_name, table_type in table_rows:
         tables_by_schema.setdefault(table_schema, []).append((table_catalog, table_schema, table_name, table_type))
 
-    schemas: Dict[str, Dict[str, object]] = {}
+    schemas: Dict[str, SchemaMetadata] = {}
     for catalog_name, schema_name in schema_rows:
         log.info(f"  Processing schema: {schema_name}")
         schema_entry = schemas.setdefault(
@@ -323,7 +364,7 @@ def fetch_metadata_infdb(log, infdb_client) -> Dict[str, object]:
                 "tables": [],
             },
         )
-        for table_schema, table_name, table_type in tables_by_schema.get(schema_name, []):
+        for _table_catalog, table_schema, table_name, table_type in tables_by_schema.get(schema_name, []):
             # NOTE: print out tables in a schema
             # print(f"    Table: {table_name}", flush=True)
             columns = _fetch_columns_infdb(infdb_client, table_schema, table_name)
@@ -348,7 +389,7 @@ def fetch_metadata_infdb(log, infdb_client) -> Dict[str, object]:
             column_by_name = {c["column_name"]: c for c in columns}
             primary_key = [column_by_name[name] for name in pk_names if name in column_by_name]
 
-            table_entry = {
+            table_entry: TableMetadata = {
                 "id": make_iri("table", db_name, table_schema, table_name),
                 "table_name": table_name,
                 "table_type": table_type,
@@ -367,7 +408,7 @@ def fetch_metadata_infdb(log, infdb_client) -> Dict[str, object]:
     }
 
 
-def print_available_schemas(log, metadata: Dict[str, object]) -> List[str]:
+def print_available_schemas(log, metadata: DatabaseMetadata) -> List[str]:
     """Print available schemas from the metadata.
 
     Args:
@@ -377,7 +418,7 @@ def print_available_schemas(log, metadata: Dict[str, object]) -> List[str]:
     Returns:
         List of schema names.
     """
-    schemas = [s.get("schema_name") for s in metadata.get("schemas", [])]
+    schemas = [s["schema_name"] for s in metadata.get("schemas", [])]
     if not schemas:
         log.error("No user schemas found in the database; nothing to export.")
         return []
@@ -409,7 +450,7 @@ def prompt_schema_selection(log, available: List[str]) -> Optional[List[str]]:
     return parts or None
 
 
-def filter_schemas(metadata: Dict[str, object], schemas: Optional[List[str]]) -> Dict[str, object]:
+def filter_schemas(metadata: DatabaseMetadata, schemas: Optional[List[str]]) -> DatabaseMetadata:
     """Filter metadata to include only specified schemas.
 
     Args:
@@ -422,11 +463,11 @@ def filter_schemas(metadata: Dict[str, object], schemas: Optional[List[str]]) ->
     if not schemas:
         return metadata
     wanted = {s.strip() for s in schemas if s.strip()}
-    filtered = [s for s in metadata.get("schemas", []) if s.get("schema_name") in wanted]
+    filtered = [s for s in metadata.get("schemas", []) if s["schema_name"] in wanted]
     return {**metadata, "schemas": filtered}
 
 
-def write_metadata_file(log, data: Dict[str, object], path: Path, quiet: bool = False) -> None:
+def write_metadata_file(log, data: Mapping[str, object], path: Path, quiet: bool = False) -> None:
     """Write metadata to a JSON file.
 
     Args:
@@ -441,7 +482,7 @@ def write_metadata_file(log, data: Dict[str, object], path: Path, quiet: bool = 
         log.info(f"✅ Saved LinkML-shaped metadata to {path}")
 
 
-def write_metadata_yaml(log, data: Dict[str, object], path: Path) -> None:
+def write_metadata_yaml(log, data: Mapping[str, object], path: Path) -> None:
     """Write metadata to a YAML file.
 
     Args:
@@ -454,7 +495,7 @@ def write_metadata_yaml(log, data: Dict[str, object], path: Path) -> None:
     log.info(f"✅ Saved LinkML-shaped metadata to {path}")
 
 
-def wrap_database(metadata: Dict[str, object]) -> Dict[str, object]:
+def wrap_database(metadata: DatabaseMetadata) -> Dict[str, DatabaseMetadata]:
     """Wrap metadata in a top-level 'Database' key.
 
     Args:
@@ -564,7 +605,7 @@ def run(log) -> int:
         log.info("Filtering to selected schemas...")
     metadata = filter_schemas(metadata, chosen)
 
-    selected_schemas = [s.get("schema_name") for s in metadata.get("schemas", [])]
+    selected_schemas = [s["schema_name"] for s in metadata.get("schemas", [])]
     log.info(selected_schemas)
     if chosen and not selected_schemas:
         log.error(f"No matching schemas found for: {', '.join(chosen)}")
@@ -643,7 +684,7 @@ def run_with_infdb(infdb_client, log) -> int:
         log.info("Filtering to selected schemas...")
     metadata = filter_schemas(metadata, chosen)
 
-    selected_schemas = [s.get("schema_name") for s in metadata.get("schemas", [])]
+    selected_schemas = [s["schema_name"] for s in metadata.get("schemas", [])]
     log.info(selected_schemas)
     if chosen and not selected_schemas:
         log.error(f"No matching schemas found for: {', '.join(chosen)}")
@@ -685,4 +726,4 @@ def run_with_infdb(infdb_client, log) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(run())
+    sys.exit(run(log))

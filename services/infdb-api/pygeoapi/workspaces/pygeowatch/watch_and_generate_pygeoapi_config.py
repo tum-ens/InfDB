@@ -5,13 +5,14 @@ from collections import defaultdict
 from typing import Any, Dict, List, Optional, Tuple
 
 import psycopg
-import yaml
-from pyinfdb import InfDB
-from pyinfdb.redaction import add_db_log_filter
+
 # from infdb.utils import atomic_write_yaml, build_dsn_from_env, read_env
-import utils # import atomic_write_yaml, build_dsn_from_env, read_env
+import utils  # import atomic_write_yaml, build_dsn_from_env, read_env
+import yaml
 from psycopg import sql
 from psycopg.rows import dict_row
+from pyinfdb import InfDB
+from pyinfdb.redaction import add_db_log_filter
 
 # =========================
 # ===== Module Constants ===
@@ -112,6 +113,7 @@ DB_DSN: str = utils.build_dsn_from_env(
 # =========================
 # ======= IO helpers ======
 # =========================
+
 
 def atomic_write_yaml(data: Any, output_path: str, file_mode: str | None = None, dir_mode: str | None = None) -> str:
     """

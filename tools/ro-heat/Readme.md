@@ -117,7 +117,7 @@ are still calculated in that adapter for each process.
 From the root project folder you can start the processor by executing these commands via bash:
 ```bash
     # on linux and macos
-    docker compose -f tools/ro-heat/compose.yml up 
+    docker compose -f tools/ro-heat/compose.yml up
 
     # on windows
 ```

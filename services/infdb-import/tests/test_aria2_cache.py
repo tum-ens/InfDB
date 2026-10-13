@@ -24,10 +24,20 @@ def helpers_from_source():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     tree = ast.parse(path.read_text())
-    tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
-                 and node.name in ("download_aria2c", "download_aria2c_many", "_aria2_targets")]
-    namespace = dict(Path=Path, List=typing.List, InfDB=object, urlparse=urlparse, unquote=unquote,
-                     download_targets=module.download_targets)
+    tree.body = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name in ("download_aria2c", "download_aria2c_many", "_aria2_targets")
+    ]
+    namespace = dict(
+        Path=Path,
+        List=typing.List,
+        InfDB=object,
+        urlparse=urlparse,
+        unquote=unquote,
+        download_targets=module.download_targets,
+    )
     exec(compile(tree, str(path), "exec"), namespace)
     return namespace, module
 
@@ -70,8 +80,11 @@ class Aria2CacheTest(unittest.TestCase):
                     test.requests.append(dict(self.headers))
                     time.sleep(resource.get("delay", 0))
                 modified_since = self.headers.get("If-Modified-Since")
-                if status == 200 and modified is not None and modified_since and (
-                    email.utils.parsedate_to_datetime(modified_since).timestamp() >= modified
+                if (
+                    status == 200
+                    and modified is not None
+                    and modified_since
+                    and (email.utils.parsedate_to_datetime(modified_since).timestamp() >= modified)
                 ):
                     test.events.append(("HEAD" if head else "GET", self.path, dict(self.headers), 304))
                     self.send_response(304)
@@ -105,8 +118,14 @@ class Aria2CacheTest(unittest.TestCase):
     def download(self, many=True, continue_download=True):
         name = "download_aria2c_many" if many else "download_aria2c"
         source = [self.url] if many else self.url
-        self.helpers[name](MagicMock(), source, self.directory, connections=1,
-                           max_connection_per_server=1, continue_download=continue_download)
+        self.helpers[name](
+            MagicMock(),
+            source,
+            self.directory,
+            connections=1,
+            max_connection_per_server=1,
+            continue_download=continue_download,
+        )
 
     def check_changed(self, old, many):
         target = self.directory / "tile.gml"
@@ -165,7 +184,11 @@ class Aria2CacheTest(unittest.TestCase):
     def download_named(self, names, *, allow_missing=False):
         urls = [self.url.rsplit("/", 1)[0] + "/" + name for name in names]
         self.helpers["download_aria2c_many"](
-            MagicMock(), urls, self.directory, connections=1, max_connection_per_server=1,
+            MagicMock(),
+            urls,
+            self.directory,
+            connections=1,
+            max_connection_per_server=1,
             allow_missing=allow_missing,
         )
 
@@ -232,9 +255,18 @@ class Aria2CacheTest(unittest.TestCase):
         ready, start = context.Queue(), context.Event()
         self.resources["/one.gml"] = {"delay": 0.3}
         self.resources["/two.gml"] = {"delay": 0.3}
-        processes = [context.Process(target=simultaneous_download, args=(
-            self.url.rsplit("/", 1)[0] + "/" + name, self.directory, ready, start,
-        )) for name in ("one.gml", "two.gml")]
+        processes = [
+            context.Process(
+                target=simultaneous_download,
+                args=(
+                    self.url.rsplit("/", 1)[0] + "/" + name,
+                    self.directory,
+                    ready,
+                    start,
+                ),
+            )
+            for name in ("one.gml", "two.gml")
+        ]
         try:
             for process in processes:
                 process.start()

@@ -3,15 +3,14 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple, cast
 
+import pandas as pd
 import psycopg2
 import sqlalchemy
 from psycopg2 import OperationalError
-import pandas as pd
 
 from .config import InfdbConfig
-from .source_resolution import format_source_sql
-
 from .redaction import add_db_log_filter, redact_db_details, redact_db_errors
+from .source_resolution import format_source_sql
 
 # ============================== Constants ==============================
 DB_URL_TEMPLATE: str = "postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
@@ -214,12 +213,12 @@ class InfdbClient:
             A dictionary of database parameters.
         """
         return dict(self.db_params)
-    
+
     def get_pandas(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> Any:
         """Helper method to read SQL query results into a pandas DataFrame."""
         if format_params:
             sql = format_source_sql(sql, format_params)
-        
+
         connection = cast(Any, self.conn) if getattr(self, "_source_views_active", False) else self.get_db_engine()
         with redact_db_errors(self._passwords):
             return pd.read_sql(sql, connection)
@@ -228,5 +227,5 @@ class InfdbClient:
         """Helper method to read SQL query files results into a pandas DataFrame."""
         with open(path, "r", encoding="utf-8") as file:
             sql_content = file.read()
-        
+
         return self.get_pandas(sql_content, format_params=format_params)

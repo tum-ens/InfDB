@@ -7,7 +7,6 @@ import traceback
 from contextlib import contextmanager
 from urllib.parse import quote, quote_plus, unquote
 
-
 REDACTED = "***"
 _PASSWORD_KEY = re.compile(r"(?:^|_)(?:password|passwd|pwd)$", re.IGNORECASE)
 _DB_URL = re.compile(r"(postgres(?:ql)?(?:\+[\w]+)?://[^\s/:]+:)([^\s]*)(@)", re.IGNORECASE)
@@ -27,8 +26,16 @@ def redact_db_text(value, passwords=()):
     for password in passwords:
         if password:
             password = str(password)
-            variants.update((password, repr(password)[1:-1], password.replace("'", "''"),
-                             shlex.quote(password), quote(password, safe=""), quote_plus(password, safe="")))
+            variants.update(
+                (
+                    password,
+                    repr(password)[1:-1],
+                    password.replace("'", "''"),
+                    shlex.quote(password),
+                    quote(password, safe=""),
+                    quote_plus(password, safe=""),
+                )
+            )
     for password in sorted(variants, key=len, reverse=True):
         text = text.replace(password, REDACTED)
     text = _DB_URL.sub(lambda match: match[1] + REDACTED + match[3], text)
@@ -38,8 +45,10 @@ def redact_db_text(value, passwords=()):
 def redact_db_details(value, passwords=()):
     """Return a diagnostic copy; retain the caller's connection parameters."""
     if isinstance(value, dict):
-        return {key: REDACTED if _PASSWORD_KEY.search(str(key)) else redact_db_details(item, passwords)
-                for key, item in value.items()}
+        return {
+            key: REDACTED if _PASSWORD_KEY.search(str(key)) else redact_db_details(item, passwords)
+            for key, item in value.items()
+        }
     if isinstance(value, (list, tuple)):
         items = [redact_db_details(item, passwords) for item in value]
         # citydb uses -p for a password; psql/pg_dump use it for a port.
@@ -96,8 +105,7 @@ class _DBLogFilter(logging.Filter):
 def add_db_log_filter(log, passwords=(), *, shared_filter=None):
     """Share known values with handlers, which also see propagated child records."""
     if shared_filter is None:
-        shared_filter = next((item for item in log.filters if isinstance(item, _DBLogFilter)),
-                             _DBLogFilter())
+        shared_filter = next((item for item in log.filters if isinstance(item, _DBLogFilter)), _DBLogFilter())
     shared_filter.passwords.update(password for password in passwords if password)
     targets = [log] + (log.handlers if isinstance(log, logging.Logger) else [])
     for target in targets:

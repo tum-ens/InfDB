@@ -11,7 +11,6 @@ import yaml
 from pyinfdb.dependencies import Binding, DependencyError
 from pyinfdb.source_resolution import SourceSchema, format_source_sql
 
-
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools/infdb-basedata-buildings"
 
@@ -19,6 +18,7 @@ TOOL = ROOT / "tools/infdb-basedata-buildings"
 @pytest.mark.parametrize("optional_available", [False, True])
 def test_buildings_entrypoint_formats_current_mixed_use_with_resolved_inputs(optional_available):
     spec = importlib.util.spec_from_file_location("rebased_buildings", TOOL / "main.py")
+    assert spec is not None and spec.loader is not None
     pipeline = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pipeline)
     config = yaml.safe_load((TOOL / "configs/config-infdb-basedata-buildings.yml").read_text())
@@ -54,9 +54,14 @@ def test_buildings_entrypoint_formats_current_mixed_use_with_resolved_inputs(opt
     db.execute_sql_files.side_effect = execute
     with patch.object(pipeline, "InfDB", return_value=infdb):
         # preflight resolves its probe in the dependencies module.
-        with patch("pyinfdb.dependencies.probe", probe), patch.object(pipeline.os, "listdir", lambda _: sorted(
-            path.name for path in (TOOL / "sql/buildings_sql").glob("*.sql")
-        )):
+        with (
+            patch("pyinfdb.dependencies.probe", probe),
+            patch.object(
+                pipeline.os,
+                "listdir",
+                lambda _: sorted(path.name for path in (TOOL / "sql/buildings_sql").glob("*.sql")),
+            ),
+        ):
             pipeline.main()
 
     assert rendered
@@ -80,15 +85,63 @@ def test_mixed_buildings_receive_default_type_and_reach_heat_input():
     default_assignment = sql.split(";", 1)[0].replace("UPDATE temp_buildings b", "UPDATE temp_buildings AS b")
     with sqlite3.connect(":memory:") as db:
         db.execute("CREATE TABLE temp_buildings (building_use TEXT, building_type TEXT)")
-        db.executemany("INSERT INTO temp_buildings VALUES (?, ?)", [
-            ("Residential", None), ("Mixed", None), ("Commercial", None), ("Mixed", "SFH"),
-        ])
+        db.executemany(
+            "INSERT INTO temp_buildings VALUES (?, ?)",
+            [
+                ("Residential", None),
+                ("Mixed", None),
+                ("Commercial", None),
+                ("Mixed", "SFH"),
+            ],
+        )
         db.execute(default_assignment)
         assert db.execute("SELECT building_use, building_type FROM temp_buildings").fetchall() == [
-            ("Residential", "AB"), ("Mixed", "AB"), ("Commercial", None), ("Mixed", "SFH"),
+            ("Residential", "AB"),
+            ("Mixed", "AB"),
+            ("Commercial", None),
+            ("Mixed", "SFH"),
         ]
         # The heat input's actual final filter must retain the typed Mixed rows.
         heat_sql = (ROOT / "tools/ro-heat/sql/01_get_building_surface_data.sql").read_text()
-        where = heat_sql[heat_sql.rindex("WHERE "):heat_sql.rindex("ORDER BY")].format(ags="09185149")
+        where = heat_sql[heat_sql.rindex("WHERE ") : heat_sql.rindex("ORDER BY")].format(ags="09185149")
         db.execute("ALTER TABLE temp_buildings ADD COLUMN gemeindeschluessel TEXT DEFAULT '09185149'")
         assert db.execute("SELECT count(*) FROM temp_buildings b " + where).fetchone()[0] == 3
+
+
+@pytest.mark.parametrize(
+    "override,match",
+    [
+        ({"non_residential_indicators": ["misspelled_indicator"]}, "indicator"),
+        ({"non_residential_indicators": "osm_nonresidential"}, "indicator"),
+        ({"max_false_positive_rate": float("nan")}, "finite"),
+        ({"max_false_positive_rate": 1.1}, "between"),
+        ({"share": {"min_residential_share": 0.9, "max_residential_share": 0.2}}, "shares"),
+        ({"share": {"min_residential_share": 0}}, "shares"),
+        ({"share": {"pedestrian_buffer_m": -1}}, "nonnegative"),
+    ],
+)
+def test_invalid_mixed_use_configuration_fails_before_sql(override, match):
+    spec = importlib.util.spec_from_file_location("mixed_config_main", TOOL / "main.py")
+    assert spec is not None and spec.loader is not None
+    pipeline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pipeline)
+    config = yaml.safe_load((TOOL / "configs/config-infdb-basedata-buildings.yml").read_text())
+    mixed = config["infdb-basedata-buildings"]["mixed_use"]
+    share = override.get("share", {})
+    mixed.update({key: value for key, value in override.items() if key != "share"})
+    mixed["share"].update(share)
+    with pytest.raises(ValueError, match=match):
+        pipeline.mixed_use_format_params(mixed)
+
+
+def test_configured_exclusions_reach_sql_and_allow_empty_list():
+    spec = importlib.util.spec_from_file_location("mixed_config_forwarding", TOOL / "main.py")
+    assert spec is not None and spec.loader is not None
+    pipeline = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pipeline)
+    config = yaml.safe_load((TOOL / "configs/config-infdb-basedata-buildings.yml").read_text())
+    mixed = config["infdb-basedata-buildings"]["mixed_use"]
+    mixed["non_residential_indicators"] = ["osm_nonresidential"]
+    assert pipeline.mixed_use_format_params(mixed)["mu_non_residential_indicators"] == "'osm_nonresidential'"
+    mixed["non_residential_indicators"] = []
+    assert pipeline.mixed_use_format_params(mixed)["mu_non_residential_indicators"] == ""

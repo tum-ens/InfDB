@@ -49,7 +49,7 @@ SELECT
     ROUND(sl.street_length::numeric, {output_decimal_places}),
     -- Calculate linear heat density (heat demand per meter of street)
     ROUND((CASE WHEN sl.street_length > 0
-        THEN COALESCE(shd.total_heat_demand, 0) / sl.street_length 
+        THEN COALESCE(shd.total_heat_demand, 0) / sl.street_length
         ELSE 0 END)::numeric, {output_decimal_places}),
     '{ags}',
     v_changelog_id

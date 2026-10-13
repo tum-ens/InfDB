@@ -4,10 +4,21 @@ from pyinfdb.dependencies import DependencyError, Input, preflight, quote_identi
 
 # BKG executes first; only scoped consumers need its boundaries. Keys match
 # sources.<key>.status, including the hyphenated keys used inside the loaders.
-SCOPED_SOURCES = frozenset({
-    "plz", "basemap", "zensus_2022", "openmeteo", "kwp-nrw", "kwp-nrw-oberhausen",
-    "gebaeude-neuburg", "waermeatlas-hessen-bensheim", "nrw-opencloud", "opendata_bavaria", "osm",
-})
+SCOPED_SOURCES = frozenset(
+    {
+        "plz",
+        "basemap",
+        "zensus_2022",
+        "openmeteo",
+        "kwp-nrw",
+        "kwp-nrw-oberhausen",
+        "gebaeude-neuburg",
+        "waermeatlas-hessen-bensheim",
+        "nrw-opencloud",
+        "opendata_bavaria",
+        "osm",
+    }
+)
 
 
 def preflight_import(infdb, source):
@@ -30,19 +41,34 @@ def preflight_import(infdb, source):
     # Probe the same resolved boundary relation used by scope helpers.
     with infdb.connect() as db:
         schema = db.prepare_source_views(["bkg_vg5000_gem"], None)
-        return preflight(infdb, [Input(
-            "scope_boundaries", "opendata", "bkg_vg5000_gem", ("ags", "geom"),
-            scope_column="ags", patterns=patterns, non_null=("geom",),
-        )], db=db, schema_bindings={"opendata": schema})
+        return preflight(
+            infdb,
+            [
+                Input(
+                    "scope_boundaries",
+                    "opendata",
+                    "bkg_vg5000_gem",
+                    ("ags", "geom"),
+                    scope_column="ags",
+                    patterns=patterns,
+                    non_null=("geom",),
+                )
+            ],
+            db=db,
+            schema_bindings={"opendata": schema},
+        )
 
 
 def preflight_lod2_derivation(infdb):
-    return preflight(infdb, [
-        Input("citydb_features", "citydb", "feature", ("id", "objectid", "objectclass_id")),
-        Input("citydb_properties", "citydb", "property", ("feature_id", "name", "val_feature_id")),
-        Input("citydb_geometry", "citydb", "geometry_data", ("feature_id", "geometry")),
-        Input("citydb_addresses", "citydb", "address", ("id",), nonempty=False),
-    ])
+    return preflight(
+        infdb,
+        [
+            Input("citydb_features", "citydb", "feature", ("id", "objectid", "objectclass_id")),
+            Input("citydb_properties", "citydb", "property", ("feature_id", "name", "val_feature_id")),
+            Input("citydb_geometry", "citydb", "geometry_data", ("feature_id", "geometry")),
+            Input("citydb_addresses", "citydb", "address", ("id",), nonempty=False),
+        ],
+    )
 
 
 def check_lod2_output_schema(infdb):
@@ -57,7 +83,12 @@ def check_lod2_output_schema(infdb):
 
 def check_lod2_outputs(infdb):
     schema = infdb.get_config_value([infdb.get_toolname(), "sources", "lod2", "schema"])
-    return preflight(infdb, [
-        Input("lod2_buildings", schema, "building_view", ("objectid", "geometry"), non_null=("geometry",)),
-        Input("lod2_surfaces", schema, "building_surface", ("building_objectid", "geometry"), non_null=("geometry",)),
-    ])
+    return preflight(
+        infdb,
+        [
+            Input("lod2_buildings", schema, "building_view", ("objectid", "geometry"), non_null=("geometry",)),
+            Input(
+                "lod2_surfaces", schema, "building_surface", ("building_objectid", "geometry"), non_null=("geometry",)
+            ),
+        ],
+    )

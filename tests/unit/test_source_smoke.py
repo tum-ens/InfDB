@@ -17,16 +17,19 @@ A = "09185149"
 DEPENDENCIES = ("psycopg2", "sqlalchemy", "pandas", "yaml")
 
 
-@unittest.skipUnless(all(importlib.util.find_spec(name) for name in DEPENDENCIES),
-                     "requires the installed PyInfDB dependencies")
+@unittest.skipUnless(
+    all(importlib.util.find_spec(name) for name in DEPENDENCIES), "requires the installed PyInfDB dependencies"
+)
 class SourceSmokeTest(unittest.TestCase):
     def test_real_client_pandas_preserves_temp_session_and_default_engine(self):
         with patch.object(sys, "path", [str(ROOT / "src/infdb_package"), *sys.path]):
             client = importlib.import_module("pyinfdb.client")
         connection, config, engine = MagicMock(), MagicMock(), MagicMock()
-        with patch.object(client.psycopg2, "connect", return_value=connection), \
-                patch.object(client.pd, "read_sql") as read_sql, \
-                patch.object(client.InfdbClient, "get_db_engine", return_value=engine) as get_engine:
+        with (
+            patch.object(client.psycopg2, "connect", return_value=connection),
+            patch.object(client.pd, "read_sql") as read_sql,
+            patch.object(client.InfdbClient, "get_db_engine", return_value=engine) as get_engine,
+        ):
             with client.InfdbClient(config, logging.getLogger(__name__)) as db:
                 db.get_pandas("SELECT 1")
                 read_sql.assert_called_once_with("SELECT 1", engine)
@@ -39,8 +42,9 @@ class SourceSmokeTest(unittest.TestCase):
         connection.close.assert_called_once_with()
 
     def test_real_package_client_initialization_and_ways_entrypoint(self):
-        saved = {name: module for name, module in sys.modules.items()
-                 if name == "pyinfdb" or name.startswith("pyinfdb.")}
+        saved = {
+            name: module for name, module in sys.modules.items() if name == "pyinfdb" or name.startswith("pyinfdb.")
+        }
         for name in saved:
             del sys.modules[name]
         self.addCleanup(self.restore_modules, saved)
@@ -50,12 +54,26 @@ class SourceSmokeTest(unittest.TestCase):
             logger = importlib.import_module("pyinfdb.logger")
             yaml = importlib.import_module("yaml")
             spec = importlib.util.spec_from_file_location(
-                "ways_source_smoke", ROOT / "tools/infdb-basedata-ways/main.py")
+                "ways_source_smoke", ROOT / "tools/infdb-basedata-ways/main.py"
+            )
+            import types
+
+            tool_src = types.ModuleType("src")
+            tool_src.__path__ = [str(ROOT / "tools/infdb-basedata-ways/src")]
+            self.addCleanup(
+                self.restore_modules,
+                {name: module for name, module in sys.modules.items() if name == "src" or name.startswith("src.")},
+            )
+            for name in list(sys.modules):
+                if name == "src" or name.startswith("src."):
+                    del sys.modules[name]
+            sys.modules["src"] = tool_src
             ways = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(ways)
             self.assertIs(ways.InfDB, pyinfdb.InfDB)
             spec = importlib.util.spec_from_file_location(
-                "timedata_source_smoke", ROOT / "tools/ro-heat/src/timedata.py")
+                "timedata_source_smoke", ROOT / "tools/ro-heat/src/timedata.py"
+            )
             timedata = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(timedata)
             self.assertIs(timedata.identifier, importlib.import_module("pyinfdb.source_resolution").identifier)
@@ -65,8 +83,10 @@ class SourceSmokeTest(unittest.TestCase):
             queries = []
             options = {
                 "schemas": {"local": "opendata", "fdw": "opendata_fdw"},
-                "relations": {name: {"global": True, "local_coverage": ["*"]}
-                              for name in ("basemap_verkehrslinie", "bkg_vg5000_gem", "postcodes_germany")},
+                "relations": {
+                    name: {"global": True, "local_coverage": ["*"]}
+                    for name in ("basemap_verkehrslinie", "bkg_vg5000_gem", "postcodes_germany")
+                },
             }
 
             def execute(sql, params=None):
@@ -87,10 +107,18 @@ class SourceSmokeTest(unittest.TestCase):
             with tempfile.TemporaryDirectory(prefix="infdb-source-smoke-") as directory:
                 directory = Path(directory)
                 (directory / "configs").mkdir()
-                config = yaml.safe_load((ROOT / "tools/infdb-basedata-ways/configs/config-infdb-basedata-ways.yml").read_text())
+                config = yaml.safe_load(
+                    (ROOT / "tools/infdb-basedata-ways/configs/config-infdb-basedata-ways.yml").read_text()
+                )
                 config["infdb-basedata-ways"]["logging"]["path"] = str(directory / "ways.log")
-                params = {"host": "dummy", "exposed_port": "5432", "db": "dummy",
-                          "user": "dummy", "password": "dummy", "epsg": 3035}
+                params = {
+                    "host": "dummy",
+                    "exposed_port": "5432",
+                    "db": "dummy",
+                    "user": "dummy",
+                    "password": "dummy",
+                    "epsg": 3035,
+                }
                 config["infdb-basedata-ways"]["hosts"]["postgres"] = params
                 (directory / "configs/config-infdb-basedata-ways.yml").write_text(yaml.safe_dump(config))
                 shutil.copytree(ROOT / "tools/infdb-basedata-ways/sql", directory / "sql")
@@ -101,13 +129,17 @@ class SourceSmokeTest(unittest.TestCase):
                 original_handlers, original_level = root_logger.handlers[:], root_logger.level
                 try:
                     os.chdir(directory)
-                    with patch.dict(os.environ, environment), \
-                            patch.object(client.psycopg2, "connect", return_value=connection) as connect, \
-                            patch.object(logger.multiprocessing, "Queue", side_effect=queue.Queue), \
-                            patch.object(logger, "QueueListener"):
+                    with (
+                        patch.dict(os.environ, environment),
+                        patch.object(client.psycopg2, "connect", return_value=connection) as connect,
+                        patch.object(logger.multiprocessing, "Queue", side_effect=queue.Queue),
+                        patch.object(logger, "QueueListener"),
+                        patch.object(ways, "preflight_tool"),
+                    ):
                         ways.main()
-                    connect.assert_called_once_with(host="dummy", port="5432", database="dummy",
-                                                    user="dummy", password="dummy")
+                    connect.assert_called_once_with(
+                        host="dummy", port="5432", database="dummy", user="dummy", password="dummy"
+                    )
                     connection.cursor.assert_called_once_with()
                     self.assertIs(connection.autocommit, True)
                     self.assertTrue(connection.close.called)
@@ -125,8 +157,9 @@ class SourceSmokeTest(unittest.TestCase):
                     root_logger.setLevel(original_level)
 
     def test_real_fdw_module_and_client_roll_back_failed_reconfiguration(self):
-        saved = {name: module for name, module in sys.modules.items()
-                 if name == "pyinfdb" or name.startswith("pyinfdb.")}
+        saved = {
+            name: module for name, module in sys.modules.items() if name == "pyinfdb" or name.startswith("pyinfdb.")
+        }
         for name in saved:
             del sys.modules[name]
         self.addCleanup(self.restore_modules, saved)
@@ -134,7 +167,8 @@ class SourceSmokeTest(unittest.TestCase):
             pyinfdb = importlib.import_module("pyinfdb")
             client = importlib.import_module("pyinfdb.client")
             spec = importlib.util.spec_from_file_location(
-                "fdw_source_smoke", ROOT / "services/infdb-import/src/infdb_fdw_setup.py")
+                "fdw_source_smoke", ROOT / "services/infdb-import/src/infdb_fdw_setup.py"
+            )
             fdw = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(fdw)
             self.assertIs(fdw.InfDB, pyinfdb.InfDB)
@@ -147,10 +181,11 @@ class SourceSmokeTest(unittest.TestCase):
             config.get_db_parameters.return_value = {}
             infdb = MagicMock()
             infdb.get_config_value.return_value = {
-                "central_db": {"host": "dummy", "port": 5432, "db": "dummy",
-                               "user": "dummy", "password": "dummy"},
-                "foreign_schemas": [{"foreign_schema": schema, "local_schema": schema + "_fdw"}
-                                    for schema in ("opendata", "basedata", "citydb")],
+                "central_db": {"host": "dummy", "port": 5432, "db": "dummy", "user": "dummy", "password": "dummy"},
+                "foreign_schemas": [
+                    {"foreign_schema": schema, "local_schema": schema + "_fdw"}
+                    for schema in ("opendata", "basedata", "citydb")
+                ],
             }
             statements = []
 
@@ -177,14 +212,14 @@ class SourceSmokeTest(unittest.TestCase):
             connection.commit.assert_called_once_with()
             self.assertIs(connection.autocommit, True)
             imports = [i for i, sql in enumerate(statements) if "IMPORT FOREIGN SCHEMA" in sql]
-            publication = next(i for i, sql in enumerate(statements)
-                               if "INSERT INTO public.infdb_source_config" in sql)
+            publication = next(i for i, sql in enumerate(statements) if "INSERT INTO public.infdb_source_config" in sql)
             self.assertEqual(len(imports), 3)
             self.assertGreater(publication, max(imports))
 
     def test_real_client_formats_same_named_inputs_for_sql_and_pandas(self):
-        saved = {name: module for name, module in sys.modules.items()
-                 if name == "pyinfdb" or name.startswith("pyinfdb.")}
+        saved = {
+            name: module for name, module in sys.modules.items() if name == "pyinfdb" or name.startswith("pyinfdb.")
+        }
         for name in saved:
             del sys.modules[name]
         self.addCleanup(self.restore_modules, saved)
@@ -192,8 +227,7 @@ class SourceSmokeTest(unittest.TestCase):
             client = importlib.import_module("pyinfdb.client")
             sources = importlib.import_module("pyinfdb.source_resolution")
             options = {
-                "providers": {source: {"local": source, "fdw": source + "_fdw"}
-                              for source in ("roads", "basedata")},
+                "providers": {source: {"local": source, "fdw": source + "_fdw"} for source in ("roads", "basedata")},
             }
             connection, cursor = MagicMock(), MagicMock()
             connection.cursor.return_value = cursor
@@ -221,11 +255,19 @@ class SourceSmokeTest(unittest.TestCase):
                     streets = db.prepare_source_views(["objects"], A, "roads")
                     buildings = db.prepare_source_views(["objects"], A, "basedata")
                     self.assertIsInstance(buildings, sources.SourceSchema)
-                    params = {"streets_schema": streets, "buildings_schema": buildings,
-                              "streets_table": "objects", "buildings_table": "objects",
-                              "streets_id_expr": "s.id", "buildings_id_expr": "b.id",
-                              "streets_geom": "geom", "buildings_geom": "geom", "ags": A,
-                              "output_schema": "output", "output_table": "assignments"}
+                    params = {
+                        "streets_schema": streets,
+                        "buildings_schema": buildings,
+                        "streets_table": "objects",
+                        "buildings_table": "objects",
+                        "streets_id_expr": "s.id",
+                        "buildings_id_expr": "b.id",
+                        "streets_geom": "geom",
+                        "buildings_geom": "geom",
+                        "ags": A,
+                        "output_schema": "output",
+                        "output_table": "assignments",
+                    }
                     with tempfile.TemporaryDirectory(prefix="infdb-namespace-smoke-") as directory:
                         path = Path(directory) / "assignments.sql"
                         shutil.copyfile(ROOT / "tools/buildings-to-street/sql/01_buildings_to_street.sql", path)
@@ -236,9 +278,16 @@ class SourceSmokeTest(unittest.TestCase):
                         with patch.object(client.pd, "read_sql") as read:
                             db.get_pandas_sqlfile(str(path), params)
                             read.assert_called_once_with(sql, connection)
-                    names = [sql.split(" AS ")[0] for sql in statements if sql.startswith("CREATE OR REPLACE TEMP VIEW")]
-                    self.assertEqual(names, ['CREATE OR REPLACE TEMP VIEW "roads.objects"',
-                                             'CREATE OR REPLACE TEMP VIEW "basedata.objects"'])
+                    names = [
+                        sql.split(" AS ")[0] for sql in statements if sql.startswith("CREATE OR REPLACE TEMP VIEW")
+                    ]
+                    self.assertEqual(
+                        names,
+                        [
+                            'CREATE OR REPLACE TEMP VIEW "roads.objects"',
+                            'CREATE OR REPLACE TEMP VIEW "basedata.objects"',
+                        ],
+                    )
 
     @staticmethod
     def restore_modules(saved):

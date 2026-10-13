@@ -13,6 +13,8 @@ package = types.ModuleType("source_test_package")
 package.__path__ = [str(PACKAGE_PATH)]
 sys.modules[package.__name__] = package
 spec = importlib.util.spec_from_file_location("source_test_package.source_views", PACKAGE_PATH / "source_views.py")
+if spec is None or spec.loader is None:
+    raise ImportError("Repository test module could not be loaded")
 views = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(views)
 sources = sys.modules[package.__name__ + ".source_resolution"]
@@ -24,8 +26,11 @@ COLUMNS = [("id", 23, -1), ("ags", 25, -1), ("value", 25, -1)]
 class RecordingDB:
     def __init__(self, rules=None, available=None, empty=(), enabled=True):
         self.options = {"schemas": {"local": "opendata", "fdw": "opendata_fdw"}, "relations": rules or {}}
-        self.available = available if available is not None else {("opendata", "buildings"): COLUMNS,
-                                                                  ("opendata_fdw", "buildings"): COLUMNS}
+        self.available = (
+            available
+            if available is not None
+            else {("opendata", "buildings"): COLUMNS, ("opendata_fdw", "buildings"): COLUMNS}
+        )
         self.empty = set(empty)
         self.enabled = enabled
         self.calls = []
@@ -89,14 +94,16 @@ class SourceViewsTest(unittest.TestCase):
         self.assertIn('"opendata_fdw"."buildings"', db.created_views()[0])
 
     def test_repeated_scope_switch_keeps_view_columns_in_the_same_order(self):
-        db = RecordingDB({"buildings": self.rule}, {
-            ("opendata", "buildings"): COLUMNS,
-            ("opendata_fdw", "buildings"): list(reversed(COLUMNS)),
-        })
+        db = RecordingDB(
+            {"buildings": self.rule},
+            {
+                ("opendata", "buildings"): COLUMNS,
+                ("opendata_fdw", "buildings"): list(reversed(COLUMNS)),
+            },
+        )
         for scope in (A, B, [A, B], A):
             views.prepare_source_views(db, ["buildings"], scope)
-        projections = [re.findall(r' AS "([^"]+)"', query.split(" UNION ALL ")[0])
-                       for query in db.created_views()]
+        projections = [re.findall(r' AS "([^"]+)"', query.split(" UNION ALL ")[0]) for query in db.created_views()]
         self.assertEqual(len(projections), 4)
         self.assertTrue(all(names == projections[0] for names in projections), projections)
 
@@ -116,8 +123,7 @@ class SourceViewsTest(unittest.TestCase):
 
     def test_provider_group_falls_back_together_when_one_member_is_empty(self):
         rules = {name: dict(self.rule, group="pair") for name in ("metadata", "data")}
-        available = {(schema, name): COLUMNS for schema in ("opendata", "opendata_fdw")
-                     for name in rules}
+        available = {(schema, name): COLUMNS for schema in ("opendata", "opendata_fdw") for name in rules}
         db = RecordingDB(rules, available, empty=[("opendata", "data")])
         views.prepare_source_views(db, ["metadata"], A)
         self.assertEqual(len(db.created_views()), 2)
@@ -131,17 +137,34 @@ class SourceViewsTest(unittest.TestCase):
     def test_weather_group_scopes_data_and_metadata_through_boundary_view(self):
         rules = {
             "bkg_vg5000_gem": {"global": True, "local_coverage": ["*"], "fdw_coverage": ["*"]},
-            "openmeteo_ts_metadata": dict(self.rule, scope_column=None, group="weather", id_columns=["id"],
-                                           scope_reference={"relation": "bkg_vg5000_gem", "column": "grid_id",
-                                                            "reference_column": "id"}),
-            "openmeteo_ts_data": dict(self.rule, scope_column=None, group="weather", id_columns=["ts_metadata_id"],
-                                       scope_reference={"relation": "openmeteo_ts_metadata", "column": "ts_metadata_id",
-                                                        "reference_column": "id"}),
+            "openmeteo_ts_metadata": dict(
+                self.rule,
+                scope_column=None,
+                group="weather",
+                id_columns=["id"],
+                scope_reference={"relation": "bkg_vg5000_gem", "column": "grid_id", "reference_column": "id"},
+            ),
+            "openmeteo_ts_data": dict(
+                self.rule,
+                scope_column=None,
+                group="weather",
+                id_columns=["ts_metadata_id"],
+                scope_reference={
+                    "relation": "openmeteo_ts_metadata",
+                    "column": "ts_metadata_id",
+                    "reference_column": "id",
+                },
+            ),
         }
-        available = {(schema, name): cols for schema in ("opendata", "opendata_fdw")
-                     for name, cols in (("bkg_vg5000_gem", COLUMNS),
-                                        ("openmeteo_ts_metadata", [("id", 23, -1), ("grid_id", 25, -1)]),
-                                        ("openmeteo_ts_data", [("ts_metadata_id", 23, -1), ("value", 25, -1)]))}
+        available = {
+            (schema, name): cols
+            for schema in ("opendata", "opendata_fdw")
+            for name, cols in (
+                ("bkg_vg5000_gem", COLUMNS),
+                ("openmeteo_ts_metadata", [("id", 23, -1), ("grid_id", 25, -1)]),
+                ("openmeteo_ts_data", [("ts_metadata_id", 23, -1), ("value", 25, -1)]),
+            )
+        }
         db = RecordingDB(rules, available)
         views.prepare_source_views(db, ["openmeteo_ts_metadata"], [A, B])
         self.assertEqual(len(db.created_views()), 3)
@@ -160,8 +183,7 @@ class SourceViewsTest(unittest.TestCase):
     def test_readiness_and_view_use_the_same_metric_scope_buffer(self):
         rules = {
             "bkg_vg5000_gem": {"global": True, "local_coverage": ["*"], "fdw_coverage": ["*"]},
-            "roads": {"geometry_column": "geom", "scope_buffer_m": 500,
-                      "local_coverage": [A], "fdw_coverage": ["09%"]},
+            "roads": {"geometry_column": "geom", "scope_buffer_m": 500, "local_coverage": [A], "fdw_coverage": ["09%"]},
         }
         available = {
             ("opendata", "bkg_vg5000_gem"): COLUMNS,
@@ -171,14 +193,19 @@ class SourceViewsTest(unittest.TestCase):
         views.prepare_source_views(db, ["roads"], A)
         readiness = next(query for query in db.data_queries() if '"roads" t' in query)
         view = next(query for query in db.created_views() if 'VIEW "roads"' in query)
-        buffered_boundary = "ST_Transform(ST_Buffer(ST_Transform(b.geom, 3035), 500), ST_SRID(t.\"geom\"))"
+        buffered_boundary = 'ST_Transform(ST_Buffer(ST_Transform(b.geom, 3035), 500), ST_SRID(t."geom"))'
         self.assertIn(buffered_boundary, readiness)
         self.assertIn(buffered_boundary, view)
         self.assertFalse(any("opendata_fdw" in query for query in db.data_queries()))
 
     def test_registry_contains_no_central_credentials(self):
-        options = views.resolver_options({"local_schema": "opendata_fdw", "central_db": {"password": "secret"},
-                                          "resolver": {"relations": {"buildings": self.rule}}})
+        options = views.resolver_options(
+            {
+                "local_schema": "opendata_fdw",
+                "central_db": {"password": "secret"},
+                "resolver": {"relations": {"buildings": self.rule}},
+            }
+        )
         self.assertNotIn("secret", str(options))
         self.assertEqual(options["schemas"]["local"], "opendata")
         db = RecordingDB()

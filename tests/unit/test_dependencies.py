@@ -20,6 +20,10 @@ class CatalogDB:
     def __exit__(self, *args):
         pass
 
+    def prepare_source_views(self, relations, scope, schema="opendata", **kwargs):
+        # Identity transport: dependency probes still run against the real fixture catalog.
+        return schema
+
     def add(self, schema, table, columns, rows=(), kind="r"):
         if schema not in {row[1] for row in self.conn.execute("PRAGMA database_list")}:
             self.conn.execute(f"ATTACH DATABASE ':memory:' AS {quote_identifier(schema)}")
@@ -94,8 +98,9 @@ def test_empty_or_null_geometry_is_not_ready(rows, reason):
 def test_each_scope_pattern_must_have_usable_data():
     infdb = Facade()
     infdb.db.add("opendata", "boundaries", ("ags", "geom"), [("05119000", "polygon")])
-    requirement = Input("scope", "opendata", "boundaries", scope_column="ags",
-                        patterns=("05%", "09%"), non_null=("geom",))
+    requirement = Input(
+        "scope", "opendata", "boundaries", scope_column="ags", patterns=("05%", "09%"), non_null=("geom",)
+    )
     with pytest.raises(DependencyError, match="scope 09%"):
         preflight(infdb, [requirement])
 
@@ -104,8 +109,9 @@ def test_empty_local_scope_falls_back_to_foreign_provider():
     infdb = Facade()
     infdb.db.add("opendata", "boundaries", ("ags",), [("09",)])
     infdb.db.add("opendata_fdw", "boundaries", ("ags",), [("05",)], kind="f")
-    bindings = preflight(infdb, [Input("scope", "opendata", "boundaries",
-                                     scope_column="ags", patterns=("05%",))], bindable=True)
+    bindings = preflight(
+        infdb, [Input("scope", "opendata", "boundaries", scope_column="ags", patterns=("05%",))], bindable=True
+    )
     assert bindings["scope"].sql == '"opendata_fdw"."boundaries"'
 
 
@@ -178,13 +184,12 @@ def test_scope_values_are_parameters_and_identifiers_are_quoted():
     assert scope_patterns(["05", "09162000", "09%", "05"]) == ("05%", "09162000%", "09%")
 
 
-
 def test_weather_requires_usable_rows_in_requested_half_open_year():
     infdb = Facade()
-    infdb.db.add("opendata", "weather", ("time", "value"),
-                 [("2025-12-31", 2), ("2027-01-01", 3), ("2026-02-01", None)])
-    requirement = Input("weather", "opendata", "weather", non_null=("value",),
-                        window=("time", "2026-01-01", "2027-01-01"))
+    infdb.db.add("opendata", "weather", ("time", "value"), [("2025-12-31", 2), ("2027-01-01", 3), ("2026-02-01", None)])
+    requirement = Input(
+        "weather", "opendata", "weather", non_null=("value",), window=("time", "2026-01-01", "2027-01-01")
+    )
     with pytest.raises(DependencyError, match="no usable rows"):
         preflight(infdb, [requirement])
     infdb.db.conn.execute('INSERT INTO "opendata"."weather" VALUES (?, ?)', ("2026-12-31", 4))

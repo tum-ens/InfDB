@@ -11,12 +11,13 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from src import shared_walls, tabula_handling
 
+SHAPELY_AVAILABLE = True
 try:
     import shapely
     from shapely import affinity
     from shapely.geometry import GeometryCollection, Point, Polygon
 except ImportError:
-    shapely = None
+    SHAPELY_AVAILABLE = False
 
 SQL_PATH = Path(__file__).resolve().parents[1] / "sql" / "01_get_shared_wall_surfaces.sql"
 
@@ -25,7 +26,7 @@ def sql_block(sql, name):
     return sql.split(f"-- BEGIN {name}\n", 1)[1].split(f"-- END {name}", 1)[0].strip()
 
 
-@unittest.skipIf(shapely is None, "Shapely is needed for offline geometric checks")
+@unittest.skipIf(not SHAPELY_AVAILABLE, "Shapely is needed for offline geometric checks")
 class SharedWallGeometryTest(unittest.TestCase):
     """Execute production normal/projection/predicate SQL in SQLite with GEOS UDFs.
 
@@ -42,19 +43,27 @@ class SharedWallGeometryTest(unittest.TestCase):
         self.db.create_function("atan2", 2, lambda y, x: math.atan2(y, x) if x is not None and y is not None else None)
         for name, ordinate in [("ST_X", "x"), ("ST_Y", "y"), ("ST_Z", "z")]:
             self.db.create_function(name, 1, lambda value, o=ordinate: getattr(shapely.from_wkt(value), o))
-        self.db.create_function("ST_Translate", 4, lambda value, x, y, z: affinity.translate(
-            shapely.from_wkt(value), x, y, z).wkt)
+        self.db.create_function(
+            "ST_Translate", 4, lambda value, x, y, z: affinity.translate(shapely.from_wkt(value), x, y, z).wkt
+        )
         self.db.create_function("ST_RotateX", 2, self.rotate_x)
         self.db.create_function("ST_RotateY", 2, self.rotate_y)
         self.db.create_function("Box3D", 1, lambda value: value)
-        self.db.create_function("ST_ZMin", 1, lambda value: float(shapely.get_coordinates(
-            shapely.from_wkt(value), include_z=True)[:, 2].min()))
-        self.db.create_function("ST_ZMax", 1, lambda value: float(shapely.get_coordinates(
-            shapely.from_wkt(value), include_z=True)[:, 2].max()))
+        self.db.create_function(
+            "ST_ZMin",
+            1,
+            lambda value: float(shapely.get_coordinates(shapely.from_wkt(value), include_z=True)[:, 2].min()),
+        )
+        self.db.create_function(
+            "ST_ZMax",
+            1,
+            lambda value: float(shapely.get_coordinates(shapely.from_wkt(value), include_z=True)[:, 2].max()),
+        )
         self.db.create_function("ST_Force2D", 1, lambda value: shapely.force_2d(shapely.from_wkt(value)).wkt)
         self.db.create_function("ST_IsValid", 1, lambda value: int(shapely.from_wkt(value).is_valid))
-        self.db.create_function("ST_Intersection", 2, lambda a, b: shapely.from_wkt(a).intersection(
-            shapely.from_wkt(b)).wkt)
+        self.db.create_function(
+            "ST_Intersection", 2, lambda a, b: shapely.from_wkt(a).intersection(shapely.from_wkt(b)).wkt
+        )
         self.db.create_function("ST_Area", 1, lambda value: shapely.from_wkt(value).area)
         self.db.create_function("ST_UnaryUnion", 1, lambda value: shapely.unary_union(shapely.from_wkt(value)).wkt)
 
@@ -105,13 +114,15 @@ class SharedWallGeometryTest(unittest.TestCase):
         for source_row, polygon in enumerate([a, b], 1):
             self.db.execute("INSERT INTO bs VALUES (?, 'a', 'wall')", (source_row,))
             self.db.execute("INSERT INTO fd VALUES (?, 1, ?)", (source_row, polygon.wkt))
-            self.db.executemany("INSERT INTO points VALUES (?, ?, ?)", [
-                (polygon.wkt, path, Point(point).wkt) for path, point in enumerate(polygon.exterior.coords)
-            ])
+            self.db.executemany(
+                "INSERT INTO points VALUES (?, ?, ?)",
+                [(polygon.wkt, path, Point(point).wkt) for path, point in enumerate(polygon.exterior.coords)],
+            )
         face_select = self.sql.split("WITH faces AS (\n", 1)[1].split("    FROM ", 1)[0]
         ctes = self.sql.split("edges AS (\n", 1)[1].split("),\nface_flags AS (", 1)[0]
-        ctes = ctes.replace("CROSS JOIN LATERAL ST_DumpPoints(ST_ExteriorRing(f.face)) AS dp",
-                            "JOIN points dp ON dp.face = f.face")
+        ctes = ctes.replace(
+            "CROSS JOIN LATERAL ST_DumpPoints(ST_ExteriorRing(f.face)) AS dp", "JOIN points dp ON dp.face = f.face"
+        )
         query = f"""
             WITH faces AS ({face_select} FROM bs JOIN fd USING (source_row)),
                  edges AS ({ctes})
@@ -125,10 +136,10 @@ class SharedWallGeometryTest(unittest.TestCase):
         query = f"""
             WITH a(face, origin, nx, ny, nz) AS (VALUES (?, ?, ?, ?, ?)),
                  bf(geom) AS (VALUES (?)), bn(nx, ny, nz) AS (VALUES (?, ?, ?)),
-                 ap AS (SELECT {sql_block(self.sql, 'reference projection')} AS projected FROM a),
-                 bp AS (SELECT {sql_block(self.sql, 'neighbor projection')} AS projected FROM a, bf),
-                 ba AS (SELECT {sql_block(self.sql, 'reverse projection')} AS projected FROM a, bf, bn)
-            SELECT {result} FROM a, bn, ap, bp, ba WHERE 1 {sql_block(self.sql, 'overlap predicate')}
+                 ap AS (SELECT {sql_block(self.sql, "reference projection")} AS projected FROM a),
+                 bp AS (SELECT {sql_block(self.sql, "neighbor projection")} AS projected FROM a, bf),
+                 ba AS (SELECT {sql_block(self.sql, "reverse projection")} AS projected FROM a, bf, bn)
+            SELECT {result} FROM a, bn, ap, bp, ba WHERE 1 {sql_block(self.sql, "overlap predicate")}
         """
         return self.db.execute(query, [a.wkt, Point(a.exterior.coords[0]).wkt, *an, b.wkt, *bn]).fetchone()
 
@@ -144,7 +155,7 @@ class SharedWallGeometryTest(unittest.TestCase):
             WITH pairs(id, a_projected, b_projected) AS (VALUES {values}),
                  ap AS (SELECT id, a_projected AS projected FROM pairs),
                  bp AS (SELECT id, b_projected AS projected FROM pairs)
-            SELECT {sql_block(self.sql, 'shared area')} FROM ap JOIN bp USING (id)
+            SELECT {sql_block(self.sql, "shared area")} FROM ap JOIN bp USING (id)
         """
         return self.db.execute(query, [value for i, pair in enumerate(pairs) for value in (i, *pair)]).fetchone()[0]
 
@@ -171,8 +182,17 @@ class SharedWallGeometryTest(unittest.TestCase):
         neighbors = [self.wall(y1=10)]
         contact_area = sum(self.shared_area(face, neighbors) for face in faces)
         self.assertAlmostEqual(contact_area, 30.0)
-        flags = pd.DataFrame([{"building_objectid": "a", "surface_gmlid": "wall",
-                               "area": 120.0, "is_shared": True, "shared_area": contact_area}])
+        flags = pd.DataFrame(
+            [
+                {
+                    "building_objectid": "a",
+                    "surface_gmlid": "wall",
+                    "area": 120.0,
+                    "is_shared": True,
+                    "shared_area": contact_area,
+                }
+            ]
+        )
         buildings = pd.DataFrame([{"building_objectid": "a", "wall_area": 160.0, "window_area": 0.0}])
         self.assertEqual(shared_walls.apply_shared_walls(buildings, flags).iloc[0].wall_area, 130.0)
 
@@ -186,7 +206,8 @@ class SharedWallGeometryTest(unittest.TestCase):
         for confirmed, expected in [([], []), (["heated"], ["heated"])]:
             with self.subTest(confirmed=confirmed):
                 parameters = shared_walls.get_query_parameters(
-                    {"enabled": True, "adiabatic_neighbor_ids": confirmed}, "test")
+                    {"enabled": True, "adiabatic_neighbor_ids": confirmed}, "test"
+                )
                 query = SQL_PATH.read_text().format(**parameters)
                 # Run the real neighbor WHERE clause; only replace the spatial
                 # index preselection, which is covered by the geometric tests.
@@ -217,8 +238,7 @@ class SharedWallGeometryTest(unittest.TestCase):
 
     def test_edge_point_and_small_area_are_not_shared(self):
         a = self.wall()
-        for b in [self.wall(y0=4, y1=8), self.wall(y0=4, z0=3, z1=6),
-                  self.wall(y0=3.98), self.wall(z0=4, z1=7)]:
+        for b in [self.wall(y0=4, y1=8), self.wall(y0=4, z0=3, z1=6), self.wall(y0=3.98), self.wall(z0=4, z1=7)]:
             with self.subTest(b=b.wkt):
                 self.assertFalse(self.overlaps(a, b))
         self.assertTrue(self.overlaps(a, self.wall(y0=3.96)))
@@ -250,26 +270,58 @@ class SharedWallGeometryTest(unittest.TestCase):
 
 class SharedWallModelTest(unittest.TestCase):
     def setUp(self):
-        self.buildings = pd.DataFrame([{
-            "building_objectid": "a", "wall_area": 80.0, "window_area": 20.0,
-            "floor_area": 40.0, "floor_number": 2, "roof_area": 40.0,
-            "building_type": "SFH", "construction_year": 1980, "outer_wall": 2000,
-            "rooftop": 1980, "window": 1980,
-        }])
+        self.buildings = pd.DataFrame(
+            [
+                {
+                    "building_objectid": "a",
+                    "wall_area": 80.0,
+                    "window_area": 20.0,
+                    "floor_area": 40.0,
+                    "floor_number": 2,
+                    "roof_area": 40.0,
+                    "building_type": "SFH",
+                    "construction_year": 1980,
+                    "outer_wall": 2000,
+                    "rooftop": 1980,
+                    "window": 1980,
+                }
+            ]
+        )
 
     def flags(self, area, shared=True):
-        return pd.DataFrame([{"building_objectid": "a", "surface_gmlid": "wall", "is_shared": shared,
-                              "area": area, "shared_area": area if shared else 0.0}])
+        return pd.DataFrame(
+            [
+                {
+                    "building_objectid": "a",
+                    "surface_gmlid": "wall",
+                    "is_shared": shared,
+                    "area": area,
+                    "shared_area": area if shared else 0.0,
+                }
+            ]
+        )
 
     def tabula(self):
         rows = []
-        for component, r, c in [("OuterWall", 2, 100), ("InnerWall", 0.01, 300),
-                                ("Window", 0.5, 0), ("GroundFloor", 4, 150), ("Rooftop", 4, 100)]:
+        for component, r, c in [
+            ("OuterWall", 2, 100),
+            ("InnerWall", 0.01, 300),
+            ("Window", 0.5, 0),
+            ("GroundFloor", 4, 150),
+            ("Rooftop", 4, 100),
+        ]:
             inner = component == "InnerWall"
-            rows.append({"element_name": component, "R": r, "C": c,
-                         "building_type": "standard" if inner else "SFH",
-                         "construction_data": "tabula_de_standard" if inner else "tabula_de_standard_1_SFH",
-                         "start_year": 1900, "end_year": 2100})
+            rows.append(
+                {
+                    "element_name": component,
+                    "R": r,
+                    "C": c,
+                    "building_type": "standard" if inner else "SFH",
+                    "construction_data": "tabula_de_standard" if inner else "tabula_de_standard_1_SFH",
+                    "start_year": 1900,
+                    "end_year": 2100,
+                }
+            )
             if component == "OuterWall":
                 rows.append({**rows[-1], "construction_data": "tabula_de_retrofit_1_SFH"})
         return pd.DataFrame(rows)
@@ -300,8 +352,10 @@ class SharedWallModelTest(unittest.TestCase):
     def test_no_overlap_preserves_legacy_values(self):
         updated = shared_walls.apply_shared_walls(self.buildings, self.flags(25, False))
         pd.testing.assert_frame_equal(updated.drop(columns="shared_wall_area"), self.buildings)
-        self.assertEqual(tabula_handling.calculate_rc_values(self.tabula(), updated.iloc[0]),
-                         tabula_handling.calculate_rc_values(self.tabula(), self.buildings.iloc[0]))
+        self.assertEqual(
+            tabula_handling.calculate_rc_values(self.tabula(), updated.iloc[0]),
+            tabula_handling.calculate_rc_values(self.tabula(), self.buildings.iloc[0]),
+        )
 
     def test_empty_sql_result_preserves_legacy_values(self):
         flags = pd.DataFrame(columns=["building_objectid", "surface_gmlid", "is_shared", "area", "shared_area"])
@@ -316,8 +370,14 @@ class SharedWallModelTest(unittest.TestCase):
         self.assertGreater(tabula_handling.calculate_rc_values(self.tabula(), updated)[0], 0)
 
     def test_unmatched_building_and_multiple_surfaces(self):
-        flags = pd.concat([self.flags(10), self.flags(15).assign(surface_gmlid="second"),
-                           self.flags(1000).assign(building_objectid="neighbor")], ignore_index=True)
+        flags = pd.concat(
+            [
+                self.flags(10),
+                self.flags(15).assign(surface_gmlid="second"),
+                self.flags(1000).assign(building_objectid="neighbor"),
+            ],
+            ignore_index=True,
+        )
         updated = shared_walls.apply_shared_walls(self.buildings, flags).iloc[0]
         self.assertEqual(updated.shared_wall_area, 25)
         self.assertEqual(updated.wall_area + updated.window_area + updated.shared_wall_area, 100)
@@ -325,10 +385,13 @@ class SharedWallModelTest(unittest.TestCase):
     def test_default_off_and_parameter_validation(self):
         self.assertIsNone(shared_walls.get_query_parameters({}, "test"))
         self.assertIsNone(shared_walls.get_query_parameters({"enabled": False}, "test"))
-        for settings in [{"enabled": "false"}, {"enabled": True, "distance_tolerance": -1},
-                         {"enabled": True, "angle_tolerance_degrees": 90},
-                         {"enabled": True, "min_overlap_area": float("nan")},
-                         {"enabled": True, "surface_schema": "opendata; DROP TABLE buildings"}]:
+        for settings in [
+            {"enabled": "false"},
+            {"enabled": True, "distance_tolerance": -1},
+            {"enabled": True, "angle_tolerance_degrees": 90},
+            {"enabled": True, "min_overlap_area": float("nan")},
+            {"enabled": True, "surface_schema": "opendata; DROP TABLE buildings"},
+        ]:
             with self.subTest(settings=settings), self.assertRaises(ValueError):
                 shared_walls.get_query_parameters(settings, "test")
         query = SQL_PATH.read_text().format(**shared_walls.get_query_parameters({"enabled": True}, "test"))
@@ -341,7 +404,8 @@ class SharedWallModelTest(unittest.TestCase):
         parameters = shared_walls.get_query_parameters({"enabled": True}, "test")
         self.assertEqual(parameters["adiabatic_neighbor_ids"], "NULL")
         parameters = shared_walls.get_query_parameters(
-            {"enabled": True, "adiabatic_neighbor_ids": ["DEBY_123", "wall.building:2-ä"]}, "test")
+            {"enabled": True, "adiabatic_neighbor_ids": ["DEBY_123", "wall.building:2-ä"]}, "test"
+        )
         self.assertEqual(parameters["adiabatic_neighbor_ids"], "'DEBY_123', 'wall.building:2-ä'")
         for value in ["heated", None, [None], [1], [""], ["x' OR TRUE --"], ["x\\y"], ["x\n"]]:
             with self.subTest(value=value), self.assertRaises(ValueError):

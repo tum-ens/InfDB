@@ -14,7 +14,9 @@ def get_simulation_period(simulation_year):
     return f"{year}-01-01", f"{year + 1}-01-01"
 
 
-def get_hourly_temperature_2m(objectid, database_connection, start_time=None, end_time=None, opendata_schema="opendata"):
+def get_hourly_temperature_2m(
+    objectid, database_connection, start_time=None, end_time=None, opendata_schema="opendata"
+):
     source_schema = identifier(opendata_schema)
     query = f"""
         SELECT time, value from {source_schema}.openmeteo_ts_data
@@ -42,7 +44,9 @@ def get_distinct_building_ids(database_connection, opendata_schema="opendata"):
     return df["objectid"].tolist()
 
 
-def get_all_timeseries_data(database_connection, start, end, ags, opendata_schema="opendata", basedata_schema="basedata"):
+def get_all_timeseries_data(
+    database_connection, start, end, ags, opendata_schema="opendata", basedata_schema="basedata"
+):
     # Restrict to the weather grids referenced by the AGS's buildings, so a run
     # loads only the series it actually needs rather than every grid in the database.
     query = f"""

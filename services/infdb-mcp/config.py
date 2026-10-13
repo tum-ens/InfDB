@@ -60,7 +60,5 @@ class Settings:
             http_port=integer("SERVICES_MCP_HTTP_PORT", 8000, 65535),
             http_token=token,
             allowed_hosts=allowlist("SERVICES_MCP_ALLOWED_HOSTS", "127.0.0.1:*,localhost:*"),
-            allowed_origins=allowlist(
-                "SERVICES_MCP_ALLOWED_ORIGINS", "http://127.0.0.1:*,http://localhost:*"
-            ),
+            allowed_origins=allowlist("SERVICES_MCP_ALLOWED_ORIGINS", "http://127.0.0.1:*,http://localhost:*"),
         )

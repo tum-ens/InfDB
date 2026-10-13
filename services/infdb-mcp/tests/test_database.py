@@ -59,18 +59,34 @@ class DatabaseTest(unittest.TestCase):
 
     def test_read_only_transaction_timeout_and_server_side_row_limit(self):
         result = self.database.query("SELECT value FROM basedata.a; -- trailing")
-        self.assertEqual(result, {
-            "columns": ["value"], "rows": [[1], [2]], "row_count": 2, "truncated": True, "limit": 2,
-        })
+        self.assertEqual(
+            result,
+            {
+                "columns": ["value"],
+                "rows": [[1], [2]],
+                "row_count": 2,
+                "truncated": True,
+                "limit": 2,
+            },
+        )
         self.assertTrue(self.connection.read_only)
-        self.assertEqual(self.cursor.statements[:4], [
-            ("SET TRANSACTION READ ONLY", None), ("SET LOCAL statement_timeout = 1234", None),
-            ("SET LOCAL lock_timeout = 1234", None), ("SET LOCAL search_path = pg_catalog", None),
-        ])
+        self.assertEqual(
+            self.cursor.statements[:4],
+            [
+                ("SET TRANSACTION READ ONLY", None),
+                ("SET LOCAL statement_timeout = 1234", None),
+                ("SET LOCAL lock_timeout = 1234", None),
+                ("SET LOCAL search_path = pg_catalog", None),
+            ],
+        )
         self.assertEqual(self.cursor.statements[4], (ROLE_CHECK, ()))
-        self.assertEqual(self.cursor.statements[-1], (
-            "SELECT * FROM (\nSELECT value FROM basedata.a\n) AS infdb_result LIMIT %s", (3,),
-        ))
+        self.assertEqual(
+            self.cursor.statements[-1],
+            (
+                "SELECT * FROM (\nSELECT value FROM basedata.a\n) AS infdb_result LIMIT %s",
+                (3,),
+            ),
+        )
         self.assertEqual(self.connect.call_args.kwargs["user"], "reader")
         self.assertIn("default_transaction_read_only=on", self.connect.call_args.kwargs["options"])
         self.assertIn("standard_conforming_strings=on", self.connect.call_args.kwargs["options"])

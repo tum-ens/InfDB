@@ -15,8 +15,10 @@ PACKAGE = types.ModuleType("dwd_test_package")
 PACKAGE.__path__ = [str(ROOT / "services/infdb-import/src")]
 UTILS = types.ModuleType("dwd_test_package.utils")
 PYINFDB = types.ModuleType("pyinfdb")
-PYINFDB.InfDB = object
+vars(PYINFDB)["InfDB"] = object
 SPEC = importlib.util.spec_from_file_location("dwd_test_package.dwd", PACKAGE.__path__[0] + "/dwd.py")
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("Repository test module could not be loaded")
 dwd = importlib.util.module_from_spec(SPEC)
 with patch.dict(sys.modules, {PACKAGE.__name__: PACKAGE, UTILS.__name__: UTILS, "pyinfdb": PYINFDB}):
     SPEC.loader.exec_module(dwd)
@@ -55,9 +57,9 @@ class DwdTest(unittest.TestCase):
             self.assertTrue(dwd.load(self.infdb))
             return None, download, import_layers
 
-    def test_existing_cloud_default_remains_active_and_cdc_is_opt_in(self):
+    def test_weather_sources_are_opt_in_by_default(self):
         template = (ROOT / "configs/config-infdb-import.yml.template").read_text()
-        for name, expected in (("dwd", "active"), ("dwd-cdc", "not-active")):
+        for name, expected in (("dwd", "not-active"), ("dwd-cdc", "not-active")):
             block = re.search(rf"^        {name}:\n(.*?)(?=^        \S)", template, re.M | re.S)
             self.assertIsNotNone(block)
             status = re.search(r"^            status: (\S+)$", block[1], re.M)

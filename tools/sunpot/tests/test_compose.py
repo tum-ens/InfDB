@@ -9,7 +9,6 @@ from pathlib import Path
 
 import yaml
 
-
 SUNPOT_DIR = Path(__file__).resolve().parents[1]
 
 
@@ -42,7 +41,7 @@ class SunpotComposeTest(unittest.TestCase):
         self.assertEqual(self.core["command"][0], "-c")
         command = self.core["command"][1]
         self.assertIn("/sunpot/bin/sunpot-core", command)
-        with tempfile.TemporaryDirectory(dir="/private/tmp") as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             stub = Path(tmp) / "core.sh"
             for status in (0, 17):
                 with self.subTest(status=status):

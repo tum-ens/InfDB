@@ -16,8 +16,13 @@ from pyinfdb.logger import InfdbLogger
 
 @pytest.fixture
 def db_params():
-    return {"host": "db.example", "exposed_port": "5432", "db": "fixture_db",
-            "user": "fixture_user", "password": "B01-fixture-only:p@ss 'word\\end"}
+    return {
+        "host": "db.example",
+        "exposed_port": "5432",
+        "db": "fixture_db",
+        "user": "fixture_user",
+        "password": "B01-fixture-only:p@ss 'word\\end",
+    }
 
 
 @pytest.fixture
@@ -118,18 +123,24 @@ def test_client_error_paths(client, db_params, log, tmp_path, monkeypatch, opera
     else:
         if operation == "query":
             db.cur.execute.side_effect = error
-            action = lambda: db.execute_query("SELECT 1")
+
+            def action():
+                return db.execute_query("SELECT 1")
         elif operation == "sqlfile":
             db.cur.execute.side_effect = error
             path = tmp_path / "query.sql"
             path.write_text("SELECT 1", encoding="utf-8")
-            action = lambda: db.execute_sql_file(str(path))
+
+            def action():
+                return db.execute_sql_file(str(path))
         elif operation == "pandas":
             # SQLAlchemy's exception renders statement/params/orig separately.
             error = sqlalchemy.exc.StatementError("query failed", "SELECT %s", (password,), error)
             monkeypatch.setattr(db, "get_db_engine", Mock(return_value=object()))
             monkeypatch.setattr("pyinfdb.client.pd.read_sql", Mock(side_effect=error))
-            action = lambda: db.get_pandas("SELECT 1")
+
+            def action():
+                return db.get_pandas("SELECT 1")
         else:
             monkeypatch.setattr("pyinfdb.client.sqlalchemy.create_engine", Mock(side_effect=error))
             action = db.get_db_engine
@@ -143,16 +154,19 @@ def test_client_error_paths(client, db_params, log, tmp_path, monkeypatch, opera
     assert repr(password)[1:-1] not in log[1].getvalue()
 
 
-@pytest.mark.parametrize("message", [
-    "postgresql://user:fixture-secret@db.example:5432/db",
-    "postgresql+psycopg2://user:fixture-secret@db.example/db",
-    "host=db.example password='fixture-secret' dbname=db",
-    'host=db.example password="fixture-secret" dbname=db',
-    "PGPASSWORD=fixture-secret pg_dump -h db.example",
-    "POSTGRES_PASSWORD=fixture-secret",
-    "OPTIONS (password 'fixture-secret')",
-    "{'password': 'fixture-secret', 'host': 'db.example'}",
-])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "postgresql://user:fixture-secret@db.example:5432/db",
+        "postgresql+psycopg2://user:fixture-secret@db.example/db",
+        "host=db.example password='fixture-secret' dbname=db",
+        'host=db.example password="fixture-secret" dbname=db',
+        "PGPASSWORD=fixture-secret pg_dump -h db.example",
+        "POSTGRES_PASSWORD=fixture-secret",
+        "OPTIONS (password 'fixture-secret')",
+        "{'password': 'fixture-secret', 'host': 'db.example'}",
+    ],
+)
 def test_database_text_formats(message):
     from pyinfdb.redaction import redact_db_text
 
@@ -203,7 +217,11 @@ def test_worker_queue_console_file_and_traceback_are_safe(tmp_path, capsys):
 
 @pytest.mark.parametrize("register_on_worker", [False, True])
 def test_known_client_password_is_safe_in_child_handlers_and_queue(
-    tmp_path, capsys, monkeypatch, db_params, register_on_worker,
+    tmp_path,
+    capsys,
+    monkeypatch,
+    db_params,
+    register_on_worker,
 ):
     path = tmp_path / "child.log"
     names = ("infdb", "infdb.worker", "infdb.child", "infdb.worker.child")

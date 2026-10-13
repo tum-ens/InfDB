@@ -14,6 +14,8 @@ from zipfile import ZipFile
 
 MODULE_PATH = Path(__file__).resolve().parents[2] / "services/infdb-import/src/dwd_cdc.py"
 SPEC = importlib.util.spec_from_file_location("dwd_cdc", MODULE_PATH)
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("Repository test module could not be loaded")
 dwd_cdc = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dwd_cdc)
 

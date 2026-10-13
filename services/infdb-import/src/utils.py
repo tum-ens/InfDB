@@ -4,12 +4,11 @@ import math
 import multiprocessing
 import os
 import random
-import re
 import shlex
 import subprocess  # nosec B404 - GDAL and database CLI tools are required by the importer.
-import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable, List, Optional, Union
 from urllib.parse import quote, unquote, urljoin, urlparse
@@ -27,6 +26,7 @@ from pyinfdb.redaction import add_db_log_filter, db_command_passwords, redact_db
 from pySmartDL import SmartDL
 
 from .aria2_cache import download_targets
+from .shared_files import cached_download, shared_file_lock
 
 # ============================== Constants ==============================
 HTTP_TIMEOUT_SECONDS: int = 60
@@ -127,6 +127,7 @@ def _ogr2ogr(cmd_args, infdb, env_extra=None):
             raise RuntimeError(f"ogr2ogr failed with code {rc}")
         log.info("ogr2ogr completed successfully.")
 
+
 # ======================== toggles & config helpers ========================
 
 
@@ -177,7 +178,9 @@ def get_links(url: str, ending: str, flt: str, infdb: InfDB) -> list[str]:
     soup = _fetch_html(url)
     links: list[str] = []
     for a in soup.find_all("a", href=True):
-        href = a["href"]
+        href = a.get("href")
+        if not isinstance(href, str):
+            continue
         if href.endswith(ending) and flt in href.lower():
             full_url = urljoin(url, href)
             if full_url not in links:
@@ -203,58 +206,65 @@ def _requests_download(
     # filename from URL path
     filename = os.path.basename(urlparse(url).path) or "download"
     dest = os.path.join(dest_dir, filename)
-    log = infdb.get_worker_logger()
+    with shared_file_lock(dest):
+        log = infdb.get_worker_logger()
 
-    auth = (username, access_token)
-    session = requests.Session()
-    session.auth = auth
+        auth = (username, access_token)
+        session = requests.Session()
+        session.auth = auth
 
-    # HEAD: get size if available
-    size = None
-    try:
-        with session.head(url, allow_redirects=True, timeout=timeout) as r:
-            if r.ok and "content-length" in r.headers:
-                size = int(r.headers["content-length"])
-    except Exception as exc:
-        log.exception("Exception occurred during _requests_download(): %s", exc)
-
-    # short-circuit if already present with same size
-    if size and os.path.exists(dest) and os.path.getsize(dest) == size:
-        log.info("File %s already exists (size match).", dest)
-        return dest
-    if os.path.exists(dest):
-        log.info("File %s already exists (size unknown); skipping re-download.", dest)
-        return dest
-
-    # GET with retries
-    for attempt in range(max_retries + 1):
+        # HEAD: get size if available
+        size = None
         try:
-            with session.get(url, stream=True, timeout=timeout) as resp:
-                resp.raise_for_status()
-                tmp = dest + ".part"
-                with open(tmp, "wb") as f:
-                    for b in resp.iter_content(chunk_size=chunk):
-                        if b:
-                            f.write(b)
-                if size and os.path.getsize(tmp) != size:
-                    raise IOError(f"Size mismatch: expected {size}, got {os.path.getsize(tmp)}")
-                os.replace(tmp, dest)
-                log.info("Downloaded %s", dest)
-                return dest
-        except Exception as e:
-            if attempt >= max_retries:
-                # don’t leak creds in logs
-                log.error("Download failed for %s: %s", url, e.__class__.__name__)
-                raise
-            sleep_s = (backoff_base**attempt) + random.uniform(0, 0.25 * backoff_base)  # nosec B311 - Retry jitter, no security token.
-            log.warning("Retry %d/%d for %s in %.1fs", attempt + 1, max_retries, url, sleep_s)
-            time.sleep(sleep_s)
+            with session.head(url, allow_redirects=True, timeout=timeout) as r:
+                if r.ok and "content-length" in r.headers:
+                    size = int(r.headers["content-length"])
+        except Exception as exc:
+            log.exception("Exception occurred during _requests_download(): %s", exc)
 
-    session.close()
+        # short-circuit if already present with same size
+        if size and os.path.exists(dest) and os.path.getsize(dest) == size:
+            log.info("File %s already exists (size match).", dest)
+            return dest
+        if os.path.exists(dest):
+            log.info("File %s already exists (size unknown); skipping re-download.", dest)
+            return dest
+
+        # GET with retries
+        for attempt in range(max_retries + 1):
+            try:
+                with session.get(url, stream=True, timeout=timeout) as resp:
+                    resp.raise_for_status()
+                    tmp = dest + ".part"
+                    with open(tmp, "wb") as f:
+                        for b in resp.iter_content(chunk_size=chunk):
+                            if b:
+                                f.write(b)
+                    if size and os.path.getsize(tmp) != size:
+                        raise IOError(f"Size mismatch: expected {size}, got {os.path.getsize(tmp)}")
+                    os.replace(tmp, dest)
+                    log.info("Downloaded %s", dest)
+                    return dest
+            except Exception as e:
+                if attempt >= max_retries:
+                    # don’t leak creds in logs
+                    log.error("Download failed for %s: %s", url, e.__class__.__name__)
+                    raise
+                sleep_s = (backoff_base**attempt) + random.uniform(0, 0.25 * backoff_base)  # nosec B311 - Retry jitter, no security token.
+                log.warning("Retry %d/%d for %s in %.1fs", attempt + 1, max_retries, url, sleep_s)
+                time.sleep(sleep_s)
+
+        session.close()
+        raise ValueError("max_retries must allow at least one download attempt")
 
 
 def download_files(
-    urls, file_path: str, infdb: InfDB, protocol: str = "http", username: str = None, access_token: str = None
+    urls,
+    file_path: str,
+    infdb: InfDB,
+    protocol: str = "http",
+    username: str | None = None,
+    access_token: str | None = None,
 ) -> list[str]:
     """Downloads files using either the requests library (WebDAV) or SmartDL.
 
@@ -289,36 +299,31 @@ def download_files(
             results.append(_requests_download(url, base_path, infdb, username=username, access_token=access_token))
         return results
 
-    # Original SmartDL path (no auth)
-    objs = []
-    files = []
-    for url in url_list:
-        obj = SmartDL(url, file_path, progress_bar=WGET_PROGRESS_BAR)
-        target_path = obj.get_dest()
-        started = not os.path.exists(target_path)
-        if not started:
-            log.info("File %s already exists.", target_path)
-        else:
-            log.info("File %s downloading ...", target_path)
-            obj.start(blocking=False)
+    def download_one(url: str) -> str:
+        target = SmartDL(url, file_path, progress_bar=WGET_PROGRESS_BAR).get_dest()
 
-        objs.append((obj, started))
+        def fetch(temporary: Path) -> None:
+            downloader = SmartDL(url, str(temporary), progress_bar=WGET_PROGRESS_BAR)
+            downloader.start(blocking=False)
+            downloader.wait()
+            if not downloader.isSuccessful():
+                raise RuntimeError("Download provider reported failure")
 
+        return cached_download(target, fetch)
+
+    if not url_list:
+        return []
     files: list[str] = []
-    failed_downloads = []
-    for obj, started in objs:
-        if started:
-            # SmartDL.wait() defaults to not raising download exceptions.
-            # Also check completion explicitly: wait() may return immediately
-            # once a failed asynchronous transfer is already marked finished.
-            obj.wait()
-            if not obj.isSuccessful():
-                failed_downloads.append(obj.get_dest())
-        files.append(obj.get_dest())
-    if failed_downloads:
-        raise RuntimeError(
-            f"{len(failed_downloads)} download(s) failed; first file: {Path(failed_downloads[0]).name}"
-        )
+    failures: list[str] = []
+    with ThreadPoolExecutor(max_workers=min(8, len(url_list))) as downloads:
+        pending = [downloads.submit(download_one, url) for url in url_list]
+        for url, future in zip(url_list, pending, strict=True):
+            try:
+                files.append(future.result())
+            except Exception:
+                failures.append(os.path.basename(urlparse(url).path))
+    if failures:
+        raise RuntimeError(f"{len(failures)} download(s) failed; first file: {failures[0]}")
     return files
 
 
@@ -331,25 +336,33 @@ def unzip(zip_files, unzip_dir: str, infdb: InfDB) -> None:
     """
     log = infdb.get_worker_logger()
     os.makedirs(unzip_dir, exist_ok=True)
-    for zip_file in _ensure_list(zip_files):
-        try:
-            with ZipFile(zip_file, "r") as zf:
-                members = zf.namelist()
-                all_exist = all(os.path.exists(os.path.join(unzip_dir, m)) for m in members)
-                if all_exist:
-                    log.info("Skipping %s — all files already extracted.", zip_file)
-                    continue
-                log.info("Unzipping %s", zip_file)
-                zf.extractall(unzip_dir)
-        except BadZipFile as e:
-            log.error("Error unzipping %s: %s", zip_file, e)
-            raise
+    with shared_file_lock(Path(unzip_dir) / ".extract"):
+        for zip_file in _ensure_list(zip_files):
+            try:
+                with ZipFile(zip_file, "r") as zf:
+                    members = zf.infolist()
+                    all_exist = all(
+                        info.is_dir()
+                        or (
+                            os.path.isfile(os.path.join(unzip_dir, info.filename))
+                            and os.path.getsize(os.path.join(unzip_dir, info.filename)) == info.file_size
+                        )
+                        for info in members
+                    )
+                    if all_exist:
+                        log.info("Skipping %s — all files already extracted.", zip_file)
+                        continue
+                    log.info("Unzipping %s", zip_file)
+                    zf.extractall(unzip_dir)
+            except BadZipFile as e:
+                log.error("Error unzipping %s: %s", zip_file, e)
+                raise
 
 
 def _aria2_targets(urls: list[str], output_filename: str | None = None) -> list[tuple[str, str]]:
     """Validate canonical target names and legacy URL-encoded aliases before I/O."""
     targets = []
-    names = set()
+    names: set[str] = set()
     for url in urls:
         if any(char in url for char in "\r\n\0"):
             raise ValueError("Download URLs must not contain control characters")
@@ -358,8 +371,14 @@ def _aria2_targets(urls: list[str], output_filename: str | None = None) -> list[
         aliases = {filename}
         if output_filename is None:
             aliases.add(encoded_name)
-        if any(not name or name in (".", "..") or "/" in name or "\\" in name
-               or any(ord(char) < 32 or ord(char) == 127 for char in name) for name in aliases):
+        if any(
+            not name
+            or name in (".", "..")
+            or "/" in name
+            or "\\" in name
+            or any(ord(char) < 32 or ord(char) == 127 for char in name)
+            for name in aliases
+        ):
             raise ValueError("Download targets require non-empty local filenames")
         if names & aliases:
             raise ValueError("Download targets require distinct local filenames")
@@ -372,7 +391,7 @@ def download_aria2c(
     infdb: InfDB,
     url: str,
     output_dir: str | Path,
-    output_filename: str = None,
+    output_filename: str | None = None,
     connections: int = 4,
     max_connection_per_server: int = 4,
     continue_download: bool = True,
@@ -383,10 +402,15 @@ def download_aria2c(
     """Download a required resource using verified, serialized cache revalidation."""
     targets = _aria2_targets([url], output_filename)
     download_targets(
-        Path(output_dir), targets, infdb.get_worker_logger(),
-        connections=connections, split=max_connection_per_server, use_cache=continue_download,
+        Path(output_dir),
+        targets,
+        infdb.get_worker_logger(),
+        connections=connections,
+        split=max_connection_per_server,
+        use_cache=continue_download,
         allow_overwrite=True if continue_download else allow_overwrite,
-        auto_file_renaming=False if continue_download else auto_file_renaming, quiet=quiet,
+        auto_file_renaming=False if continue_download else auto_file_renaming,
+        quiet=quiet,
     )
 
 
@@ -409,9 +433,14 @@ def download_aria2c_many(
     """
     targets = _aria2_targets([url.strip() for url in urls])
     return download_targets(
-        Path(output_dir), targets, infdb.get_worker_logger(),
-        connections=connections, split=max_connection_per_server, use_cache=continue_download,
-        quiet=quiet, allow_missing=allow_missing,
+        Path(output_dir),
+        targets,
+        infdb.get_worker_logger(),
+        connections=connections,
+        split=max_connection_per_server,
+        use_cache=continue_download,
+        quiet=quiet,
+        allow_missing=allow_missing,
     )
 
 
@@ -589,7 +618,9 @@ def get_website_links(url: str, infdb: InfDB) -> list[str]:
     """Returns all .zip links found on the given page (absolute or relative hrefs)."""
     soup = _fetch_html(url)
     log = infdb.get_worker_logger()
-    links = [a["href"] for a in soup.find_all("a", href=True) if a["href"].endswith(".zip")]
+    links = [
+        href for a in soup.find_all("a", href=True) if isinstance(href := a.get("href"), str) and href.endswith(".zip")
+    ]
     for link in links:
         log.debug(link)
     return links
@@ -670,6 +701,8 @@ def import_layers(
     clip_buffer_m=0,
 ):
     epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")
+    if epsg is None:
+        raise ValueError("Database EPSG is required for spatial CSV import")
     dst = _pg_connstring_for_gdal(infdb)
     log = infdb.get_worker_logger()
 
@@ -762,7 +795,7 @@ def fast_copy_points_csv(
     x_col: str,
     y_col: str,
     srid_src: int = 3035,
-    epsg: int = None,
+    epsg: int | None = None,
     drop_existing: bool = True,
     create_spatial_index: bool = True,
     clip_to_scope: bool = True,
@@ -771,6 +804,8 @@ def fast_copy_points_csv(
     log = infdb.get_worker_logger()
     params = infdb.get_db_parameters_dict()
     epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")
+    if epsg is None:
+        raise ValueError("Database EPSG is required for spatial CSV import")
 
     # Read CSV header
     with open(csv_path, "r", encoding="utf-8", errors="replace", newline="") as f:
@@ -903,9 +938,7 @@ def fast_copy_points_csv(
             cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
 
         # Step 9: Index the grid coordinates, which is how downstream tools join these tables
-        cur.execute(
-            f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");'
-        )
+        cur.execute(f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");')
 
         # Refresh statistics before downstream tools join the newly loaded rows.
         cur.execute(f'ANALYZE "{schema}"."{table_name}";')
@@ -932,7 +965,7 @@ def fast_copy_pivoted_grid_csv(
     pivot_codes: dict,
     delimiter: str = ",",
     srid_src: int = 3035,
-    epsg: int = None,
+    epsg: int | None = None,
     drop_existing: bool = True,
     create_spatial_index: bool = True,
     clip_to_scope: bool = True,
@@ -952,6 +985,8 @@ def fast_copy_pivoted_grid_csv(
     log = infdb.get_worker_logger()
     params = infdb.get_db_parameters_dict()
     epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")
+    if epsg is None:
+        raise ValueError("Database EPSG is required for spatial CSV import")
 
     # Read CSV header
     with open(csv_path, "r", encoding="utf-8", errors="replace", newline="") as f:
@@ -1059,9 +1094,7 @@ def fast_copy_pivoted_grid_csv(
             cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
 
         # Step 8: Index the grid coordinates, which is how downstream tools join these tables
-        cur.execute(
-            f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");'
-        )
+        cur.execute(f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");')
 
     finally:
         # Cleanup: Drop staging table
@@ -1212,6 +1245,7 @@ def create_building_tables(infdb: InfDB) -> None:
         infdb.get_logger().exception(f"{output_schema}.building_view / building_surface failed")
         raise
 
+
 # ============================== Shell helper ==============================
 
 
@@ -1247,6 +1281,7 @@ def infdb_do_cmd(
     if not cmd:
         raise ValueError("cmd must be a non-empty string")
 
+    run_cmd: str | list[str]
     passwords = db_command_passwords(cmd) + ((env or {}).get("PGPASSWORD"),)
     add_db_log_filter(log, passwords)
     if is_shell_interpreted:
@@ -1262,16 +1297,19 @@ def infdb_do_cmd(
     # GDAL/libpq arguments can contain database passwords. Record the executable
     # and status without reproducing their full arguments in logs or exceptions.
     log.info("Executing external command: %s (shell=%s)", command_name, is_shell_interpreted)
-    with redact_db_errors(passwords), subprocess.Popen(
-        run_cmd,
-        shell=is_shell_interpreted,  # nosec B602
-        executable="/bin/bash" if is_shell_interpreted else None,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        env=env,
-    ) as process:
+    with (
+        redact_db_errors(passwords),
+        subprocess.Popen(
+            run_cmd,
+            shell=is_shell_interpreted,  # nosec B602
+            executable="/bin/bash" if is_shell_interpreted else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+            env=env,
+        ) as process,
+    ):
         if process.stdout:
             for line in process.stdout:
                 log.info(line.rstrip())

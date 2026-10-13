@@ -17,6 +17,24 @@ A = "09185149"
 
 
 def functions(path, namespace):
+    import math
+
+    from pyinfdb.output_precision import OUTPUT_DECIMAL_PLACES
+    from pyinfdb.redaction import redact_db_errors
+
+    namespace.update(
+        math=math,
+        OUTPUT_DECIMAL_PLACES=OUTPUT_DECIMAL_PLACES,
+        redact_db_errors=redact_db_errors,
+        preflight_tool=MagicMock(),
+    )
+    if path.parent.name == "infdb-basedata-ways":
+        spec = __import__("importlib.util", fromlist=["util"]).spec_from_file_location(
+            "consumer_street_matching", path.parent / "src/street_matching.py"
+        )
+        module = __import__("importlib.util", fromlist=["util"]).module_from_spec(spec)
+        spec.loader.exec_module(module)
+        namespace["execute_sql_scripts"] = module.execute_sql_scripts
     tree = ast.parse(path.read_text())
     tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)]
     exec(compile(tree, str(path), "exec"), namespace)
@@ -30,7 +48,8 @@ class SourceConsumerTest(unittest.TestCase):
         infdb.get_env_variable.return_value = A
         infdb.connect.return_value.__enter__.return_value = db
         db.prepare_source_views.side_effect = lambda relations, scope, schema="opendata", **kwargs: (
-            "pg_temp" if schema == "opendata" else schema)
+            "pg_temp" if schema == "opendata" else schema
+        )
 
         def value(keys):
             if keys[-1] == "input_schema" or keys[-1] == "schema" and keys[-2] == "streets":
@@ -38,7 +57,11 @@ class SourceConsumerTest(unittest.TestCase):
             if keys[-1] == "schema" or keys[-1] == "output_schema":
                 return "basedata"
             if keys[-1] == "mixed_use":
-                return MagicMock()
+                import yaml
+
+                return yaml.safe_load((ROOT / "tools" / tool / "configs" / f"config-{tool}.yml").read_text())[tool][
+                    "mixed_use"
+                ]
             if keys[-1] == "census_building_type_resolution":
                 return "1km"
             if keys[-1] == "table":
@@ -46,11 +69,19 @@ class SourceConsumerTest(unittest.TestCase):
             return None
 
         infdb.get_config_value.side_effect = value
-        namespace = {"InfDB": lambda **kwargs: infdb, "Any": Any, "cast": cast, "Dict": Dict,
-                     "os": types.SimpleNamespace(path=os.path, listdir=lambda path: ["00_init.sql"], getpid=lambda: 1),
-                     "time": types.SimpleNamespace(time=lambda: 0),
-                     "buildings_to_street": MagicMock()}
-        functions(ROOT / "tools" / tool / "main.py", namespace)["main"]()
+        namespace = {
+            "InfDB": lambda **kwargs: infdb,
+            "Any": Any,
+            "cast": cast,
+            "Dict": Dict,
+            "os": types.SimpleNamespace(path=os.path, listdir=lambda path: ["00_init.sql"], getpid=lambda: 1),
+            "time": types.SimpleNamespace(time=lambda: 0),
+            "buildings_to_street": MagicMock(),
+        }
+        import contextlib
+
+        with contextlib.chdir(ROOT / "tools" / tool):
+            functions(ROOT / "tools" / tool / "main.py", namespace)["main"]()
         return db
 
     def test_building_pipeline_resolves_all_actual_inputs_before_sql(self):
@@ -81,7 +112,8 @@ class SourceConsumerTest(unittest.TestCase):
     def test_ways_pipeline_runs_on_view_connection(self):
         db = self.run_tool("infdb-basedata-ways")
         db.prepare_source_views.assert_called_once_with(
-            ["basemap_verkehrslinie", "bkg_vg5000_gem", "postcodes_germany"], A, "opendata")
+            ["basemap_verkehrslinie", "bkg_vg5000_gem", "postcodes_germany"], A, "opendata"
+        )
         self.assertEqual(db.execute_sql_files.call_args.kwargs["format_params"]["input_schema"], "pg_temp")
 
     def test_street_assignment_resolves_opendata_and_preserves_basedata(self):
@@ -97,13 +129,24 @@ class SourceConsumerTest(unittest.TestCase):
         pd = MagicMock()
         tree = ast.parse((ROOT / "src/infdb_package/pyinfdb/client.py").read_text())
         client = next(node for node in tree.body if isinstance(node, ast.ClassDef))
-        client.body = [node for node in client.body if isinstance(node, ast.FunctionDef)
-                       and node.name in ("prepare_source_views", "get_pandas")]
-        namespace = {"pd": pd, "Optional": Optional, "Dict": Dict, "Any": Any, "cast": cast,
-                     "__package__": "consumer_client_test",
-                     "format_source_sql": sources.format_source_sql}
+        client.body = [
+            node
+            for node in client.body
+            if isinstance(node, ast.FunctionDef) and node.name in ("prepare_source_views", "get_pandas")
+        ]
+        namespace = {
+            "pd": pd,
+            "Optional": Optional,
+            "Dict": Dict,
+            "Any": Any,
+            "cast": cast,
+            "__package__": "consumer_client_test",
+            "format_source_sql": sources.format_source_sql,
+            "redact_db_errors": __import__("pyinfdb.redaction", fromlist=["redact_db_errors"]).redact_db_errors,
+        }
         exec(compile(ast.Module(body=[client], type_ignores=[]), "client.py", "exec"), namespace)
         db = namespace["InfdbClient"]()
+        db._passwords = ()
         db.conn, db.get_db_engine = object(), MagicMock(return_value=object())
         db.get_pandas("SELECT 1")
         self.assertIs(pd.read_sql.call_args.args[1], db.get_db_engine.return_value)

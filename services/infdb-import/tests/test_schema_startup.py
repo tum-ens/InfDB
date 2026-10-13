@@ -24,12 +24,32 @@ class ImportSchemaTest(unittest.TestCase):
         self.db.execute_query.side_effect = self.execute_query
         package = types.ModuleType("src")
         modules = {"src": package, "pyinfdb": types.ModuleType("pyinfdb")}
+        modules["pyinfdb"].__path__ = [str(Path(__file__).resolve().parents[3] / "src/infdb_package/pyinfdb")]
         modules["pyinfdb"].InfDB = MagicMock(return_value=self.handler)
         for name in (
-            "basemap", "bkg", "census2022", "dwd", "gebaeude_neuburg",
-            "infdb_fdw_setup", "kwp_nrw", "kwp_nrw_oberhausen", "lod2", "need",
-            "nrw_opencloud", "opendata_bavaria", "openmeteo", "osm", "plz",
-            "tabula", "utils", "waermeatlas_hessen_bensheim",
+            "basemap",
+            "bkg",
+            "census2022_2011",
+            "census2022_regional",
+            "dependencies",
+            "import_state",
+            "dwd",
+            "dwd_cdc",
+            "openmastr",
+            "gebaeude_neuburg",
+            "infdb_fdw_setup",
+            "kwp_nrw",
+            "kwp_nrw_oberhausen",
+            "lod2",
+            "need",
+            "nrw_opencloud",
+            "opendata_bavaria",
+            "openmeteo",
+            "osm",
+            "plz",
+            "tabula",
+            "utils",
+            "waermeatlas_hessen_bensheim",
         ):
             module = types.ModuleType("src." + name)
             module.load = MagicMock()
@@ -48,16 +68,63 @@ class ImportSchemaTest(unittest.TestCase):
         self.main = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, modules):
             spec.loader.exec_module(self.main)
+        state_spec = importlib.util.spec_from_file_location(
+            "schema_state", Path(__file__).resolve().parents[1] / "src/import_state.py"
+        )
+        state = importlib.util.module_from_spec(state_spec)
+        state_spec.loader.exec_module(state)
+        self.main.import_state = MagicMock(wraps=state)
+        self.main.import_state.get_checkpoint.return_value = None
+        for name in ("ensure_state", "mark_started", "mark_finished", "reset_checkpoints", "drop_outputs"):
+            setattr(self.main.import_state, name, MagicMock())
+        self.main.dependencies.SCOPED_SOURCES = {
+            "basemap",
+            "osm",
+            "census2022_2011",
+            "census2022_regional",
+            "gebaeude_neuburg",
+            "kwp_nrw",
+            "kwp_nrw_oberhausen",
+            "waermeatlas_hessen_bensheim",
+        }
+        self.main.configure_source_resolver = MagicMock()
+        self.main.dependencies.preflight_import = MagicMock()
+        self.main.dependencies.preflight_lod2_derivation = MagicMock()
+        self.main.dependencies.check_lod2_output_schema = MagicMock()
+        self.main.dependencies.check_lod2_outputs = MagicMock()
+        original_main = self.main.main
+
+        def opted_in_clean():
+            with patch.dict(__import__("os").environ, INFDB_IMPORT_REPLACE="true", INFDB_IMPORT_MODE="clean"):
+                return original_main()
+
+        self.main.main = opted_in_clean
 
     def config_value(self, path):
+        if path[-1] == "max_cores":
+            return 2
+        if path == ["infdb-import"]:
+            return {
+                "mode": "clean",
+                "sources": {
+                    "bkg": {"status": "not-active"},
+                    "lod2": {
+                        "status": "active" if "lod2" in self.active_sources else "not-active",
+                        "schema": self.building_schema,
+                    },
+                    "tabula": {"status": "active" if "tabula" in self.active_sources else "not-active"},
+                },
+            }
         if path[-3:] == ["sources", "lod2", "schema"]:
             return self.building_schema
         if len(path) == 4 and path[1] == "sources" and path[-1] == "status":
             return "active" if path[2] in self.active_sources else "inactive"
         return "inactive"
 
-    def execute_query(self, query):
+    def execute_query(self, query, params=None):
         self.queries.append(query)
+        if "pg_try_advisory_lock" in query or "pg_advisory_unlock" in query:
+            return [(True,)]
         if "to_regclass" in query:
             return [self.citydb_tables]
         if "SELECT EXISTS" in query:
@@ -108,10 +175,11 @@ class ImportSchemaTest(unittest.TestCase):
                 process.assert_not_called()
 
     def test_schema_creation_failure_prevents_loader_start(self):
-        def fail_create(query):
+        def fail_create(query, params=None):
             if "CREATE SCHEMA" in query:
                 raise RuntimeError("permission denied")
-            self.execute_query(query)
+            return self.execute_query(query, params)
+
         self.db.execute_query.side_effect = fail_create
         with patch.object(self.main.mp, "Process") as process:
             with self.assertRaisesRegex(RuntimeError, "permission denied"):
@@ -130,8 +198,11 @@ class ImportSchemaTest(unittest.TestCase):
 
     def test_inactive_lod2_with_absent_or_empty_citydb_skips_postprocessing(self):
         self.active_sources = {"tabula"}
-        for tables in ((False, False, False, False, False), (True, True, True, True, True),
-                       (True, True, True, True, False)):
+        for tables in (
+            (False, False, False, False, False),
+            (True, True, True, True, True),
+            (True, True, True, True, False),
+        ):
             with self.subTest(tables=tables):
                 self.citydb_tables = tables
                 with patch.object(self.main.mp, "Process", side_effect=self.make_process):
@@ -162,10 +233,12 @@ class ImportSchemaTest(unittest.TestCase):
 
     def test_citydb_probe_permission_error_is_fatal(self):
         self.active_sources = {"tabula"}
-        def fail_probe(query):
+
+        def fail_probe(query, params=None):
             if "to_regclass" in query:
                 raise RuntimeError("permission denied")
-            return self.execute_query(query)
+            return self.execute_query(query, params)
+
         self.db.execute_query.side_effect = fail_probe
         with patch.object(self.main.mp, "Process", side_effect=self.make_process):
             with self.assertRaisesRegex(RuntimeError, "permission denied"):

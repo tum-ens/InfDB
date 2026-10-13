@@ -115,9 +115,12 @@ class Database:
     def read(self, query, params=(), limit=None):
         limit = row_limit(limit, self.settings.max_rows)
         connection = self.connect(
-            host=self.settings.db_host, port=self.settings.db_port,
-            dbname=self.settings.db_name, user=self.settings.db_role,
-            password=self.settings.db_password, connect_timeout=5,
+            host=self.settings.db_host,
+            port=self.settings.db_port,
+            dbname=self.settings.db_name,
+            user=self.settings.db_role,
+            password=self.settings.db_password,
+            connect_timeout=5,
             application_name="infdb-mcp",
             options="-c default_transaction_read_only=on -c standard_conforming_strings=on",
         )

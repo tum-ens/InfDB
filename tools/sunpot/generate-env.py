@@ -64,7 +64,9 @@ if __name__ == "__main__":
     parser.add_argument("--config", default=input_path, help="Sunpot credentials YAML")
     parser.add_argument("--import-config", required=True, help="Active config-infdb-import.yml")
     parser.add_argument("--data-dir", required=True, help="Host directory mounted as ../data in infdb-import")
-    parser.add_argument("--sunset-dir", required=True, help="Existing relative SUNSET_DIR mount value for exported CSVs")
+    parser.add_argument(
+        "--sunset-dir", required=True, help="Existing relative SUNSET_DIR mount value for exported CSVs"
+    )
     parser.add_argument("--output", default=file_path, help="Destination .env file")
     args = parser.parse_args()
 

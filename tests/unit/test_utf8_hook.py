@@ -9,11 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from pre_commit.all_languages import languages
-from pre_commit.clientlib import load_config
-from pre_commit.commands.run import Classifier
-from pre_commit.repository import _non_cloned_repository_hooks
-from pre_commit.store import Store
+# pre-commit ships no type stubs or py.typed marker.
+from pre_commit.all_languages import languages  # type: ignore[import-untyped]
+from pre_commit.clientlib import load_config  # type: ignore[import-untyped]
+from pre_commit.commands.run import Classifier  # type: ignore[import-untyped]
+from pre_commit.repository import _non_cloned_repository_hooks  # type: ignore[import-untyped]
+from pre_commit.store import Store  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -122,6 +123,18 @@ class TestUtf8Hook(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assertIn(b"sample.py", output)
         self.assertEqual(json.loads(output), ["--", "sample.py"])
+
+    def test_python_fallback_checks_actual_selected_bytes(self):
+        (self.root / "bin" / "isutf8").rename(self.root / "bin" / "validator-disabled")
+        valid = self.write_file("valid.py")
+        invalid = self.write_file("invalid.py", b"\xff")
+        self.write_file("untracked.py", b"\xff")
+        status, output = self.run_hook([valid])
+        self.assertEqual(status, 0, output)
+        status, output = self.run_hook([invalid])
+        self.assertEqual(status, 1, output)
+        self.assertIn(b"invalid.py", output)
+        self.assertNotIn(b"untracked.py", output)
 
     def test_does_not_scan_unselected_files(self):
         name = self.write_file("sample.py")

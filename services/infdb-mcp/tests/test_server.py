@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from typing import Any, Callable
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -11,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import Settings
 from database import COLUMNS, TABLES
 
+create_server: Callable[..., Any] | None
 try:
     import httpx
     from mcp.server.mcpserver.exceptions import ToolError
@@ -21,7 +23,9 @@ except ModuleNotFoundError as error:
     create_server = None
 else:
     from http_auth import BearerAuth
-    from server import create_server
+    from server import create_server as sdk_create_server
+
+    create_server = sdk_create_server
 
 
 @unittest.skipIf(create_server is None, "Optional MCP SDK dependencies are not installed")
@@ -82,15 +86,22 @@ class ServerTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_http_bearer_host_origin_and_initialize_without_sockets(self):
         app = self.mcp.streamable_http_app(
-            stateless_http=True, json_response=True, max_request_body_size=65_536,
+            stateless_http=True,
+            json_response=True,
+            max_request_body_size=65_536,
             transport_security=TransportSecuritySettings(
                 enable_dns_rebinding_protection=True,
-                allowed_hosts=["127.0.0.1:8000"], allowed_origins=["http://127.0.0.1:8000"],
+                allowed_hosts=["127.0.0.1:8000"],
+                allowed_origins=["http://127.0.0.1:8000"],
             ),
         )
         body = {
-            "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-11-25", "capabilities": {},
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
                 "clientInfo": {"name": "test", "version": "1"},
             },
         }

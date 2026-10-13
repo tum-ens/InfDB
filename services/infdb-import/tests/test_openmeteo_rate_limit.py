@@ -16,6 +16,8 @@ from urllib3.response import HTTPResponse
 
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "openmeteo_http.py"
 SPEC = importlib.util.spec_from_file_location("openmeteo_http_under_test", SOURCE)
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("Repository test module could not be loaded")
 http = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(http)
 

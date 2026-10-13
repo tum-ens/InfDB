@@ -2,9 +2,9 @@
 
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from typing import Dict, Optional, Tuple
 
 from .source_resolution import SourceSchema, temp_view_name
-from typing import Dict, Optional, Tuple
 
 
 class DependencyError(RuntimeError):
@@ -73,8 +73,8 @@ def probe(db, requirement: Input, schema: str) -> Binding:
     if requirement.writable and relkind not in ("r", "p"):
         raise DependencyError("write input requires a local table")
     columns = db.execute_query(
-        "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass(%s) "
-        "AND attnum > 0 AND NOT attisdropped", (relation,),
+        "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass(%s) AND attnum > 0 AND NOT attisdropped",
+        (relation,),
     )
     needed = set(requirement.columns + requirement.non_null)
     needed.update(column for column, _ in requirement.values)
@@ -126,18 +126,29 @@ def preflight(infdb, inputs, *, bindable=False, db=None, schema_bindings=None) -
         raise ValueError("dependencies.providers must be a mapping")
     inputs = tuple(inputs)
     # A shared config can contain contracts for other tasks; only consume our keys.
-    bindings = {}
+    bindings: Dict[str, Optional[Binding]] = {}
     failures = []
-    with (nullcontext(db) if db is not None else infdb.connect()) as db:
+    with nullcontext(db) if db is not None else infdb.connect() as db:
         for item in inputs:
             if schema_bindings and not item.writable:
                 # A logical-input override can keep a central catalogue physical
                 # while other reads from the same schema use session-local views.
                 selected = schema_bindings.get(item.logical, schema_bindings.get(item.schema))
                 if selected is not None:
-                    table = temp_view_name(selected.logical_schema + "." + item.table) if isinstance(selected, SourceSchema) else item.table
+                    table = (
+                        temp_view_name(selected.logical_schema + "." + item.table)
+                        if isinstance(selected, SourceSchema)
+                        else item.table
+                    )
                     item = replace(item, schema=str(selected), table=table)
-            schemas = None if schema_bindings else configured.get(item.logical)
+            configured_schemas = configured.get(item.logical)
+            if configured_schemas is not None and (
+                not isinstance(configured_schemas, list)
+                or not configured_schemas
+                or not all(isinstance(schema, str) and schema for schema in configured_schemas)
+            ):
+                raise ValueError(f"Invalid provider list for {item.logical}")
+            schemas = None if schema_bindings else configured_schemas
             if schemas is None:
                 schemas = [item.schema]
                 if bindable and item.schema == "opendata":

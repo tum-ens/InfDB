@@ -5,9 +5,10 @@ import sqlite3
 import unittest
 from pathlib import Path
 
-
 SOURCE = Path(__file__).resolve().parents[1] / "src" / "census_tables.py"
 spec = importlib.util.spec_from_file_location("census_tables", SOURCE)
+if spec is None or spec.loader is None:
+    raise ImportError("Repository test module could not be loaded")
 census_tables = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(census_tables)
 
@@ -70,8 +71,13 @@ class MemoryClient:
         return self.sql.execute(query.replace("%s", "?"), params or ()).fetchall()
 
     def create_source(self, name, resolution, count, reorder=False, extra=False):
-        columns = [f'gitter_id_{resolution} text', f'x_mp_{resolution} bigint',
-                   f'y_mp_{resolution} bigint', 'einwohner bigint', 'geom text']
+        columns = [
+            f"gitter_id_{resolution} text",
+            f"x_mp_{resolution} bigint",
+            f"y_mp_{resolution} bigint",
+            "einwohner bigint",
+            "geom text",
+        ]
         values = [f"cell-{resolution}", 100, 200, count, "POINT(100 200)"]
         if reorder:
             columns.reverse()
@@ -98,11 +104,11 @@ class CensusTablesTest(unittest.TestCase):
         ).fetchall()
 
     def test_all_resolutions_and_legacy_column_contract(self):
-        for resolution, count in zip(census_tables.RESOLUTIONS, (3, 30, 300)):
+        for resolution, count in zip(census_tables.RESOLUTIONS, (3, 30, 300), strict=True):
             self.db.create_source(f"load_{resolution}", resolution, count, reorder=resolution == "1km")
         self.publish({r: f"load_{r}" for r in census_tables.RESOLUTIONS})
         self.assertEqual({r[0]: r[4] for r in self.rows()}, {"100m": 3, "1km": 30, "10km": 300})
-        for resolution, count in zip(census_tables.RESOLUTIONS, (3, 30, 300)):
+        for resolution, count in zip(census_tables.RESOLUTIONS, (3, 30, 300), strict=True):
             result = self.db.sql.execute(
                 f"SELECT gitter_id_{resolution}, x_mp_{resolution}, y_mp_{resolution}, einwohner, geom "
                 f"FROM opendata.zensus_2022_{resolution}_bevoelkerungszahl"
@@ -121,8 +127,9 @@ class CensusTablesTest(unittest.TestCase):
         self.publish({"100m": "second"})
         self.publish({"100m": "second"})
         self.assertEqual({r[0]: r[4] for r in self.rows()}, {"100m": 7, "1km": 30})
-        self.assertEqual(before, self.db.execute_query("SELECT a.attname", (
-            "opendata", "zensus_2022_100m_bevoelkerungszahl")))
+        self.assertEqual(
+            before, self.db.execute_query("SELECT a.attname", ("opendata", "zensus_2022_100m_bevoelkerungszahl"))
+        )
 
     def test_migrate_existing_without_download_and_preserve_select_grants(self):
         legacy = "zensus_2022_100m_bevoelkerungszahl"
@@ -136,7 +143,7 @@ class CensusTablesTest(unittest.TestCase):
         self.assertTrue(any('CAST("x_mp" AS bigint) AS "x_mp_100m"' in sql for sql in views))
         grants = [sql for sql, _ in self.db.statements if sql.startswith("GRANT SELECT")]
         self.assertTrue(any('TO "reader";' in sql for sql in grants))
-        self.assertTrue(any('TO PUBLIC;' in sql for sql in grants))
+        self.assertTrue(any("TO PUBLIC;" in sql for sql in grants))
         self.assertTrue(any('TO "delegator" WITH GRANT OPTION;' in sql for sql in grants))
 
     def test_reimport_also_migrates_unconfigured_legacy_resolution(self):
@@ -151,9 +158,12 @@ class CensusTablesTest(unittest.TestCase):
         self.db.create_source("first", "100m", 3)
         self.db.create_source("second", "1km", 30, extra=True)
         self.publish({"100m": "first", "1km": "second"})
-        self.assertEqual(self.db.sql.execute(
-            "SELECT resolution, marker FROM opendata.zensus_2022_bevoelkerungszahl ORDER BY resolution"
-        ).fetchall(), [("100m", None), ("1km", "*")])
+        self.assertEqual(
+            self.db.sql.execute(
+                "SELECT resolution, marker FROM opendata.zensus_2022_bevoelkerungszahl ORDER BY resolution"
+            ).fetchall(),
+            [("100m", None), ("1km", "*")],
+        )
 
     def test_dependency_failure_rolls_back_entire_category(self):
         legacy = "zensus_2022_100m_bevoelkerungszahl"
@@ -163,15 +173,16 @@ class CensusTablesTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "dependent materialized view"):
             self.publish({"100m": "replacement"})
         self.assertEqual(self.db.sql.execute(f"SELECT einwohner FROM opendata.{legacy}").fetchall(), [(3,)])
-        self.assertEqual(self.db.execute_query("SELECT c.relkind", (
-            "opendata", "zensus_2022_bevoelkerungszahl")), [])
+        self.assertEqual(self.db.execute_query("SELECT c.relkind", ("opendata", "zensus_2022_bevoelkerungszahl")), [])
         self.assertFalse(any("CASCADE" in sql for sql, _ in self.db.statements))
 
     def test_type_mismatch_keeps_previously_published_data(self):
         self.db.create_source("first", "100m", 3)
         self.publish({"100m": "first"})
-        self.db.sql.execute("CREATE TABLE opendata.invalid (gitter_id_100m text, x_mp_100m bigint, "
-                            "y_mp_100m bigint, einwohner text, geom text)")
+        self.db.sql.execute(
+            "CREATE TABLE opendata.invalid (gitter_id_100m text, x_mp_100m bigint, "
+            "y_mp_100m bigint, einwohner text, geom text)"
+        )
         with self.assertRaisesRegex(ValueError, "Incompatible Census target type"):
             self.publish({"100m": "invalid"})
         self.assertEqual(self.rows()[0][4], 3)
@@ -186,8 +197,9 @@ class CensusTablesTest(unittest.TestCase):
         self.publish({"100m": "first"})
         for resolution in ("250m", None):
             with self.assertRaises(sqlite3.IntegrityError):
-                self.db.sql.execute("INSERT INTO opendata.zensus_2022_bevoelkerungszahl (resolution) VALUES (?)",
-                                    (resolution,))
+                self.db.sql.execute(
+                    "INSERT INTO opendata.zensus_2022_bevoelkerungszahl (resolution) VALUES (?)", (resolution,)
+                )
 
 
 if __name__ == "__main__":

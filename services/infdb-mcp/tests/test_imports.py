@@ -14,6 +14,7 @@ class ServerImportTest(unittest.TestCase):
         real_import = builtins.__import__
 
         for missing in ("server", "unexpected_server_dependency"):
+
             def import_module(name, *args, missing=missing, **kwargs):
                 if name == "httpx":
                     return SimpleNamespace()

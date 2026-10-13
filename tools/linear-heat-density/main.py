@@ -8,7 +8,6 @@ import os
 
 from pyinfdb import InfDB
 from pyinfdb.output_precision import OUTPUT_DECIMAL_PLACES
-
 from pyinfdb.tool_dependencies import preflight_tool
 
 
@@ -63,7 +62,6 @@ def main():
             "buildings_to_streets_ways_id_column": infdb.get_config_value(
                 [infdb.get_toolname(), "data", "input", "buildings-to-streets", "id-ways-column"]
             ),
-
             "streets_schema": infdb.get_config_value([infdb.get_toolname(), "data", "input", "streets", "schema"]),
             "streets_table": infdb.get_config_value([infdb.get_toolname(), "data", "input", "streets", "table"]),
             "streets_id_expr": streets_id_expr,
@@ -82,10 +80,9 @@ def main():
                 infdb.get_config_value([infdb.get_toolname(), "data", "input", "heat-demand", "heat-demand-column"])
             }"',
             "output_schema": infdb.get_config_value([infdb.get_toolname(), "data", "output", "schema"]),
-            "output_table": infdb.get_config_value([infdb.get_toolname(), "data", "output", "table"]), 
+            "output_table": infdb.get_config_value([infdb.get_toolname(), "data", "output", "table"]),
             "tool_name": infdb.get_toolname(),
             "process_id": os.getpid(),
-            
         }
         preflight_tool(infdb, ags, format_params)
         SQL_DIR = os.path.join("sql")  # add subfolders here if needed ("sql/subfolder")

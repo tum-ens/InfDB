@@ -93,6 +93,9 @@
 --   Every evidence source is optional. Where a source is not imported the
 --   corresponding flags stay false and the script degrades gracefully.
 --
+-- Only configured non_residential_indicators may exclude a candidate;
+-- an empty list intentionally disables exclusions.
+--
 -- STEP 2 - VALIDATION
 --   None of the flags above is trusted by assumption. Each is checked
 --   against the buildings LOD2 already calls Residential in this AGS
@@ -544,6 +547,7 @@ WITH cand AS (
     FROM unpivoted u
     JOIN temp_mix_validation val ON val.flag = u.flag
     WHERE u.fires AND val.trusted
+      AND u.flag = ANY(ARRAY[{mu_non_residential_indicators}]::text[])
     GROUP BY u.id
 )
 SELECT c.id, r.exclusion_reason
@@ -582,7 +586,7 @@ WHERE b.id = d.id AND d.exclusion_reason IS NOT NULL;
 -- imported no cell has a quota and this step is a no-op.
 DO $$
 BEGIN
-    IF NOT {mu_zensus_2011_100m_gebaeude_art_available} OR to_regclass('{input_schema}.zensus_2011_100m_gebaeude_art') IS NULL THEN
+    IF '{mu_status}' <> 'active' OR NOT {mu_zensus_2011_100m_gebaeude_art_available} OR to_regclass('{input_schema}.zensus_2011_100m_gebaeude_art') IS NULL THEN
         RAISE NOTICE '[MixedUse] zensus_2011_100m_gebaeude_art not present - cell quota skipped';
         RETURN;
     END IF;

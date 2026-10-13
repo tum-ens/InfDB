@@ -34,10 +34,12 @@ class WindowDataFrameTest(unittest.TestCase):
         self.assertTrue((result["frame_fraction"] == 0.1).all())
 
     def test_lod2_allocation_uses_wall_area_and_outward_normal(self):
-        faces = pd.DataFrame({
-            "building_objectid": ["a", "a", "b", "outside"],
-            "geometry": [self.east, json.dumps(self.south), self.east, None],
-        })
+        faces = pd.DataFrame(
+            {
+                "building_objectid": ["a", "a", "b", "outside"],
+                "geometry": [self.east, json.dumps(self.south), self.east, None],
+            }
+        )
         result = windows.build_window_dataframe(self.buildings, faces)
         self.assertEqual(result["id"].tolist(), ["a", "a", "b"])
         self.assertEqual(result["area"].tolist(), [10.0, 20.0, 12.0])
@@ -62,7 +64,7 @@ class WindowDataFrameTest(unittest.TestCase):
     def test_oblique_wall_orientation(self):
         face = polygon([[0, 0, 0], [-10, 10, 0], [-10, 10, 3], [0, 0, 3], [0, 0, 0]])
         area, orientation = windows.get_wall_properties(face)
-        self.assertAlmostEqual(area, 30 * 2 ** 0.5)
+        self.assertAlmostEqual(area, 30 * 2**0.5)
         self.assertAlmostEqual(orientation, 45.0)
 
     def test_invalid_wall_geometry_is_rejected(self):
@@ -108,9 +110,17 @@ class WindowDataFrameTest(unittest.TestCase):
     def test_entise_adapter_reduces_only_the_solar_aperture(self):
         frame = windows.build_window_dataframe(self.buildings, frame_fraction=0.2)
         result = windows.to_entise_windows(frame)
-        self.assertEqual(list(result.columns), [
-            "id", "area[m2]", "orientation[degree]", "tilt[degree]", "g_value[1]", "shading[1]",
-        ])
+        self.assertEqual(
+            list(result.columns),
+            [
+                "id",
+                "area[m2]",
+                "orientation[degree]",
+                "tilt[degree]",
+                "g_value[1]",
+                "shading[1]",
+            ],
+        )
         areas = result.groupby("id")["area[m2]"].sum()
         self.assertAlmostEqual(areas["a"], 24.0)
         self.assertAlmostEqual(areas["b"], 9.6)

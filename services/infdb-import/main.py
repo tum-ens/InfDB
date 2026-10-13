@@ -11,14 +11,13 @@ from pyinfdb.source_views import configure_source_resolver
 from src import (
     basemap,
     bkg,
-    census2022_2011 as census2022,
     census2022_regional,
     dependencies,
     dwd,
     dwd_cdc,
     gebaeude_neuburg,
-    infdb_fdw_setup,
     import_state,
+    infdb_fdw_setup,
     kwp_nrw,
     kwp_nrw_oberhausen,
     lod2,
@@ -33,6 +32,9 @@ from src import (
     utils,
     waermeatlas_hessen_bensheim,
     # wetterdienst,
+)
+from src import (
+    census2022_2011 as census2022,
 )
 
 # Source names must match the YAML keys, not the Python module names.
@@ -115,6 +117,7 @@ def _ensure_building_schema(infdb: InfDB, schema) -> None:
     with infdb.connect() as db:
         db.execute_query(f'CREATE SCHEMA IF NOT EXISTS "{schema.lower()}";')
 
+
 def _existing_citydb_has_buildings(infdb: InfDB) -> bool:
     # Match the actual helpers' dependencies and search_path resolution. An
     # absent/empty database is different from a partial or inaccessible CityDB.
@@ -148,19 +151,30 @@ def _validate_import_config(config, mode):
     sources = config.get("sources", {})
     building_schema = sources.get("lod2", {}).get("schema")
     lod2_active = sources.get("lod2", {}).get("status") == "active"
-    if lod2_active and (not isinstance(building_schema, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", building_schema)):
+    if lod2_active and (
+        not isinstance(building_schema, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]*", building_schema)
+    ):
         raise ValueError("sources.lod2.schema must be a non-empty unquoted SQL schema identifier")
-    if mode == "clean" and sources.get("bkg", {}).get("status") != "active" and config.get("fdw", {}).get("status") != "active":
-        scoped_active = [name for name in dependencies.SCOPED_SOURCES
-                         if sources.get(name, {}).get("status") == "active"]
+    if (
+        mode == "clean"
+        and sources.get("bkg", {}).get("status") != "active"
+        and config.get("fdw", {}).get("status") != "active"
+    ):
+        scoped_active = [
+            name for name in dependencies.SCOPED_SOURCES if sources.get(name, {}).get("status") == "active"
+        ]
         dwd_scope = sources.get("dwd", {}).get("scope")
         if sources.get("dwd", {}).get("status") == "active" and (dwd_scope is None or bool(dwd_scope)):
             scoped_active.append("dwd")
-        if lod2_active and any(sources.get("lod2", {}).get(region, {}).get("status") == "active"
-                               for region in ("nrw", "bavaria", "baden_wuerttemberg")):
+        if lod2_active and any(
+            sources.get("lod2", {}).get(region, {}).get("status") == "active"
+            for region in ("nrw", "bavaria", "baden_wuerttemberg")
+        ):
             scoped_active.append("lod2")
         if scoped_active:
-            raise DependencyError("clean requires active BKG or FDW boundaries for: " + ", ".join(sorted(scoped_active)))
+            raise DependencyError(
+                "clean requires active BKG or FDW boundaries for: " + ", ".join(sorted(scoped_active))
+            )
 
 
 def _run_import(infdb, db, mode, remove_source, config):
@@ -209,6 +223,8 @@ def _run_import(infdb, db, mode, remove_source, config):
         checkpoint = import_state.get_checkpoint(infdb, source)
         active = sources.get(source, {}).get("status") == "active"
         run = import_state.should_run(mode, active, digest, checkpoint)
+        if not active:
+            log.info("Source %s: SKIPPED (inactive)", source)
         if active and not run:
             log.info("Skipping completed source %s (unchanged configuration)", source)
         return run
@@ -227,7 +243,12 @@ def _run_import(infdb, db, mode, remove_source, config):
         for process in processes:
             process.join()
             process_results.append((process.name, process.exitcode))
-            log.info("Process %s done - exitcode: %s", process.name, process.exitcode)
+            log.info(
+                "Process %s done - status: %s, exit code: %s",
+                process.name,
+                "COMPLETED" if process.exitcode == 0 else "FAILED",
+                process.exitcode,
+            )
             process.close()
         processes.clear()
 
@@ -249,6 +270,8 @@ def _run_import(infdb, db, mode, remove_source, config):
     finally:
         finish_batch()
 
+    completed = [name for name, exitcode in process_results if exitcode == 0]
+    log.info("Completed processes (%s/%s): %s", len(completed), len(process_results), ", ".join(completed))
     failed = [name for name, exitcode in process_results if exitcode != 0]
     if failed:
         raise RuntimeError("Failed sources: " + ", ".join(failed))
@@ -258,6 +281,7 @@ def _run_import(infdb, db, mode, remove_source, config):
             _ensure_building_schema(infdb, building_schema)
             utils.create_building_tables(infdb=infdb)
     log.info("Import mode %s finished", mode)
+    log.info("Import completed without reported errors")
 
 
 def main() -> None:
@@ -265,8 +289,7 @@ def main() -> None:
     if os.environ.get("INFDB_IMPORT_REPLACE", "false").strip().lower() != "true":
         logging.basicConfig(level=logging.INFO)
         logging.getLogger(__name__).info(
-            "Skipping infdb-import: INFDB_IMPORT_REPLACE is not true; "
-            "existing data is preserved."
+            "Skipping infdb-import: INFDB_IMPORT_REPLACE is not true; existing data is preserved."
         )
         return
 

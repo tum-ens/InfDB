@@ -33,16 +33,18 @@ UNIT_TABLES = {
 }
 REQUIRED_COLUMNS = {"EinheitMastrNummer", "Gemeindeschluessel", "Laengengrad", "Breitengrad"}
 # Python str.strip whitespace, also passed to SQLite trim for equivalent AGS selection.
-AGS_WHITESPACE = (" \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
-                  "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
+AGS_WHITESPACE = (
+    " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005"
+    "\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
 
 
 def read_options(infdb: InfDB) -> dict:
     """Validate active-source options before downloading or modifying tables."""
     keys = [infdb.get_toolname(), "sources", "openmastr"]
-    options = {key: infdb.get_config_value(keys + [key]) for key in (
-        "schema", "prefix", "date", "chunksize", "technologies"
-    )}
+    options = {
+        key: infdb.get_config_value(keys + [key]) for key in ("schema", "prefix", "date", "chunksize", "technologies")
+    }
     for key in ("schema", "prefix"):
         if not isinstance(options[key], str) or not re.fullmatch(r"[a-z_][a-z0-9_]*", options[key]):
             raise ValueError(f"openmastr.{key} must be a lowercase SQL identifier")
@@ -86,7 +88,8 @@ def transform_units(frame: pd.DataFrame, scope_ags: list[str], srid: int) -> pd.
     if valid.any():
         points = gpd.GeoSeries(
             gpd.points_from_xy(longitude.loc[valid], latitude.loc[valid]),
-            index=result.index[valid], crs=4326,
+            index=result.index[valid],
+            crs=4326,
         ).to_crs(srid)
         result.loc[valid, "geom"] = points.map(lambda point: f"SRID={srid};{point.wkt}")
     return result
@@ -123,7 +126,8 @@ def download_registry(options: dict, source_engine, log: logging.Logger) -> None
     try:
         os.environ.update(environment)
         # Import only after setting project home: open-MaStR writes config/logs on import.
-        from open_mastr import Mastr
+        # Pinned open-mastr 1.0.0 has no stubs or py.typed marker.
+        from open_mastr import Mastr  # type: ignore[import-untyped]
 
         upstream = logging.getLogger("open-MaStR")
         previous_propagate = upstream.propagate
@@ -131,16 +135,20 @@ def download_registry(options: dict, source_engine, log: logging.Logger) -> None
         upstream.addHandler(handler)
         registry = Mastr(engine=source_engine, output_dir=str(output_dir))
         registry.download(
-            method="bulk", data=options["technologies"], date=snapshot_date,
-            english=False, add_views_for_old_table_names=False,
+            method="bulk",
+            data=options["technologies"],
+            date=snapshot_date,
+            english=False,
+            add_views_for_old_table_names=False,
         )
         if handler.failed:
             raise RuntimeError("open-MaStR reported errors; refusing to import an incomplete snapshot")
         archive_path = output_dir / "data" / "xml_download" / f"Gesamtdatenexport_{snapshot_date}.zip"
         with ZipFile(archive_path) as archive:
             # Match the package's XML table-name normalization, including numbered parts.
-            present = {name.lower().split("_")[0].split(".")[0] for name in archive.namelist()
-                       if name.lower().endswith(".xml")}
+            present = {
+                name.lower().split("_")[0].split(".")[0] for name in archive.namelist() if name.lower().endswith(".xml")
+            }
         missing = [name for name in options["tables"] if name.lower() not in present]
         if missing:
             raise RuntimeError(f"MaStR snapshot is missing selected unit XML tables: {', '.join(missing)}")
@@ -175,7 +183,12 @@ def import_units(source_engine, target_engine, options: dict, scope_ags: list[st
             # Create even an empty scoped table, retaining numeric/date source types.
             empty = pd.DataFrame(columns=list(table.columns.keys()))
             transform_units(empty, scope_ags, srid).to_sql(
-                table_name, target, schema=options["schema"], if_exists="replace", index=False, dtype=pandas_types,
+                table_name,
+                target,
+                schema=options["schema"],
+                if_exists="replace",
+                index=False,
+                dtype=pandas_types,
             )
             count = 0
             query = select(table).where(func.trim(table.c.Gemeindeschluessel, AGS_WHITESPACE).in_(accepted_ags))
@@ -184,7 +197,12 @@ def import_units(source_engine, target_engine, options: dict, scope_ags: list[st
                 if scoped.empty:
                     continue
                 scoped.to_sql(
-                    table_name, target, schema=options["schema"], if_exists="append", index=False, dtype=pandas_types,
+                    table_name,
+                    target,
+                    schema=options["schema"],
+                    if_exists="append",
+                    index=False,
+                    dtype=pandas_types,
                 )
                 count += len(scoped)
             log.info("MaStR: loaded %d units into %s.%s", count, options["schema"], table_name)

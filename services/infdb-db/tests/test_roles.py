@@ -2,12 +2,11 @@
 
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
-
+from pathlib import Path
 
 SERVICE = Path(__file__).resolve().parents[1]
 ROOT = SERVICE.parents[1]
@@ -55,8 +54,20 @@ class RoleSetupTest(unittest.TestCase):
             second = json.loads(subprocess.check_output(command, env=env, text=True))
             self.assertEqual(first, second)
             self.assertEqual({key: first["env"][key] for key in VARIABLES}, dict.fromkeys(VARIABLES, ""))
-            self.assertEqual(first["args"], ["-X", "-v", "ON_ERROR_STOP=1", "--username", "admin",
-                                             "--dbname", "infdb", "-f", str(SERVICE / "sql/roles.sql")])
+            self.assertEqual(
+                first["args"],
+                [
+                    "-X",
+                    "-v",
+                    "ON_ERROR_STOP=1",
+                    "--username",
+                    "admin",
+                    "--dbname",
+                    "infdb",
+                    "-f",
+                    str(SERVICE / "sql/roles.sql"),
+                ],
+            )
             secret = "quotes'\\\"$; do not interpolate"
             env.update(SERVICES_POSTGRES_TOOL_USER="tool runner", SERVICES_POSTGRES_TOOL_PASSWORD=secret)
             configured = json.loads(subprocess.check_output(command, env=env, text=True))
@@ -67,8 +78,11 @@ class RoleSetupTest(unittest.TestCase):
         self.assertRegex(self.sql, r"(?s)BEGIN;.*DO \$\$.*COMMIT;")
         self.assertIn("pg_advisory_xact_lock(166030)", self.sql)
         for name in ("group_name", "login_name"):
-            self.assertRegex(self.sql, rf"(?s)IF NOT EXISTS \(SELECT 1 FROM pg_roles WHERE rolname = {name}\) THEN\s+"
-                                      rf"EXECUTE format\('CREATE ROLE %I")
+            self.assertRegex(
+                self.sql,
+                rf"(?s)IF NOT EXISTS \(SELECT 1 FROM pg_roles WHERE rolname = {name}\) THEN\s+"
+                rf"EXECUTE format\('CREATE ROLE %I",
+            )
         self.assertIn("CREATE SCHEMA IF NOT EXISTS %I", self.sql)
         self.assertNotRegex(self.sql, r"\bDROP\s+(ROLE|SCHEMA|TABLE)\b")
 
@@ -119,7 +133,9 @@ class RoleSetupTest(unittest.TestCase):
     def test_passwords_are_quoted_and_settings_do_not_print_them(self):
         self.assertIn("ALTER ROLE %I PASSWORD %L", self.sql)
         for variable in ("fdw_password", "tool_password"):
-            self.assertIn(f"set_config('infdb.{variable}', :'{variable}', true) IS NOT NULL AS {variable}_set", self.sql)
+            self.assertIn(
+                f"set_config('infdb.{variable}', :'{variable}', true) IS NOT NULL AS {variable}_set", self.sql
+            )
         self.assertIn("\\gset", self.sql)
 
 

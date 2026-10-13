@@ -3,7 +3,6 @@
 import numpy as np
 import pandas as pd
 
-
 WEATHER_COLUMNS = {
     "measurement:temperature_2m": "air_temperature[C]",
     "measurement:shortwave_radiation_instant": "global_horizontal_irradiance[W m-2]",
@@ -19,9 +18,11 @@ def prepare_weather(rows, mapping, building_ids, start, end):
     temperature and irradiance siblings from that metadata record's grid_id,
     even when bld2ts happens to reference another variable at that location.
     """
-    selected = mapping[mapping["bld_objectid"].isin(building_ids)][
-        ["bld_objectid", "ts_metadata_id"]
-    ].drop_duplicates().rename(columns={"bld_objectid": "id", "ts_metadata_id": "weather"})
+    selected = (
+        mapping[mapping["bld_objectid"].isin(building_ids)][["bld_objectid", "ts_metadata_id"]]
+        .drop_duplicates()
+        .rename(columns={"bld_objectid": "id", "ts_metadata_id": "weather"})
+    )
     if selected["id"].duplicated().any() or selected["weather"].isna().any():
         raise ValueError("Window weather requires one unambiguous bld2ts mapping per building")
     if set(selected["id"]) != set(building_ids):

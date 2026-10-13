@@ -13,11 +13,14 @@ from src import timedata, window_weather
 
 def weather_rows(start, end, weather_id=7):
     times = pd.date_range(start, end, freq="h", inclusive="left", tz="UTC")
-    return pd.DataFrame([
-        [weather_id, variable, time, value, 50.0, 6.0]
-        for variable, value in zip(window_weather.WEATHER_COLUMNS, [0.0, 300.0, 80.0, 500.0])
-        for time in times
-    ], columns=["weather_id", "variable", "time", "value", "latitude", "longitude"])
+    return pd.DataFrame(
+        [
+            [weather_id, variable, time, value, 50.0, 6.0]
+            for variable, value in zip(window_weather.WEATHER_COLUMNS, [0.0, 300.0, 80.0, 500.0], strict=True)
+            for time in times
+        ],
+        columns=["weather_id", "variable", "time", "value", "latitude", "longitude"],
+    )
 
 
 class WindowWeatherTest(unittest.TestCase):
@@ -31,7 +34,9 @@ class WindowWeatherTest(unittest.TestCase):
         return window_weather.prepare_weather(
             self.rows if rows is None else rows,
             self.mapping if mapping is None else mapping,
-            ["a", "b"], self.start, self.end,
+            ["a", "b"],
+            self.start,
+            self.end,
         )
 
     def test_variables_are_pivoted_once_per_location_in_utc(self):
@@ -56,12 +61,14 @@ class WindowWeatherTest(unittest.TestCase):
                 self.prepare(rows)
 
     def test_missing_ambiguous_mapping_and_invalid_location_fail(self):
-        for mapping in (self.mapping.iloc[:1], self.mapping.assign(ts_metadata_id=None),
-                        pd.concat([self.mapping, self.mapping.iloc[:1].assign(ts_metadata_id=8)])):
+        for mapping in (
+            self.mapping.iloc[:1],
+            self.mapping.assign(ts_metadata_id=None),
+            pd.concat([self.mapping, self.mapping.iloc[:1].assign(ts_metadata_id=8)]),
+        ):
             with self.subTest(mapping=mapping), self.assertRaises(ValueError):
                 self.prepare(mapping=mapping)
-        for rows in (self.rows.iloc[:0], self.rows.assign(latitude=91),
-                     self.rows.assign(longitude=float("nan"))):
+        for rows in (self.rows.iloc[:0], self.rows.assign(latitude=91), self.rows.assign(longitude=float("nan"))):
             with self.subTest(rows=len(rows)), self.assertRaises(ValueError):
                 self.prepare(rows)
 

@@ -1,6 +1,8 @@
 """Check column guards without importing optional scientific dependencies."""
-import ast
+
 import __future__
+
+import ast
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,8 +26,10 @@ class RefurbishmentColumnValidationTest(unittest.TestCase):
             functions = load_functions(optimize)
             for name in FUNCTIONS:
                 with self.subTest(optimize=optimize, function=name):
-                    args = (SimpleNamespace(columns=["age"]), 2030, {}, None) if name == FUNCTIONS[0] else (
-                        SimpleNamespace(columns=["age"]), {}, None, None
+                    args = (
+                        (SimpleNamespace(columns=["age"]), 2030, {}, None)
+                        if name == FUNCTIONS[0]
+                        else (SimpleNamespace(columns=["age"]), {}, None, None)
                     )
                     with self.assertRaisesRegex(AssertionError, "Column 'custom_age' not in DataFrame"):
                         functions[name](*args, age_column="custom_age")

@@ -94,7 +94,7 @@ def publish_category(infdb, schema, prefix, year, category, loaded):
                 if not {"gitter_id", "x_mp", "y_mp", "geom"}.issubset(normalized):
                     raise ValueError(f"Missing Census grid columns in {name}")
                 source_columns[resolution] = columns
-                for (column, data_type), normalized_name in zip(columns, normalized):
+                for (_column, data_type), normalized_name in zip(columns, normalized, strict=True):
                     # Old imports used bigint coordinates; current COPY uses doubles.
                     if normalized_name in ("x_mp", "y_mp"):
                         data_type = "double precision"
@@ -120,7 +120,7 @@ def publish_category(infdb, schema, prefix, year, category, loaded):
                 names = [_normalized(c, resolution) for c, _ in columns]
                 values = [
                     f"CAST({_quote(c)} AS double precision)" if n in ("x_mp", "y_mp") else _quote(c)
-                    for (c, _), n in zip(columns, names)
+                    for (c, _), n in zip(columns, names, strict=True)
                 ]
                 db.execute_query(f"DELETE FROM {target} WHERE resolution = %s;", (resolution,))
                 db.execute_query(
@@ -133,8 +133,7 @@ def publish_category(infdb, schema, prefix, year, category, loaded):
                 f"CREATE INDEX IF NOT EXISTS {_quote(target_name + '_geom_gix')} ON {target} USING GIST (geom);"
             )
             db.execute_query(
-                f"CREATE INDEX IF NOT EXISTS {_quote(target_name + '_mp_idx')} "
-                f"ON {target} (resolution, x_mp, y_mp);"
+                f"CREATE INDEX IF NOT EXISTS {_quote(target_name + '_mp_idx')} ON {target} (resolution, x_mp, y_mp);"
             )
             for resolution in RESOLUTIONS:
                 name = f"{prefix}_{year}_{resolution}_{category}"
@@ -144,10 +143,7 @@ def publish_category(infdb, schema, prefix, year, category, loaded):
                     db.execute_query(f"DROP TABLE {view} RESTRICT;")
                 columns = view_columns.get(resolution, source_columns.get(resolution))
                 if columns is None:
-                    columns = [
-                        (f"{c}_{resolution}" if c in GRID_COLUMNS else c, t)
-                        for c, t in types.items()
-                    ]
+                    columns = [(f"{c}_{resolution}" if c in GRID_COLUMNS else c, t) for c, t in types.items()]
                 projection = []
                 for column, data_type in columns:
                     normalized = _normalized(column, resolution)

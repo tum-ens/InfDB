@@ -209,3 +209,9 @@ graphify-out
 /tools/sunpot/config-sunpot.yml
 .env.*
 !.env.template
+
+# GitLab JUnit outputs
+test-results/
+
+# GitLab JUnit output
+junit.xml

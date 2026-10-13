@@ -1,14 +1,15 @@
 """Check the EnTiSe adapter using a generator interface double, offline."""
 
 import importlib.util
-from contextlib import ExitStack
 import sys
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pandas as pd
+from main_test_helpers import setup_main_db
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -24,8 +25,10 @@ class SeasonalGeneratorTest(unittest.TestCase):
                 self.raise_on_error = raise_on_error
 
             def _process_object(self, obj, data):
-                return {"timeseries": {"hvac": data["hvac"].copy()},
-                        "summary": {"heating:demand[Wh]": 110., "heating:load_max[W]": 100.}}
+                return {
+                    "timeseries": {"hvac": data["hvac"].copy()},
+                    "summary": {"heating:demand[Wh]": 110.0, "heating:load_max[W]": 100.0},
+                }
 
         generator.Generator = GeneratorDouble
         path = Path(__file__).resolve().parents[1] / "src/seasonal_generator.py"
@@ -34,15 +37,14 @@ class SeasonalGeneratorTest(unittest.TestCase):
         with patch.dict(sys.modules, {"entise.constants": constants, "entise.core.generator": generator}):
             spec.loader.exec_module(module)
         times = pd.to_datetime(["2024-04-30 23:00", "2024-05-01 00:00"])
-        frame = pd.DataFrame({"heating:load[W]": [10., 100.]}, index=times)
+        frame = pd.DataFrame({"heating:load[W]": [10.0, 100.0]}, index=times)
         gen = module.SeasonalGenerator({7: pd.Series([True, False], index=times)})
         result = gen._process_object({"weather": 7}, {"hvac": frame})
         # The parent generator's storage and summary collectors consume this
         # returned object, so both must already contain the masked result.
         self.assertTrue(gen.raise_on_error)
-        self.assertEqual(result["timeseries"]["hvac"]["heating:load[W]"].tolist(), [10., 0.])
-        self.assertEqual(result["summary"], {"heating:demand[Wh]": 10., "heating:load_max[W]": 10.})
-
+        self.assertEqual(result["timeseries"]["hvac"]["heating:load[W]"].tolist(), [10.0, 0.0])
+        self.assertEqual(result["summary"], {"heating:demand[Wh]": 10.0, "heating:load_max[W]": 10.0})
 
     def test_main_selects_generator_and_masks_before_storage_and_summary(self):
         import src
@@ -51,8 +53,9 @@ class SeasonalGeneratorTest(unittest.TestCase):
         tool_path = Path(__file__).resolve().parents[1]
         times = pd.to_datetime(["2024-04-30 23:00", "2024-05-01 00:00"])
         # Two weather IDs catch incorrect building-to-mask assignment as well.
-        weather = pd.DataFrame({"value": [10., 100., 30., 200.],
-                                "ts_metadata_id": [7, 7, 8, 8]}, index=times.append(times))
+        weather = pd.DataFrame(
+            {"value": [10.0, 100.0, 30.0, 200.0], "ts_metadata_id": [7, 7, 8, 8]}, index=times.append(times)
+        )
         buildings = pd.DataFrame({"building_objectid": ["a", "b"]})
         bld2ts = pd.DataFrame({"bld_objectid": ["a", "b"], "ts_metadata_id": [7, 8]})
         constants = ModuleType("entise.constants")
@@ -60,6 +63,7 @@ class SeasonalGeneratorTest(unittest.TestCase):
         generator = ModuleType("entise.core.generator")
         storage_module = ModuleType("entise.io.storage")
         pyinfdb = ModuleType("pyinfdb")
+        pyinfdb.__path__ = [str(Path(__file__).resolve().parents[3] / "src/infdb_package/pyinfdb")]
         instances = []
         streamed = {}
         sql_frames = {}
@@ -76,11 +80,12 @@ class SeasonalGeneratorTest(unittest.TestCase):
             def _process_object(self, obj, data):
                 frame = data[obj["weather"]][["datetime", "air_temperature[C]"]].copy()
                 frame.rename(columns={"air_temperature[C]": "heating:load[W]"}, inplace=True)
-                frame["cooling:load[W]"] = [1., 2.]
+                frame["cooling:load[W]"] = [1.0, 2.0]
                 load = frame["heating:load[W]"]
-                return {"timeseries": {"hvac": frame},
-                        "summary": {"heating:demand[Wh]": load.sum(),
-                                    "heating:load_max[W]": load.max()}}
+                return {
+                    "timeseries": {"hvac": frame},
+                    "summary": {"heating:demand[Wh]": load.sum(), "heating:load_max[W]": load.max()},
+                }
 
             def generate(self, data, workers, storage=None):
                 self.workers = workers
@@ -113,8 +118,9 @@ class SeasonalGeneratorTest(unittest.TestCase):
         refurbishment.simulate_refurbishment.side_effect = lambda frame, *args, **kwargs: frame.copy()
         refurbishment.harmonize_with_quota.side_effect = lambda frame, *args, **kwargs: frame.copy()
         tabula = Mock()
-        tabula.calculate_rc_values.return_value = (2., 3.)
+        tabula.calculate_rc_values.return_value = (2.0, 3.0)
         timedata = Mock()
+        timedata.get_simulation_period.return_value = ("2024-01-01", "2025-01-01")
         timedata.get_bld2ts.return_value = bld2ts
         timedata.get_all_timeseries_data.side_effect = lambda *args, **kwargs: weather.copy(deep=True)
         engine = object()
@@ -133,12 +139,18 @@ class SeasonalGeneratorTest(unittest.TestCase):
             sql_frames[name] = frame.copy(deep=True)
 
         with ExitStack() as stack:
-            stack.enter_context(patch.dict(sys.modules, {
-                "entise.constants": constants, "entise.core.generator": generator,
-                "entise.io.storage": storage_module, "pyinfdb": pyinfdb,
-            }))
-            for name, module in (("refurbishment", refurbishment), ("tabula_handling", tabula),
-                                 ("timedata", timedata)):
+            stack.enter_context(
+                patch.dict(
+                    sys.modules,
+                    {
+                        "entise.constants": constants,
+                        "entise.core.generator": generator,
+                        "entise.io.storage": storage_module,
+                        "pyinfdb": pyinfdb,
+                    },
+                )
+            )
+            for name, module in (("refurbishment", refurbishment), ("tabula_handling", tabula), ("timedata", timedata)):
                 stack.enter_context(patch.object(src, name, module, create=True))
             spec = importlib.util.spec_from_file_location(
                 "seasonal_generator_main_test", tool_path / "src/seasonal_generator.py"
@@ -151,9 +163,9 @@ class SeasonalGeneratorTest(unittest.TestCase):
             spec.loader.exec_module(main_module)
             stack.enter_context(patch.object(pd.DataFrame, "to_sql", record_sql))
             stack.enter_context(patch.object(main_module.os, "cpu_count", return_value=1))
-            hook = stack.enter_context(patch.object(
-                seasonal, "mask_heating_result", wraps=heating_season.mask_heating_result
-            ))
+            hook = stack.enter_context(
+                patch.object(seasonal, "mask_heating_result", wraps=heating_season.mask_heating_result)
+            )
 
             for method in ("1R0C", "1R1C"):
                 for mode in ("disabled", "date_window", "temperature"):
@@ -165,13 +177,22 @@ class SeasonalGeneratorTest(unittest.TestCase):
                             storage_instances.clear()
                             hook.reset_mock()
                             config = {
-                                "schema": "ro_heat", "simulation_year": 2024, "refurbishment": {},
-                                "method": method, "random_seed": 42, "heating_setpoint": 20.,
-                                "Heated_Area_Ratio": .8, "heating_season": {"mode": mode},
-                                "storage": {"store_timeseries": store, "ts_type": "hvac",
-                                            "series": [{"column": "heating:load[W]"}]},
+                                "schema": "ro_heat",
+                                "simulation_year": 2024,
+                                "refurbishment": {},
+                                "method": method,
+                                "random_seed": 42,
+                                "heating_setpoint": 20.0,
+                                "Heated_Area_Ratio": 0.8,
+                                "heating_season": {"mode": mode},
+                                "storage": {
+                                    "store_timeseries": store,
+                                    "ts_type": "hvac",
+                                    "series": [{"column": "heating:load[W]"}],
+                                },
                             }
-                            handler.get_config_value.side_effect = lambda keys: config[keys[-1]]
+                            handler.get_config_value.side_effect = lambda keys, config=config: config.get(keys[-1])
+                            setup_main_db(main_module, handler, client)
                             main_module.main()
                             self.assertEqual(len(instances), 1)
                             gen = instances[0]
@@ -181,11 +202,11 @@ class SeasonalGeneratorTest(unittest.TestCase):
                             self.assertEqual(hook.call_count, 0 if mode == "disabled" else 2)
                             self.assertEqual(gen.workers, 1)
                             self.assertEqual([obj["hvac"] for obj in gen.objects], [method, method])
-                            expected = {"a": [10., 100.], "b": [30., 200.]}
+                            expected = {"a": [10.0, 100.0], "b": [30.0, 200.0]}
                             if mode == "date_window":
-                                expected = {"a": [10., 0.], "b": [30., 0.]}
+                                expected = {"a": [10.0, 0.0], "b": [30.0, 0.0]}
                             elif mode == "temperature":
-                                expected = {"a": [10., 0.], "b": [0., 0.]}
+                                expected = {"a": [10.0, 0.0], "b": [0.0, 0.0]}
                             summary = sql_frames["temp_entise_summary_09185149"]
                             self.assertEqual(summary.index.name, "building_objectid")
                             for building, loads in expected.items():
@@ -200,7 +221,7 @@ class SeasonalGeneratorTest(unittest.TestCase):
                                 self.assertEqual(set(streamed), set(expected))
                                 for building, loads in expected.items():
                                     self.assertEqual(streamed[building]["heating:load[W]"].tolist(), loads)
-                                    self.assertEqual(streamed[building]["cooling:load[W]"].tolist(), [1., 2.])
+                                    self.assertEqual(streamed[building]["cooling:load[W]"].tolist(), [1.0, 2.0])
                             else:
                                 self.assertIsNone(gen.storage)
                                 self.assertEqual(streamed, {})

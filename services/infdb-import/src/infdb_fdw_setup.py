@@ -6,9 +6,8 @@ configured schemas from a remote InfDB instance without duplicating data.
 """
 
 from pyinfdb import InfDB
-from pyinfdb.source_views import configure_source_resolver, resolver_options
-
 from pyinfdb.redaction import add_db_log_filter, redact_db_errors
+from pyinfdb.source_views import configure_source_resolver, resolver_options
 
 
 def setup_fdw(infdb: InfDB) -> None:

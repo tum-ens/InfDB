@@ -7,7 +7,7 @@ from pyinfdb import InfDB
 from . import utils
 
 
-def load(infdb: InfDB) -> None:
+def load(infdb: InfDB) -> bool:
     """Dumps schema from a source DB and restores it into the target Postgres.
 
     Behavior preserved:
@@ -45,9 +45,21 @@ def load(infdb: InfDB) -> None:
                 file_dump,
             )
             dump_cmd = [
-                "pg_dump", "-h", str(source_host), "-p", str(source_port),
-                "-U", str(source_user), "-d", str(source_db), "-n", str(schema_input),
-                "-F", "c", "-f", file_dump,
+                "pg_dump",
+                "-h",
+                str(source_host),
+                "-p",
+                str(source_port),
+                "-U",
+                str(source_user),
+                "-d",
+                str(source_db),
+                "-n",
+                str(schema_input),
+                "-F",
+                "c",
+                "-f",
+                file_dump,
             ]
             utils.do_cmd(infdb, dump_cmd, env={**os.environ, "PGPASSWORD": str(source_password)})
 
@@ -55,10 +67,23 @@ def load(infdb: InfDB) -> None:
         log.info("Restoring need data from dump file %s into target database...", file_dump)
         params: Dict[str, str] = infdb.get_db_parameters_dict()
         restore_cmd = [
-            "pg_restore", "-h", str(params["host"]), "-p", str(params["exposed_port"]),
-            "-U", str(params["user"]), "-d", str(params["db"]), "-j", "4",
-            "--exit-on-error", "--clean", "--if-exists", "--no-owner",
-            f"--role={params['user']}", file_dump,
+            "pg_restore",
+            "-h",
+            str(params["host"]),
+            "-p",
+            str(params["exposed_port"]),
+            "-U",
+            str(params["user"]),
+            "-d",
+            str(params["db"]),
+            "-j",
+            "4",
+            "--exit-on-error",
+            "--clean",
+            "--if-exists",
+            "--no-owner",
+            f"--role={params['user']}",
+            file_dump,
         ]
         utils.do_cmd(infdb, restore_cmd, env={**os.environ, "PGPASSWORD": str(params["password"])})
 

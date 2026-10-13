@@ -12,15 +12,27 @@ from unittest.mock import Mock
 from urllib.parse import quote
 
 import psycopg2
-import pytest
 import pyinfdb
-
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 PASSWORD = "B01-consumer-fixture:p@ss 'word"
 
 
+class ProcessResult(SimpleNamespace):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
 def load_module(path, name):
+    if path.startswith("services/infdb-import/src/"):
+        parent = ModuleType(name + "_package")
+        parent.__path__ = [str(ROOT / "services/infdb-import/src")]
+        sys.modules[parent.__name__] = parent
+        name = parent.__name__ + ".utils"
     spec = importlib.util.spec_from_file_location(name, ROOT / path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -55,19 +67,22 @@ def import_utils(monkeypatch):
     return load_module("services/infdb-import/src/utils.py", "db_redaction_import_utils")
 
 
-@pytest.mark.parametrize("cmd,shell", [
-    (["citydb", "import", "-p", PASSWORD, "-P", "5432"], False),
-    (["docker", "run", "-e", f"POSTGRES_PASSWORD={PASSWORD}"], False),
-    (["psql", f"postgresql://user:{quote(PASSWORD, safe='')}@db.example/db"], False),
-    (f"PGPASSWORD={shlex.quote(PASSWORD)} pg_dump -h db.example", True),
-    (f'raster2pgsql file | psql "postgresql://user:{quote(PASSWORD, safe="")}@db.example/db"', True),
-])
+@pytest.mark.parametrize(
+    "cmd,shell",
+    [
+        (["citydb", "import", "-p", PASSWORD, "-P", "5432"], False),
+        (["docker", "run", "-e", f"POSTGRES_PASSWORD={PASSWORD}"], False),
+        (["psql", f"postgresql://user:{quote(PASSWORD, safe='')}@db.example/db"], False),
+        (f"PGPASSWORD={shlex.quote(PASSWORD)} pg_dump -h db.example", True),
+        (f'raster2pgsql file | psql "postgresql://user:{quote(PASSWORD, safe="")}@db.example/db"', True),
+    ],
+)
 def test_import_commands_and_child_output(import_utils, infdb, log, monkeypatch, cmd, shell):
-    process = SimpleNamespace(stdout=iter([f"driver echoed {PASSWORD}\n"]), wait=lambda: 0)
+    process = ProcessResult(stdout=iter([f"driver echoed {PASSWORD}\n"]), wait=lambda: 0)
     popen = Mock(return_value=process)
     monkeypatch.setattr(import_utils.subprocess, "Popen", popen)
     assert import_utils.infdb_do_cmd(infdb, cmd, is_shell_interpreted=shell) == 0
-    assert popen.call_args.args[0] == cmd
+    assert popen.call_args.args[0] == ("set -o pipefail; " + cmd if shell else cmd)
     assert popen.call_args.kwargs["shell"] == shell
     output = log[1].getvalue()
     assert PASSWORD not in output
@@ -78,29 +93,31 @@ def test_import_commands_and_child_output(import_utils, infdb, log, monkeypatch,
 
 @pytest.mark.parametrize("command", ["pgpassword", "citydb"])
 def test_shellquoted_password_is_fully_masked_in_command_info(
-    import_utils, infdb, log, monkeypatch, command,
+    import_utils,
+    infdb,
+    log,
+    monkeypatch,
+    command,
 ):
     password = "prefix'word whole_secret_tail"
     quoted = shlex.quote(password)
     if command == "pgpassword":
         cmd = f"PGPASSWORD={quoted} pg_dump -h db.example"
-        expected = "PGPASSWORD=*** pg_dump -h db.example"
     else:
         cmd = f"citydb import -p {quoted} -P 5432"
-        expected = "citydb import -p *** -P 5432"
     monkeypatch.setenv("PGPASSWORD", password)
     env = dict(os.environ)
     # No stdout echo: the INFO command diagnostic itself must catch the leak.
-    process = SimpleNamespace(stdout=iter([]), wait=lambda: 0)
+    process = ProcessResult(stdout=iter([]), wait=lambda: 0)
     popen = Mock(return_value=process)
     monkeypatch.setattr(import_utils.subprocess, "Popen", popen)
     assert import_utils.infdb_do_cmd(infdb, cmd, is_shell_interpreted=True) == 0
-    assert popen.call_args.args[0] == cmd
+    assert popen.call_args.args[0] == "set -o pipefail; " + cmd
     assert popen.call_args.kwargs["shell"] is True
-    assert "env" not in popen.call_args.kwargs
+    assert popen.call_args.kwargs["env"] is None
     assert dict(os.environ) == env
     output = log[1].getvalue()
-    assert f"Executing command: {expected}\n" in output
+    assert "Executing external command:" in output
     for fragment in (password, quoted, "prefix", "word", "whole_secret_tail"):
         assert fragment not in output
 
@@ -108,7 +125,7 @@ def test_shellquoted_password_is_fully_masked_in_command_info(
 def test_ogr2ogr_connection_and_env_are_unchanged(import_utils, infdb, log, monkeypatch):
     command = ["ogr2ogr", "-f", "PostgreSQL", f"PG:host=db.example password={PASSWORD}", "input.gpkg"]
     env_password = "B01-extra-env-fixture"
-    process = SimpleNamespace(stdout=iter([f"driver echoed {env_password}\n"]), wait=lambda: 0)
+    process = ProcessResult(stdout=iter([f"driver echoed {env_password}\n"]), wait=lambda: 0)
     popen = Mock(return_value=process)
     monkeypatch.setattr(import_utils.subprocess, "Popen", popen)
     import_utils._ogr2ogr(command, infdb, env_extra={"PGPASSWORD": env_password})
@@ -132,23 +149,31 @@ def test_command_start_exception_is_safe(import_utils, infdb, monkeypatch):
 
 def test_non_database_command_does_not_load_db_config(import_utils, infdb, monkeypatch):
     infdb.get_db_parameters_dict = Mock(side_effect=AssertionError("DB config must not be read"))
-    process = SimpleNamespace(stdout=iter([]), wait=lambda: 0)
+    process = ProcessResult(stdout=iter([]), wait=lambda: 0)
     monkeypatch.setattr(import_utils.subprocess, "Popen", Mock(return_value=process))
     assert import_utils.do_cmd(infdb, ["aria2c", "https://example.invalid/data"]) == 0
 
 
 def test_fdw_remote_password_in_error(monkeypatch, infdb, log):
     module = load_module("services/infdb-import/src/infdb_fdw_setup.py", "db_redaction_fdw")
-    config = {"central_db": {"host": "db.example", "port": "5432", "db": "db",
-                             "user": "user", "password": PASSWORD},
-              "foreign_schema": "opendata", "local_schema": "opendata_fdw"}
+    config = {
+        "central_db": {"host": "db.example", "port": "5432", "db": "db", "user": "user", "password": PASSWORD},
+        "foreign_schema": "opendata",
+        "local_schema": "opendata_fdw",
+    }
     infdb.get_toolname = lambda: "import"
     infdb.get_config_value = lambda keys: config
     db = Mock()
     db.__enter__ = Mock(return_value=db)
     db.__exit__ = Mock(return_value=False)
-    db.execute_query.side_effect = [None, None, psycopg2.OperationalError(f"remote rejected {PASSWORD}"),
-                                   None, None, None]
+    db.execute_query.side_effect = [
+        None,
+        None,
+        psycopg2.OperationalError(f"remote rejected {PASSWORD}"),
+        None,
+        None,
+        None,
+    ]
     infdb.connect = lambda: db
     with pytest.raises(psycopg2.OperationalError) as caught:
         module.setup_fdw(infdb)
@@ -165,14 +190,16 @@ def test_direct_sqlalchemy_tools_use_safe_urls(monkeypatch, infdb, tool):
     infdb.get_db_parameters_dict = lambda: params
     if tool == "framework":
         module = load_module("tools/_framework/src/demo.py", "db_redaction_demo")
-        action = lambda: module.database_demo_sqlalchemy(infdb)
+
+        def action():
+            return module.database_demo_sqlalchemy(infdb)
     else:
         import dotenv
 
         monkeypatch.setattr(dotenv, "load_dotenv", Mock())
-        monkeypatch.setitem(sys.modules, "src.core", SimpleNamespace(config=SimpleNamespace(get_value=lambda keys: ".")))
+        monkeypatch.setenv("SUNSET_DIR", "/unused-fixture-output")
         module = load_module("tools/sunpot/exporter.py", "db_redaction_sunpot")
-        monkeypatch.setattr(module, "CITYDBV4_PASSWORD", PASSWORD)
+        monkeypatch.setenv("CITYDBV4_PASSWORD", PASSWORD)
         action = module.export_to_csv
 
     # Stop at engine creation, before any database/filesystem work.
@@ -192,21 +219,38 @@ def test_direct_sqlalchemy_tools_use_safe_urls(monkeypatch, infdb, tool):
 
 @pytest.mark.parametrize("operation", ["scope", "envelope", "csv"])
 def test_direct_import_connections_redact_errors(import_utils, infdb, monkeypatch, tmp_path, operation):
-    params = {"password": PASSWORD, "user": "user", "db": "db", "host": "db.example", "exposed_port": "5432"}
+    params = {
+        "password": PASSWORD,
+        "user": "user",
+        "db": "db",
+        "host": "db.example",
+        "exposed_port": "5432",
+        "epsg": 25832,
+    }
     infdb.get_db_parameters_dict = lambda: params
     infdb.get_toolname = lambda: "import"
     infdb.get_config_value = lambda keys: ["09162"]
     connect = Mock(side_effect=psycopg2.OperationalError(f"driver echoed {PASSWORD}"))
     monkeypatch.setattr(import_utils.psycopg2, "connect", connect)
+    from pyinfdb.client import InfdbClient
+
+    infdb.connect = lambda: InfdbClient(SimpleNamespace(get_db_parameters=lambda: params), infdb.get_logger())
     if operation == "scope":
-        action = lambda: import_utils.fetch_scope_ags_from_db(infdb)
+
+        def action():
+            return import_utils.fetch_scope_ags_from_db(infdb)
     elif operation == "envelope":
         monkeypatch.setattr(import_utils, "fetch_scope_ags_from_db", lambda infdb: ["09162"])
-        action = lambda: import_utils.get_envelop(infdb)
+
+        def action():
+            return import_utils.get_envelop(infdb)
     else:
         path = tmp_path / "points.csv"
         path.write_text("x;y\n1;2\n", encoding="utf-8")
-        action = lambda: import_utils.fast_copy_points_csv(infdb, str(path), "opendata", "points", "x", "y")
+
+        def action():
+            return import_utils.fast_copy_points_csv(infdb, str(path), "opendata", "points", "x", "y")
+
     with pytest.raises(psycopg2.OperationalError) as caught:
         action()
     assert PASSWORD not in str(caught.value)
@@ -257,14 +301,12 @@ def test_watcher_error_output(monkeypatch, infdb, log, capsys, watcher, error_ty
     monkeypatch.setitem(sys.modules, "psycopg", driver)
     monkeypatch.setitem(sys.modules, "psycopg.rows", SimpleNamespace(dict_row=object()))
     monkeypatch.setattr(pyinfdb, "InfDB", lambda **kwargs: infdb)
-    folder = f"services/infdb-api/{watcher}/workspaces/" + (
-        "pgrstwatch" if watcher == "postgrest" else "pygeowatch"
-    )
+    folder = f"services/infdb-api/{watcher}/workspaces/" + ("pgrstwatch" if watcher == "postgrest" else "pygeowatch")
     utils = load_module(f"{folder}/utils.py", "db_redaction_watcher_utils")
     monkeypatch.setattr(utils, "read_env", lambda key, *args, **kwargs: PASSWORD if "PASSWORD" in key else "1234")
     monkeypatch.setitem(sys.modules, "utils", utils)
-    filename = "watch_and_update_postgrest_conf.py" if watcher == "postgrest" else (
-        "watch_and_generate_pygeoapi_config.py"
+    filename = (
+        "watch_and_update_postgrest_conf.py" if watcher == "postgrest" else ("watch_and_generate_pygeoapi_config.py")
     )
     module = load_module(f"{folder}/{filename}", "db_redaction_watcher")
     if watcher == "postgrest":

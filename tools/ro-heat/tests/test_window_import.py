@@ -37,13 +37,29 @@ assert getattr(module["WindowMainTest"].test_actual_main_payload_runs_in_real_en
                "__unittest_skip__", False) == missing
 """
             env = os.environ.copy()
-            for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-                         "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS"):
+            for name in (
+                "OMP_NUM_THREADS",
+                "OPENBLAS_NUM_THREADS",
+                "MKL_NUM_THREADS",
+                "NUMEXPR_NUM_THREADS",
+                "NUMBA_NUM_THREADS",
+            ):
                 env[name] = "1"
             return subprocess.run(
-                [sys.executable, "-B", "-c", script, str(root), str(tests),
-                 "missing" if files is None else "installed"],
-                cwd=root, env=env, capture_output=True, text=True, timeout=30,
+                [
+                    sys.executable,
+                    "-B",
+                    "-c",
+                    script,
+                    str(root),
+                    str(tests),
+                    "missing" if files is None else "installed",
+                ],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
             )
 
     def test_missing_top_level_package_skips_real_generator_tests(self):
@@ -51,22 +67,30 @@ assert getattr(module["WindowMainTest"].test_actual_main_payload_runs_in_real_en
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_available_generator_keeps_real_generator_tests_enabled(self):
-        result = self.import_integration({
-            "entise/__init__.py": "",
-            "entise/core/__init__.py": "",
-            "entise/core/generator.py": "class Generator: pass\n",
-        })
+        result = self.import_integration(
+            {
+                "entise/__init__.py": "",
+                "entise/core/__init__.py": "",
+                "entise/core/generator.py": "class Generator: pass\n",
+            }
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_broken_installed_package_fails_import(self):
         cases = [
-            ({"entise/__init__.py": "import dependency_missing_inside_installed_entise\n"},
-             "ModuleNotFoundError: No module named 'dependency_missing_inside_installed_entise'"),
-            ({"entise/__init__.py": "raise ImportError('broken EnTiSe installation')\n"},
-             "ImportError: broken EnTiSe installation"),
+            (
+                {"entise/__init__.py": "import dependency_missing_inside_installed_entise\n"},
+                "ModuleNotFoundError: No module named 'dependency_missing_inside_installed_entise'",
+            ),
+            (
+                {"entise/__init__.py": "raise ImportError('broken EnTiSe installation')\n"},
+                "ImportError: broken EnTiSe installation",
+            ),
             ({"entise/__init__.py": ""}, "ModuleNotFoundError: No module named 'entise.core'"),
-            ({"entise/__init__.py": "", "entise/core/__init__.py": "",
-              "entise/core/generator.py": ""}, "ImportError: cannot import name 'Generator'"),
+            (
+                {"entise/__init__.py": "", "entise/core/__init__.py": "", "entise/core/generator.py": ""},
+                "ImportError: cannot import name 'Generator'",
+            ),
         ]
         for files, error in cases:
             with self.subTest(error=error):

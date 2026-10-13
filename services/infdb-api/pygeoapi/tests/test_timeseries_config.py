@@ -10,7 +10,6 @@ from unittest.mock import MagicMock
 
 import yaml
 
-
 SERVICE = Path(__file__).resolve().parents[1]
 ROOT = SERVICE.parents[2]
 GENERATOR = SERVICE / "workspaces/pygeowatch/watch_and_generate_pygeoapi_config.py"
@@ -21,17 +20,19 @@ class TimeseriesConfigTest(unittest.TestCase):
     def generate(self, time_type, target_epsg=4326):
         # Execute the actual builder, isolating module-level InfDB/DB setup.
         tree = ast.parse(GENERATOR.read_text(encoding="utf-8"))
-        builder = next(node for node in tree.body
-                       if isinstance(node, ast.FunctionDef) and node.name == "build_config_on_conn")
+        builder = next(
+            node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "build_config_on_conn"
+        )
         builder.returns = None
         for argument in builder.args.args:
             argument.annotation = None
-        columns = [("id", "text"), ("ts_metadata_id", "int4"),
-                   ("value", "float8"), ("geom", "geometry")]
+        columns = [("id", "text"), ("ts_metadata_id", "int4"), ("value", "float8"), ("geom", "geometry")]
         if time_type is not None:
             columns.append(("time", time_type))
-        sources = [{"schema": "opendata", "table": table, "geom_col": "geom", "srid": 4326}
-                   for table in ("openmeteo_observations", "openmeteo_values")]
+        sources = [
+            {"schema": "opendata", "table": table, "geom_col": "geom", "srid": 4326}
+            for table in ("openmeteo_observations", "openmeteo_values")
+        ]
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
         transform = MagicMock(side_effect=lambda **kwargs: f"{kwargs['table']}__{kwargs['target_epsg']}")
@@ -42,21 +43,29 @@ class TimeseriesConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="infdb-167-") as temp_dir:
             output = Path(temp_dir) / "pygeoapi-config.yml"
             namespace = {
-                "log": logging.getLogger(__name__), "defaultdict": defaultdict,
+                "log": logging.getLogger(__name__),
+                "defaultdict": defaultdict,
                 "list_geometry_sources": lambda _: sources,
                 "pick_id_column": lambda *args: "id",
                 "resolve_srid": lambda *args, **kwargs: 4326,
                 "list_columns": lambda *args: columns,
                 "ensure_target_view": transform,
                 "make_epsg_uri": lambda epsg: f"http://www.opengis.net/def/crs/EPSG/0/{epsg}",
-                "atomic_write_yaml": write_yaml, "OUTPUT_CONFIG_PATH": output,
-                "TARGET_EPSG": target_epsg, "CRS84_URI": CRS84,
+                "atomic_write_yaml": write_yaml,
+                "OUTPUT_CONFIG_PATH": output,
+                "TARGET_EPSG": target_epsg,
+                "CRS84_URI": CRS84,
                 "GERMANY_BBOX_CRS84": [5.866315, 47.270111, 15.041932, 55.058384],
-                "FORCE_CRS84_ONLY": False, "FORCE_DB_TRANSFORM_ALL": True,
-                "_FORCE_SET": set(), "_EXCLUDES": set(),
-                "POSTGRES_HOST": "infdb-db", "POSTGRES_PORT": 5432,
-                "POSTGRES_DB": "infdb", "POSTGRES_USER": "infdb",
-                "POSTGRES_PASSWORD": "test-only", "PYGEOAPI_PORT": 5000,
+                "FORCE_CRS84_ONLY": False,
+                "FORCE_DB_TRANSFORM_ALL": True,
+                "_FORCE_SET": set(),
+                "_EXCLUDES": set(),
+                "POSTGRES_HOST": "infdb-db",
+                "POSTGRES_PORT": 5432,
+                "POSTGRES_DB": "infdb",
+                "POSTGRES_USER": "infdb",
+                "POSTGRES_PASSWORD": "test-only",
+                "PYGEOAPI_PORT": 5000,
                 "PYGEOAPI_HOST": "http://localhost:5000",
             }
             exec(compile(ast.Module(body=[builder], type_ignores=[]), str(GENERATOR), "exec"), namespace)
@@ -105,8 +114,9 @@ class TimeseriesConfigTest(unittest.TestCase):
         compose = yaml.safe_load((SERVICE / "compose.yml").read_text(encoding="utf-8"))
         self.assertIn("pygeoapi", compose["services"])
         self.assertIn("pygeowatch", compose["services"])
-        config = yaml.safe_load((SERVICE / "workspaces/pygeowatch/config-infdb-pygeoapi.yml")
-                                .read_text(encoding="utf-8"))
+        config = yaml.safe_load(
+            (SERVICE / "workspaces/pygeowatch/config-infdb-pygeoapi.yml").read_text(encoding="utf-8")
+        )
         self.assertIsInstance(config["logging"], dict)
         docs = (ROOT / "docs/mkdocs/docs/usage/services/pygeoapi.md").read_text(encoding="utf-8")
         example = yaml.safe_load(docs.split("```yaml\n", 1)[1].split("```", 1)[0])

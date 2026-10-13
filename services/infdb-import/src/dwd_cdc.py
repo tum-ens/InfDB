@@ -8,6 +8,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -97,7 +98,9 @@ def read_observations(archive_path: Path, variable: str, station: str, start: da
 
 def download(url: str, destination: Path) -> None:
     """Bound downloads and stream them to disk; no archive members are extracted."""
-    with urlopen(url, timeout=60) as response, destination.open("wb") as target:
+    if urlparse(url).scheme not in {"https", "http"}:
+        raise ValueError("DWD downloads require an HTTP(S) URL")
+    with urlopen(url, timeout=60) as response, destination.open("wb") as target:  # nosec B310
         size = 0
         while chunk := response.read(64 * 1024):
             size += len(chunk)

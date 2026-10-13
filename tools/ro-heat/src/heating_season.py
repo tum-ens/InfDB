@@ -54,17 +54,23 @@ def get_heating_masks(weather, config):
     masks = []
     for metadata_id, series in weather.groupby("ts_metadata_id"):
         allowed = get_heating_mask(series.index, series["value"], config)
-        masks.append(pd.DataFrame({
-            "time": allowed.index,
-            "ts_metadata_id": metadata_id,
-            "heating_enabled": allowed.to_numpy(),
-        }))
+        masks.append(
+            pd.DataFrame(
+                {
+                    "time": allowed.index,
+                    "ts_metadata_id": metadata_id,
+                    "heating_enabled": allowed.to_numpy(),
+                }
+            )
+        )
     if not masks:
-        return pd.DataFrame({
-            "time": pd.Series(dtype="datetime64[ns]"),
-            "ts_metadata_id": pd.Series(dtype="int64"),
-            "heating_enabled": pd.Series(dtype=bool),
-        })
+        return pd.DataFrame(
+            {
+                "time": pd.Series(dtype="datetime64[ns]"),
+                "ts_metadata_id": pd.Series(dtype="int64"),
+                "heating_enabled": pd.Series(dtype=bool),
+            }
+        )
     result = pd.concat(masks, ignore_index=True)
     if result.duplicated(["time", "ts_metadata_id"]).any():
         raise ValueError("Heating-season weather must have unique series/timestamp pairs")

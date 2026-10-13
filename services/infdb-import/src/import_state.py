@@ -3,7 +3,6 @@
 import hashlib
 import json
 
-
 CENSUS_OUTPUT_LAYOUT_VERSION = 2  # Per-resolution relations and 2022 category tables.
 CENSUS_RESOLUTIONS = ("100m", "1km", "10km")
 
@@ -33,8 +32,7 @@ def config_hash(config, source, epsg):
 
 def should_run(mode, active, digest, checkpoint):
     return active and not (
-        mode == "update" and checkpoint and checkpoint["status"] == "complete"
-        and checkpoint["config_hash"] == digest
+        mode == "update" and checkpoint and checkpoint["status"] == "complete" and checkpoint["config_hash"] == digest
     )
 
 
@@ -84,10 +82,14 @@ def source_targets(source, config):
     elif source == "kwp-nrw":
         for dataset in cfg.get("datasets", []):
             names = dataset.get("layer", [])
-            layers([
-                (f"{dataset['table_name']}_{name}" if len(names) > 1 else dataset["table_name"])
-                .replace("_Energietraeger_OpenData", "") for name in names
-            ])
+            layers(
+                [
+                    (f"{dataset['table_name']}_{name}" if len(names) > 1 else dataset["table_name"]).replace(
+                        "_Energietraeger_OpenData", ""
+                    )
+                    for name in names
+                ]
+            )
     elif source == "opendata_bavaria":
         datasets = cfg.get("datasets", {})
         dgm = datasets.get("gelaendemodell_1m", {})
@@ -105,9 +107,18 @@ def source_targets(source, config):
     elif source == "lod2":
         table("building_view")
         table("building_surface")
-        for name in ("gemeindeschluessel", "function", "rooftype", "grundrissaktualitaet",
-                     "storeys", "height", "address", "building_parts", "lod2solid_geom",
-                     "bld_gemeindeschluessel"):
+        for name in (
+            "gemeindeschluessel",
+            "function",
+            "rooftype",
+            "grundrissaktualitaet",
+            "storeys",
+            "height",
+            "address",
+            "building_parts",
+            "lod2solid_geom",
+            "bld_gemeindeschluessel",
+        ):
             table("helper_" + name, "building_helpers")
         # citydb is shared infrastructure, not an importer-owned output schema.
     elif source in ("osm", "dwd"):
@@ -123,17 +134,22 @@ def source_targets(source, config):
         layers(cfg.get("layer"))
     for target in targets:
         target_schema = target["schema"]
-        if (target_schema in ("infdb_import", "citydb", "citydb_pkg", "information_schema")
-                or target_schema.startswith("pg_")
-                or target.get("all") and target_schema in ("public", "opendata", "need_intern")):
+        if (
+            target_schema in ("infdb_import", "citydb", "citydb_pkg", "information_schema")
+            or target_schema.startswith("pg_")
+            or target.get("all")
+            and target_schema in ("public", "opendata", "need_intern")
+        ):
             raise ValueError(f"Unsafe source output schema: {target_schema}")
     return targets
 
 
 def matches_target(schema, name, target):
     return schema == target["schema"] and (
-        target.get("all") or name == target.get("name")
-        or bool(target.get("prefix")) and name.startswith(target["prefix"])
+        target.get("all")
+        or name == target.get("name")
+        or bool(target.get("prefix"))
+        and name.startswith(target["prefix"])
     )
 
 
@@ -152,13 +168,20 @@ def update_cleanup_targets(source, config, targets, load_fn):
     if source != "zensus_2022" or not callable(getattr(publisher, "publish_category", None)):
         return targets
     cfg = config["sources"][source]
-    published = source_targets(source, {"sources": {source: {
-        **cfg, "datasets": [dataset for dataset in cfg.get("datasets", []) if dataset["year"] == 2022]
-    }}})
+    published = source_targets(
+        source,
+        {
+            "sources": {
+                source: {**cfg, "datasets": [dataset for dataset in cfg.get("datasets", []) if dataset["year"] == 2022]}
+            }
+        },
+    )
     # Old schema/prefix/category outputs still need cleanup; 2011 keeps its legacy path.
-    return [target for target in targets if not any(
-        matches_target(target["schema"], target.get("name"), current) for current in published
-    )]
+    return [
+        target
+        for target in targets
+        if not any(matches_target(target["schema"], target.get("name"), current) for current in published)
+    ]
 
 
 def ensure_state(infdb):
@@ -177,10 +200,13 @@ def ensure_state(infdb):
 
 def get_checkpoint(infdb, source):
     with infdb.connect() as db:
-        rows = db.execute_query("""
+        rows = db.execute_query(
+            """
             SELECT config_hash, status, targets
             FROM infdb_import.source_checkpoint WHERE source = %s;
-        """, (source,))
+        """,
+            (source,),
+        )
     if not rows:
         return None
     digest, status, targets = rows[0]
@@ -190,23 +216,34 @@ def get_checkpoint(infdb, source):
 def mark_started(infdb, source, digest, targets):
     # Commit before touching outputs: a killed process must remain unfinished.
     with infdb.connect() as db:
-        db.execute_query("""
+        db.execute_query(
+            """
             INSERT INTO infdb_import.source_checkpoint (source, config_hash, status, targets)
             VALUES (%s, %s, 'running', %s::jsonb)
             ON CONFLICT (source) DO UPDATE SET config_hash = EXCLUDED.config_hash,
                 status = 'running', finished_at = NULL, targets = EXCLUDED.targets;
-        """, (source, digest, json.dumps(targets)))
+        """,
+            (source, digest, json.dumps(targets)),
+        )
 
 
 def mark_finished(infdb, source, digest, successful, targets=None):
     with infdb.connect() as db:
-        db.execute_query("""
+        db.execute_query(
+            """
             UPDATE infdb_import.source_checkpoint
             SET status = %s, finished_at = CASE WHEN %s THEN CURRENT_TIMESTAMP ELSE NULL END,
                 targets = COALESCE(%s::jsonb, targets)
             WHERE source = %s AND config_hash = %s;
-        """, ("complete" if successful else "failed", successful,
-              json.dumps(targets) if targets is not None else None, source, digest))
+        """,
+            (
+                "complete" if successful else "failed",
+                successful,
+                json.dumps(targets) if targets is not None else None,
+                source,
+                digest,
+            ),
+        )
 
 
 def reset_checkpoints(infdb):
@@ -227,24 +264,29 @@ def drop_outputs(infdb, targets, remove_source=None):
     with infdb.connect() as db:
         db.conn.autocommit = False
         try:
-            rows = db.execute_query("""
+            rows = db.execute_query(
+                """
                 SELECT n.nspname, c.relname, c.relkind FROM pg_class c
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname = ANY(%s) AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
                     AND NOT c.relispartition;
-            """, (list({target["schema"] for target in targets}),))
-            selected = [(schema, name, kind) for schema, name, kind in rows
-                        if any(matches_target(schema, name, target) for target in targets)]
+            """,
+                (list({target["schema"] for target in targets}),),
+            )
+            selected = [
+                (schema, name, kind)
+                for schema, name, kind in rows
+                if any(matches_target(schema, name, target) for target in targets)
+            ]
             # Census cell materializations depend on the compatibility views.
-            for kinds, command in (("m", "MATERIALIZED VIEW"), ("v", "VIEW"),
-                                   ("f", "FOREIGN TABLE"), ("rp", "TABLE")):
-                names = [f"{_identifier(schema)}.{_identifier(name)}"
-                         for schema, name, kind in selected if kind in kinds]
+            for kinds, command in (("m", "MATERIALIZED VIEW"), ("v", "VIEW"), ("f", "FOREIGN TABLE"), ("rp", "TABLE")):
+                names = [
+                    f"{_identifier(schema)}.{_identifier(name)}" for schema, name, kind in selected if kind in kinds
+                ]
                 if names:
                     db.execute_query(f"DROP {command} IF EXISTS {', '.join(names)} RESTRICT;")
             if remove_source:
-                db.execute_query("DELETE FROM infdb_import.source_checkpoint WHERE source = %s;",
-                                 (remove_source,))
+                db.execute_query("DELETE FROM infdb_import.source_checkpoint WHERE source = %s;", (remove_source,))
             db.conn.commit()
         except BaseException:
             db.conn.rollback()

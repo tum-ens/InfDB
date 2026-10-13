@@ -19,11 +19,11 @@ The **ro-heat** tool is used to estimate the residential building heat demand on
 
 ## Key Features
 
-- **Extraction of building components**: Building components (external walls, roofs and ground floors) are extracted 
+- **Extraction of building components**: Building components (external walls, roofs and ground floors) are extracted
 - **Refurbishment simulation**: For each component refurbishment is simulated stochastically by sampling refurbishment intervals from a normal distribution parametrised by component-specific mean lifespans and standard deviations
 - **Assignment of building archetypes**: Based on the refurbishment status, each building component is assigned a TABULA archetype that specifies the used materials and their thermal properties
 - **Parameter estimation**: Based on the used materials, we estimate the required parameters for the RC model, e.g., resistance and capacitance, per component and aggregate it per building
-- **Demand estimation**: Lastly, the parameters are input into [EnTiSe](https://github.com/tum-ens/EnTiSe) with corresponding weather data and temperature set points to estimate heating and cooling demand 
+- **Demand estimation**: Lastly, the parameters are input into [EnTiSe](https://github.com/tum-ens/EnTiSe) with corresponding weather data and temperature set points to estimate heating and cooling demand
 
 
 
@@ -66,7 +66,7 @@ The output datasets are stored in the `ro_heat` schema (the output schema specif
 When updating an existing EnTiSe installation, initialization creates the missing annual table. Re-run ro-heat for the affected regions, then re-run linear-heat-density: historical summaries are not automatically backfilled because their simulation year and calculation age are not recorded. For each recalculated building, the new annual result replaces any previous method's result, including a new zero heating demand. Buildings excluded from the run retain their existing result. Mixing simulation years across partial runs must therefore be avoided.
 
 
-# Configuration 
+# Configuration
 The configuration of the tool can be done via the configuration YAML file:
 ```bash title="configs/config-ro-heat.yml"
 ro-heat:
@@ -87,7 +87,7 @@ ro-heat:
             schema: basedata # (1)
             simulation_year: 2023 # (2)
             heating_setpoint: 20.0 # (3)
-            random_seed: 42 # (4) 
+            random_seed: 42 # (4)
             method: 1R1C # (5)
             heating_season:
                 mode: disabled # disabled, date_window or temperature

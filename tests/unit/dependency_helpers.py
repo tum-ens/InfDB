@@ -19,6 +19,7 @@ def load_module(monkeypatch, name, path):
 
 def stub_src(monkeypatch, names):
     src = types.ModuleType("src")
+    src.__path__ = []
     for name in names:
         module = types.ModuleType("src." + name)
         module.load = Mock(return_value=None)

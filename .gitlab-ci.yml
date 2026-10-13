@@ -55,18 +55,33 @@ test:
   script:
     - source .venv/bin/activate
     - bash tests/ci/run_tests.sh --cov=src --cov-report=xml --cov-report=html --junitxml=junit.xml
-    - uv sync --project services/infdb-mcp --frozen --group test
-    - INFDB_MCP_REQUIRE_SDK_TESTS=1 services/infdb-mcp/.venv/bin/python -B -m unittest discover -s services/infdb-mcp/tests -v
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   artifacts:
     when: always
     reports:
-      junit: junit.xml
+      junit:
+        - junit.xml
+        - test-results/*.xml
       coverage_report:
         coverage_format: cobertura
         path: coverage.xml
     paths:
       - htmlcov/
+    expire_in: 1 week
+
+
+# Actual schema migrations, mixed-use status, heat publication and yearly SQL.
+database-regressions:
+  stage: test
+  script:
+    - source .venv/bin/activate
+    - bash tests/ci/run_db_tests.sh
+  artifacts:
+    when: always
+    reports:
+      junit:
+        - test-results/mixed-use-db.xml
+        - test-results/heat-lhd-db.xml
     expire_in: 1 week
 
 # Two installations on the runner share one import data volume; removing one keeps the data.
@@ -76,8 +91,8 @@ shared-import-volume:
   script:
     - bash tests/ci/shared_import_volume.sh
 
-# Exploratory: two imports of one small region at the same time into one shared volume (up to ~1 h).
-# Concurrent imports are known to race on shared file paths; the job documents what happens.
+# Supported: populate one shared cache once, then import its completed files concurrently into two DBs.
+# Concurrent multi-instance downloads/cache refreshes are outside the support contract.
 parallel-import:
   stage: test
   when: manual

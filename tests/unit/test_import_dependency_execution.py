@@ -10,16 +10,53 @@ from test_dependencies import Facade
 
 
 def import_main(monkeypatch, active=(), available_scope=True, lod2_exit=0):
-    names = ("basemap", "bkg", "census2022", "dwd", "gebaeude_neuburg", "infdb_fdw_setup", "kwp_nrw",
-             "kwp_nrw_oberhausen", "lod2", "need", "nrw_opencloud", "opendata_bavaria", "openmeteo", "osm",
-             "plz", "tabula", "utils", "waermeatlas_hessen_bensheim")
+    names = (
+        "basemap",
+        "bkg",
+        "census2022_2011",
+        "census2022_regional",
+        "dwd",
+        "dwd_cdc",
+        "openmastr",
+        "import_state",
+        "gebaeude_neuburg",
+        "infdb_fdw_setup",
+        "kwp_nrw",
+        "kwp_nrw_oberhausen",
+        "lod2",
+        "need",
+        "nrw_opencloud",
+        "opendata_bavaria",
+        "openmeteo",
+        "osm",
+        "plz",
+        "tabula",
+        "utils",
+        "waermeatlas_hessen_bensheim",
+    )
     src = stub_src(monkeypatch, names)
+    monkeypatch.setenv("INFDB_IMPORT_REPLACE", "true")
+    monkeypatch.setenv("INFDB_IMPORT_MODE", "update")
+    src.census2022 = src.census2022_2011
+    src.import_state = load_module(monkeypatch, "fixture_import_state", "services/infdb-import/src/import_state.py")
+    for function in ("ensure_state", "mark_started", "mark_finished", "drop_outputs", "reset_checkpoints"):
+        monkeypatch.setattr(src.import_state, function, Mock())
+    monkeypatch.setattr(src.import_state, "get_checkpoint", Mock(return_value=None))
     src.dependencies = load_module(monkeypatch, "import_dependencies", "services/infdb-import/src/dependencies.py")
     module = load_module(monkeypatch, "import_main", "services/infdb-import/main.py")
-    infdb = Facade("infdb-import", {"infdb-import": {"scope": ["05119000"],
-                                                  "sources": {"lod2": {"schema": "opendata",
-                                                                       "nrw": {"status": "active"}}},
-                                                  "multiproccesing": {"max_cores": 2}}})
+    infdb = Facade(
+        "infdb-import",
+        {
+            "infdb-import": {
+                "scope": ["05119000"],
+                "sources": {"lod2": {"schema": "opendata", "nrw": {"status": "active"}}},
+                "multiproccesing": {"max_cores": 2},
+            }
+        },
+    )
+    for source in (*active, "bkg"):
+        infdb.config["infdb-import"]["sources"].setdefault(source, {})["status"] = "active"
+    infdb.config["infdb-import"]["fdw"] = {"status": "active" if "fdw" in active else "not-active"}
     infdb.output_schemas = {"opendata"}
     infdb.get_db_parameters_dict = lambda: {}
     infdb.get_worker_logger = infdb.get_logger
@@ -30,6 +67,16 @@ def import_main(monkeypatch, active=(), available_scope=True, lod2_exit=0):
     original_execute = infdb.db.execute_query
 
     def execute(query, params=None):
+        if "pg_try_advisory_lock" in query or "pg_advisory_unlock" in query:
+            return [(True,)]
+        if "to_regclass('citydb.feature')" in query:
+            names = ("feature", "property", "geometry_data", "address")
+            present = tuple(f'"citydb"."{name}"' in infdb.db.relations for name in names)
+            return [(*present, all(present))]
+        if "SELECT EXISTS (SELECT 1 FROM citydb.feature" in query:
+            return [(True,)]
+        if query.startswith("CREATE SCHEMA"):
+            return []
         if "FROM pg_namespace" in query:
             return [(1,)] if params[0] in infdb.output_schemas else []
         if query == "SELECT 1;":
@@ -51,12 +98,19 @@ def import_main(monkeypatch, active=(), available_scope=True, lod2_exit=0):
             self.name = name
             self.exitcode = lod2_exit if name == "lod2" else 0
             self.args = args
+            self.target = target
 
         def start(self):
             started.append(self)
             running.append(self)
             assert len(running) <= 2
             events.append(("start", self.name))
+            if self.exitcode == 0:
+                try:
+                    source, loader, mode = self.args
+                    module._load_source(infdb, source, loader, mode)
+                except BaseException:
+                    self.exitcode = 1
 
         def join(self):
             events.append(("join", self.name))
@@ -66,13 +120,14 @@ def import_main(monkeypatch, active=(), available_scope=True, lod2_exit=0):
             events.append(("close", self.name))
 
     monkeypatch.setattr(module.mp, "Process", Process)
+    src.lod2.load.side_effect = lambda infdb: events.append(("load", "lod2"))
     src.bkg.load.side_effect = lambda infdb: events.append(("bkg", "done"))
     return module, infdb, src, started, events
 
 
 def test_scope_dependent_tasks_do_not_start_when_boundaries_are_missing(monkeypatch):
     module, infdb, src, started, events = import_main(monkeypatch, ("plz", "tabula"), available_scope=False)
-    with pytest.raises(DependencyError, match="plz"):
+    with pytest.raises(RuntimeError, match="Failed sources: plz"):
         module.main()
     assert [process.name for process in started] == ["tabula"]
     src.utils.create_building_tables.assert_not_called()
@@ -95,20 +150,20 @@ def test_lod2_derivation_waits_for_successful_raw_import(monkeypatch, exitcode):
     src.dependencies.preflight_lod2_derivation = Mock(side_effect=lambda infdb: events.append(("preflight", "lod2")))
     src.dependencies.check_lod2_outputs = Mock(side_effect=lambda infdb: events.append(("output", "lod2")))
     if exitcode:
-        with pytest.raises(DependencyError, match="lod2"):
+        with pytest.raises(RuntimeError, match="Failed sources: lod2"):
             module.main()
         src.utils.create_building_tables.assert_not_called()
         src.dependencies.preflight_lod2_derivation.assert_not_called()
     else:
         module.main()
-        assert events.index(("join", "lod2")) < events.index(("preflight", "lod2"))
+        assert events.index(("load", "lod2")) < events.index(("preflight", "lod2")) < events.index(("join", "lod2"))
         src.utils.create_building_tables.assert_called_once()
         src.dependencies.check_lod2_outputs.assert_called_once()
 
 
 def test_lod2_derivation_is_blocked_when_citydb_is_not_ready(monkeypatch):
     module, _, src, _, _ = import_main(monkeypatch, ("lod2",))
-    with pytest.raises(DependencyError, match="citydb_features"):
+    with pytest.raises(RuntimeError, match="Failed sources: lod2"):
         module.main()
     src.utils.create_building_tables.assert_not_called()
 
@@ -144,6 +199,7 @@ def test_dwd_scope_is_required_only_when_configured_and_empty_scope_blocks(monke
 def extract_function(path, name, namespace):
     # Execute the actual function while excluding unrelated heavy module imports.
     import ast
+
     tree = ast.parse((ROOT / path).read_text())
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name)
     exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), "exec"), namespace)
@@ -152,12 +208,14 @@ def extract_function(path, name, namespace):
 
 def test_bkg_failure_propagates_to_orchestrator(tmp_path):
     import os
+
     infdb = Facade("infdb-import")
     infdb.get_worker_logger = infdb.get_logger
     infdb.get_config_path = lambda *args, **kwargs: str(tmp_path / "bkg")
     infdb.db.execute_query = Mock()
-    utils = types.SimpleNamespace(if_active=lambda *args: True,
-                                  download_files=Mock(side_effect=RuntimeError("download failed")))
+    utils = types.SimpleNamespace(
+        if_active=lambda *args: True, download_files=Mock(side_effect=RuntimeError("download failed"))
+    )
     load = extract_function("services/infdb-import/src/bkg.py", "load", {"InfDB": object, "os": os, "utils": utils})
     with pytest.raises(RuntimeError, match="download failed"):
         load(infdb)
@@ -172,7 +230,7 @@ def test_derivation_sql_failure_is_not_swallowed():
         derive(infdb)
 
 
-def test_inactive_lod2_can_use_ready_existing_citydb(monkeypatch):
+def test_update_preserves_existing_citydb_without_running_inactive_lod2(monkeypatch):
     module, infdb, src, started, _ = import_main(monkeypatch)
     for table, columns in (
         ("feature", ("id", "objectid", "objectclass_id")),
@@ -184,8 +242,8 @@ def test_inactive_lod2_can_use_ready_existing_citydb(monkeypatch):
     src.dependencies.check_lod2_outputs = Mock()
     module.main()
     assert not started
-    src.utils.create_building_tables.assert_called_once()
-    src.dependencies.check_lod2_outputs.assert_called_once()
+    src.utils.create_building_tables.assert_not_called()
+    src.dependencies.check_lod2_outputs.assert_not_called()
 
 
 @pytest.mark.parametrize("providers", ["opendata", {"scope_boundaries": "opendata"}])
@@ -196,8 +254,7 @@ def test_validation_failure_joins_started_processes_before_stopping_logger(monke
     with pytest.raises(ValueError, match="providers must be a mapping|Invalid provider list"):
         module.main()
     assert [process.name for process in started] == ["need"]
-    assert events == [("bkg", "done"), ("start", "need"), ("join", "need"),
-                      ("close", "need"), ("logger", "stop")]
+    assert events == [("bkg", "done"), ("start", "need"), ("join", "need"), ("close", "need"), ("logger", "stop")]
     src.utils.create_building_tables.assert_not_called()
     infdb.stop_logger.assert_called_once()
 

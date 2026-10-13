@@ -21,9 +21,17 @@ def importer_namespace():
     tree = ast.parse(SOURCE.read_text())
     tree.body = [node for node in tree.body if not isinstance(node, (ast.Import, ast.ImportFrom))]
     namespace = {
-        "io": io, "os": os, "sys": sys, "Any": Any, "Dict": Dict, "pd": pd,
-        "InfDB": object, "openmeteo_requests": MagicMock(), "create_session": MagicMock(),
-        "location_batch_size": MagicMock(return_value=100), "utils": MagicMock(),
+        "io": io,
+        "os": os,
+        "sys": sys,
+        "Any": Any,
+        "Dict": Dict,
+        "pd": pd,
+        "InfDB": object,
+        "openmeteo_requests": MagicMock(),
+        "create_session": MagicMock(),
+        "location_batch_size": MagicMock(return_value=100),
+        "utils": MagicMock(),
     }
     exec(compile(tree, str(SOURCE), "exec"), namespace)
     return namespace
@@ -36,8 +44,7 @@ class OpenMeteoFailureTests(unittest.TestCase):
         self.infdb = MagicMock()
         self.infdb.get_worker_logger.return_value = logging.getLogger("openmeteo-test")
         self.infdb.get_toolname.return_value = "infdb-import"
-        values = {"schema": "opendata", "prefix": "openmeteo", "start_time": "2025-01-01",
-                  "end_time": "2025-01-01"}
+        values = {"schema": "opendata", "prefix": "openmeteo", "start_time": "2025-01-01", "end_time": "2025-01-01"}
         self.infdb.get_config_value.side_effect = lambda keys: values[keys[-1]]
         hourly = MagicMock()
         hourly.Time.return_value = 0

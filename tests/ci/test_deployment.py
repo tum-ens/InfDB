@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("health", ROOT / "scripts/ci/check_compose_health.py")
+if SPEC is None or SPEC.loader is None:
+    raise ImportError("Repository test module could not be loaded")
 health = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(health)
 
@@ -102,8 +104,10 @@ class DeployTests(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, target)
         for relative in [
-            "services/infdb-db/compose.yml", "services/pgadmin/compose.yml",
-            "services/infdb-api/fastapi/compose.yml", "services/infdb-api/postgrest/compose.yml",
+            "services/infdb-db/compose.yml",
+            "services/pgadmin/compose.yml",
+            "services/infdb-api/fastapi/compose.yml",
+            "services/infdb-api/postgrest/compose.yml",
             "services/infdb-api/pygeoapi/compose.yml",
         ]:
             target = self.source / relative
@@ -113,7 +117,7 @@ class DeployTests(unittest.TestCase):
         self.env_file.write_text("COMPOSE_PROFILES=api,db,admin\nBASE_NAME=existing-main\n")
         self.log = self.base / "docker.log"
         docker = self.bin / "docker"
-        docker.write_text('''#!/usr/bin/env bash
+        docker.write_text("""#!/usr/bin/env bash
 printf '%s|%s|%s\\n' "$PWD" "$COMPOSE_PROJECT_NAME" "$*" >> "$DOCKER_TEST_LOG"
 case "$*" in
     'compose config --services')
@@ -125,7 +129,7 @@ case "$*" in
         done
         ;;
 esac
-''')
+""")
         docker.chmod(0o755)
         self.env = {
             **os.environ,
@@ -134,14 +138,17 @@ esac
             "CI_COMMIT_BRANCH": "main",
             "CI_PIPELINE_SOURCE": "push",
             "INFDB_DEPLOY_ROOT": str(self.target.parent),
-                        "DOCKER_TEST_LOG": str(self.log),
+            "DOCKER_TEST_LOG": str(self.log),
             "PYTHONDONTWRITEBYTECODE": "1",
         }
 
     def deploy(self, **variables):
         return subprocess.run(
             ["bash", str(ROOT / "scripts/ci/deploy.sh")],
-            env={**self.env, **variables}, text=True, capture_output=True, timeout=10,
+            env={**self.env, **variables},
+            text=True,
+            capture_output=True,
+            timeout=10,
         )
 
     def test_default_deploy_preserves_config_and_volumes_and_rebuilds(self):
@@ -173,7 +180,9 @@ esac
             "configs/config-ro-heat.yml": "ro-heat:\n  local: true\n",
             "configs/config-infdb-import.yml": "sources: {}\n",
             "services/pgadmin/servers.json": '{"Servers":{"1":{"Username":"production_reader"}}}\n',
-            "services/infdb-api/postgrest/workspaces/pgrstwatch/config-infdb-postgrest.yml": "logging:\n  level: WARNING\n",
+            (
+                "services/infdb-api/postgrest/workspaces/pgrstwatch/config-infdb-postgrest.yml"
+            ): "logging:\n  level: WARNING\n",
             "services/infdb-api/pygeoapi/workspaces/pygeowatch/config-infdb-pygeoapi.yml": "logging:\n  level: ERROR\n",
             "services/infdb-api/fastapi/env_fastapi.list": "PYTHONUNBUFFERED=0\n",
             "services/infdb-api/postgrest/env_pgrstwatch.list": "SERVICES_POSTGRES_USER=production_reader\n",
@@ -205,7 +214,9 @@ esac
             with self.subTest(relative=relative):
                 self.assertEqual((self.target / relative).read_text(), content, relative)
         self.assertEqual((self.target / "configs/config-infdb-import.yml.template").read_text(), "new revision\n")
-        self.assertEqual((self.target / "services/infdb-api/postgrest/workspaces/pgrstwatch/utils.py").read_text(), "new revision\n")
+        self.assertEqual(
+            (self.target / "services/infdb-api/postgrest/workspaces/pgrstwatch/utils.py").read_text(), "new revision\n"
+        )
         self.assertFalse(stale.exists())
 
     def test_configuration_paths_are_literal_rsync_excludes(self):
@@ -213,11 +224,13 @@ esac
         peers = []
         for name in ["[prod]", "*prod", "?prod", r"\prod", r"\[prod]*?"]:
             workspace = f"services/infdb-api/postgrest/workspaces/pgrstwatch{name}"
-            relatives.extend([
-                f"configs/config-{name}.yml",
-                f"{workspace}/config-infdb-postgrest.yml",
-                f"services/infdb-api/fastapi/env_{name}.list",
-            ])
+            relatives.extend(
+                [
+                    f"configs/config-{name}.yml",
+                    f"{workspace}/config-infdb-postgrest.yml",
+                    f"services/infdb-api/fastapi/env_{name}.list",
+                ]
+            )
             # These defaults match the unescaped pattern, but have no local copy.
             peer_name = name.replace("[prod]", "p").replace("*", "x").replace("?", "x")
             if peer_name != name:
@@ -307,8 +320,10 @@ esac
 
     def test_mr_feature_tag_schedule_and_invalid_reset_are_rejected(self):
         for values in [
-            {"CI_PIPELINE_SOURCE": "merge_request_event"}, {"CI_PIPELINE_SOURCE": "schedule"},
-            {"CI_COMMIT_BRANCH": "feature"}, {"CI_COMMIT_BRANCH": ""},
+            {"CI_PIPELINE_SOURCE": "merge_request_event"},
+            {"CI_PIPELINE_SOURCE": "schedule"},
+            {"CI_COMMIT_BRANCH": "feature"},
+            {"CI_COMMIT_BRANCH": ""},
             {"INFDB_REMOVE_VOLUMES": "yes"},
         ]:
             with self.subTest(values=values):

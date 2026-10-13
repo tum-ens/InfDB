@@ -18,15 +18,25 @@ class BulkLoadStatisticsTest(unittest.TestCase):
         self.connection.cursor.return_value = self.cursor
         self.infdb = Mock()
         self.infdb.get_db_parameters_dict.return_value = {
-            "db": "test", "user": "test", "password": "test",
-            "host": "localhost", "exposed_port": 5432, "epsg": 25832,
+            "db": "test",
+            "user": "test",
+            "password": "test",
+            "host": "localhost",
+            "exposed_port": 5432,
+            "epsg": 25832,
         }
         # Compile the actual function, isolating unrelated optional GIS dependencies.
         source = ast.parse(UTILS_PATH.read_text(encoding="utf-8"))
-        function = next(node for node in source.body
-                        if isinstance(node, ast.FunctionDef) and node.name == "fast_copy_points_csv")
+        function = next(
+            node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == "fast_copy_points_csv"
+        )
+        from pyinfdb.redaction import add_db_log_filter, redact_db_errors
+
         namespace = {
-            "InfDB": object, "csv": csv,
+            "add_db_log_filter": add_db_log_filter,
+            "redact_db_errors": redact_db_errors,
+            "InfDB": object,
+            "csv": csv,
             "psycopg2": SimpleNamespace(connect=Mock(return_value=self.connection)),
         }
         exec(compile(ast.Module(body=[function], type_ignores=[]), str(UTILS_PATH), "exec"), namespace)
@@ -37,8 +47,14 @@ class BulkLoadStatisticsTest(unittest.TestCase):
             path = Path(directory) / "points.csv"
             path.write_text("x_mp_100m;y_mp_100m;einwohner\n4000000;3000000;5\n", encoding="utf-8")
             self.load(
-                self.infdb, str(path), "opendata", "population",
-                "x_mp_100m", "y_mp_100m", create_spatial_index=spatial_index, clip_to_scope=False,
+                self.infdb,
+                str(path),
+                "opendata",
+                "population",
+                "x_mp_100m",
+                "y_mp_100m",
+                create_spatial_index=spatial_index,
+                clip_to_scope=False,
             )
 
     def statements(self):
@@ -52,8 +68,9 @@ class BulkLoadStatisticsTest(unittest.TestCase):
                 statements = self.statements()
                 analyze = 'ANALYZE "opendata"."population";'
                 self.assertEqual([sql for sql in statements if sql.startswith("ANALYZE ")], [analyze])
-                load = next(i for i, sql in enumerate(statements)
-                            if sql.startswith('CREATE TABLE "opendata"."population" AS'))
+                load = next(
+                    i for i, sql in enumerate(statements) if sql.startswith('CREATE TABLE "opendata"."population" AS')
+                )
                 indexes = [i for i, sql in enumerate(statements) if sql.startswith("CREATE INDEX ")]
                 self.assertEqual(len(indexes), 2 if spatial_index else 1)
                 self.assertLess(load, min(indexes))

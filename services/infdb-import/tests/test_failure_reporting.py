@@ -3,6 +3,7 @@
 Only module imports are replaced; the functions under test are compiled from
 their repository source. Real child processes verify the OS-visible exit code.
 """
+
 import ast
 import logging
 import multiprocessing
@@ -19,11 +20,70 @@ IMPORT_DIR = Path(__file__).resolve().parents[1]
 
 
 def source_functions(relative_path, names, namespace):
+    from concurrent.futures import ThreadPoolExecutor
+    from urllib.parse import urlparse
+
+    from pyinfdb.dependencies import scope_patterns
+    from pyinfdb.redaction import add_db_log_filter, db_command_passwords, redact_db_details, redact_db_errors
+    from src.shared_files import cached_download, shared_file_lock
+
+    namespace.update(
+        cached_download=cached_download,
+        shared_file_lock=shared_file_lock,
+        Path=Path,
+        ThreadPoolExecutor=ThreadPoolExecutor,
+        urlparse=urlparse,
+    )
+    namespace.update(
+        scope_patterns=scope_patterns,
+        add_db_log_filter=add_db_log_filter,
+        db_command_passwords=db_command_passwords,
+        redact_db_details=redact_db_details,
+        redact_db_errors=redact_db_errors,
+    )
     path = IMPORT_DIR / relative_path
+    if relative_path == "main.py":
+        import importlib.util
+        from unittest.mock import Mock
+
+        spec = importlib.util.spec_from_file_location("reporting_state", IMPORT_DIR / "src/import_state.py")
+        state = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(state)
+        namespace["import_state"] = types.SimpleNamespace(
+            **{
+                name: getattr(state, name)
+                for name in (
+                    "resolve_mode",
+                    "config_hash",
+                    "source_targets",
+                    "merge_targets",
+                    "should_run",
+                    "update_cleanup_targets",
+                )
+            }
+        )
+        for name in ("ensure_state", "mark_started", "mark_finished", "drop_outputs", "reset_checkpoints"):
+            setattr(namespace["import_state"], name, Mock())
+        namespace["import_state"].get_checkpoint = Mock(return_value=None)
+        namespace["dependencies"] = Mock()
+        namespace["configure_source_resolver"] = Mock()
+        namespace.update(os=os, logging=logging, re=re)
+        names = {name.replace("_import", "_run_import") if name == "_import" else name for name in names}
+        names |= {"_load_source", "_validate_import_config", "_run_import"}
     parsed = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     selected = [node for node in parsed.body if isinstance(node, ast.FunctionDef) and node.name in names]
     assert len(selected) == len(names), (path, names)
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(path), "exec"), namespace)
+    if relative_path == "main.py" and "main" in namespace:
+        from unittest.mock import patch
+
+        real_main = namespace["main"]
+
+        def opted_in_main():
+            with patch.dict(os.environ, INFDB_IMPORT_REPLACE="true", INFDB_IMPORT_MODE="update"):
+                return real_main()
+
+        namespace["main"] = opted_in_main
     return namespace
 
 
@@ -47,10 +107,12 @@ class FakeDB:
     def __exit__(self, *_args):
         return False
 
-    def execute_query(self, query):
+    def execute_query(self, query, params=None):
         self.statements.append(query)
         if query == self.fail_on:
             raise RuntimeError("database failure")
+        if "pg_try_advisory_lock" in query or "pg_advisory_unlock" in query:
+            return [(True,)]
         if "to_regclass" in query:
             return [(False, False, False, False, False)]
         return []
@@ -91,6 +153,19 @@ class FakeInfDB:
         return self.db
 
     def get_config_value(self, keys):
+        if keys == ["infdb-import"]:
+            return {
+                "mode": "update",
+                "sources": {
+                    name: {
+                        "status": "active" if name in self.active else "not-active",
+                        "schema": "opendata",
+                        "schema_input": "need_ci_source",
+                    }
+                    for name in self.active
+                },
+                "fdw": {"status": "active" if self.fd_active else "not-active"},
+            }
         if keys == ["infdb-import", "fdw", "status"]:
             return "active" if self.fd_active else "not-active"
         if len(keys) == 4 and keys[1] == "sources" and keys[-1] == "status":
@@ -102,9 +177,14 @@ class FakeInfDB:
 
 def child_entry(outcome):
     infdb = FakeInfDB()
-    namespace = source_functions("main.py", {"_run_loader"}, {
-        "InfDB": lambda **_kwargs: infdb, "Callable": Callable,
-    })
+    namespace = source_functions(
+        "main.py",
+        {"_run_loader"},
+        {
+            "InfDB": lambda **_kwargs: infdb,
+            "Callable": Callable,
+        },
+    )
 
     def loader(_infdb):
         if outcome == "false":
@@ -115,7 +195,7 @@ def child_entry(outcome):
             sys.exit(int(outcome[-1]))
         return True
 
-    namespace["_run_loader"](loader)
+    namespace["_run_loader"]("fixture", loader, "update")
 
 
 class InlineProcess:
@@ -143,16 +223,27 @@ class InlineProcess:
 
 def main_namespace(infdb, results=None):
     modules = (
-        "need", "tabula", "plz", "basemap", "census2022", "openmeteo",
-        "kwp_nrw", "kwp_nrw_oberhausen", "gebaeude_neuburg",
-        "waermeatlas_hessen_bensheim", "dwd", "nrw_opencloud",
-        "opendata_bavaria", "osm", "lod2", "bkg",
+        "need",
+        "tabula",
+        "plz",
+        "basemap",
+        "census2022",
+        "openmeteo",
+        "kwp_nrw",
+        "kwp_nrw_oberhausen",
+        "gebaeude_neuburg",
+        "waermeatlas_hessen_bensheim",
+        "dwd",
+        "nrw_opencloud",
+        "opendata_bavaria",
+        "osm",
+        "lod2",
+        "bkg",
     )
     namespace = {
         "re": re,
         "InfDB": lambda **_kwargs: infdb,
         "Callable": Callable,
-        "re": re,
         "mp": types.SimpleNamespace(Process=InlineProcess, freeze_support=lambda: None),
         "utils": types.SimpleNamespace(
             if_active=lambda source, db: source in db.active,
@@ -170,9 +261,26 @@ def main_namespace(infdb, results=None):
             return value
 
         namespace[module] = types.SimpleNamespace(load=load)
-    return source_functions("main.py", {
-        "main", "_import", "_run_loader", "_ensure_building_schema", "_existing_citydb_has_buildings",
-    }, namespace)
+    source_keys = {
+        "census2022": "zensus_2022",
+        "kwp_nrw": "kwp-nrw",
+        "kwp_nrw_oberhausen": "kwp-nrw-oberhausen",
+        "gebaeude_neuburg": "gebaeude-neuburg",
+        "waermeatlas_hessen_bensheim": "waermeatlas-hessen-bensheim",
+        "nrw_opencloud": "nrw-opencloud",
+    }
+    namespace["LOADERS"] = [(source_keys.get(name, name), namespace[name].load) for name in modules if name != "bkg"]
+    return source_functions(
+        "main.py",
+        {
+            "main",
+            "_import",
+            "_run_loader",
+            "_ensure_building_schema",
+            "_existing_citydb_has_buildings",
+        },
+        namespace,
+    )
 
 
 class FailureReportingTests(unittest.TestCase):
@@ -238,7 +346,7 @@ class FailureReportingTests(unittest.TestCase):
         self.assertEqual(infdb.handler.messages.count("Source lod2: SKIPPED (inactive)"), 1)
 
     def test_database_failure_flushes_logs_and_starts_no_loaders(self):
-        infdb = FakeInfDB(active=("osm",), fail_on="SELECT 1;")
+        infdb = FakeInfDB(active=("osm",), fail_on="SELECT pg_try_advisory_lock(168, 0);")
         namespace = main_namespace(infdb)
         namespace["osm"].load = Mock()
         with self.assertRaisesRegex(RuntimeError, "database failure"):
@@ -260,9 +368,15 @@ class FailureReportingTests(unittest.TestCase):
     def test_bkg_path_failure_is_not_swallowed(self):
         infdb = FakeInfDB(active=("bkg",))
         infdb.get_config_path = Mock(side_effect=OSError("read-only download directory"))
-        namespace = source_functions("src/bkg.py", {"load"}, {
-            "InfDB": FakeInfDB, "utils": types.SimpleNamespace(if_active=lambda *_args: True), "os": os,
-        })
+        namespace = source_functions(
+            "src/bkg.py",
+            {"load"},
+            {
+                "InfDB": FakeInfDB,
+                "utils": types.SimpleNamespace(if_active=lambda *_args: True),
+                "os": os,
+            },
+        )
         with self.assertRaisesRegex(OSError, "read-only download directory"):
             namespace["load"](infdb)
         self.assertIn("An error occurred while processing BKG", "\n".join(infdb.handler.messages))
@@ -280,7 +394,7 @@ class FailureReportingTests(unittest.TestCase):
         infdb = FakeInfDB(active=("lod2",))
         namespace = main_namespace(infdb)
         namespace["utils"].create_building_tables.side_effect = RuntimeError("building SQL failed")
-        with self.assertRaisesRegex(RuntimeError, "building SQL failed"):
+        with self.assertRaisesRegex(RuntimeError, "Failed sources: lod2"):
             namespace["main"]()
         self.assertNotIn("Import completed without reported errors", "\n".join(infdb.handler.messages))
         self.assertTrue(infdb.stopped)

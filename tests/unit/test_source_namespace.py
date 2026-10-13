@@ -12,12 +12,13 @@ class SourceNamespaceTest(unittest.TestCase):
     def test_dynamic_and_quoted_table_names_keep_their_logical_schema(self):
         handle = sources.SourceSchema("regional_basedata")
         sql = sources.format_source_sql(
-            "SELECT * FROM {input_schema}.{table} JOIN {input_schema}.\"Some Table\" t ON TRUE; "
+            'SELECT * FROM {input_schema}.{table} JOIN {input_schema}."Some Table" t ON TRUE; '
             "SELECT to_regclass('{input_schema}.{table}');",
-            {"input_schema": handle, "table": "buildings"})
+            {"input_schema": handle, "table": "buildings"},
+        )
         self.assertIn('FROM "pg_temp"."regional_basedata.buildings"', sql)
         self.assertIn('JOIN "pg_temp"."regional_basedata.Some Table"', sql)
-        self.assertIn("to_regclass('\"pg_temp\".\"regional_basedata.buildings\"')", sql)
+        self.assertIn('to_regclass(\'"pg_temp"."regional_basedata.buildings"\')', sql)
 
     def test_long_names_are_stable_distinct_and_fit_the_identifier_limit(self):
         relation = "s" * 63 + "." + "r" * 63
@@ -30,13 +31,22 @@ class SourceNamespaceTest(unittest.TestCase):
 
     def test_actual_street_assignment_sql_uses_distinct_same_named_inputs(self):
         sql = (ROOT / "tools/buildings-to-street/sql/01_buildings_to_street.sql").read_text()
-        sql = sources.format_source_sql(sql, {
-            "streets_schema": sources.SourceSchema("roads"), "streets_table": "objects",
-            "buildings_schema": sources.SourceSchema("basedata"), "buildings_table": "objects",
-            "streets_id_expr": "s.id", "buildings_id_expr": "b.id",
-            "streets_geom": "geom", "buildings_geom": "geom", "ags": "09185149",
-            "output_schema": "output", "output_table": "assignments",
-        })
+        sql = sources.format_source_sql(
+            sql,
+            {
+                "streets_schema": sources.SourceSchema("roads"),
+                "streets_table": "objects",
+                "buildings_schema": sources.SourceSchema("basedata"),
+                "buildings_table": "objects",
+                "streets_id_expr": "s.id",
+                "buildings_id_expr": "b.id",
+                "streets_geom": "geom",
+                "buildings_geom": "geom",
+                "ags": "09185149",
+                "output_schema": "output",
+                "output_table": "assignments",
+            },
+        )
         self.assertIn('"pg_temp"."roads.objects" s', sql)
         self.assertIn('"pg_temp"."basedata.objects" b', sql)
         self.assertNotIn("__infdb_source_", sql)

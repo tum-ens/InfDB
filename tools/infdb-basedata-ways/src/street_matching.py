@@ -20,10 +20,13 @@ def _prepare_street_keys(client):
     """)
     # Keep source names intact and bind values, including quotes, as arrays.
     if names:
-        client.execute_query("""
+        client.execute_query(
+            """
             INSERT INTO temp_street_keys (street, street_key)
             SELECT * FROM unnest(%s::text[], %s::text[])
-        """, (names, keys))
+        """,
+            (names, keys),
+        )
     client.execute_query("CREATE INDEX ON temp_street_keys(street_key)")
 
 

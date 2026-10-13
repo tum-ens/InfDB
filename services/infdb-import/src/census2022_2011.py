@@ -19,8 +19,8 @@ CENSUS_2011_PIVOTS: Dict[str, Dict[str, Any]] = {
     "gebaeude_art": {
         "merkmal": "GEBAEUDEART_SYS",
         "codes": {
-            "wohngebaeude_ohne_wohnheime": "111",   # Wohngebaeude, >= Haelfte Nutzflaeche Wohnzwecke, ohne Wohnheime
-            "wohnheime": "112",                     # Wohnheime (Studierende, Arbeiter, ...), eigene Haushaltsfuehrung
+            "wohngebaeude_ohne_wohnheime": "111",  # Wohngebaeude, >= Haelfte Nutzflaeche Wohnzwecke, ohne Wohnheime
+            "wohnheime": "112",  # Wohnheime (Studierende, Arbeiter, ...), eigene Haushaltsfuehrung
             "sonstige_gebaeude_mit_wohnraum": "12",  # < Haelfte Nutzflaeche Wohnzwecke, z.B. ueberwiegend Laeden/Bueros
         },
     },
@@ -247,9 +247,7 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
             log.info(f"Processed successfully {csv_path}")
 
         if loaded:
-            census_tables.publish_category(
-                infdb, schema, prefix, dataset["year"], dataset["table_name"], loaded
-            )
+            census_tables.publish_category(infdb, schema, prefix, dataset["year"], dataset["table_name"], loaded)
             for resolution in loaded:
                 public_table = f"{prefix}_{dataset['year']}_{resolution}_{dataset['table_name']}"
                 census_views.create_cell_view(infdb, schema, public_table, resolution, epsg)

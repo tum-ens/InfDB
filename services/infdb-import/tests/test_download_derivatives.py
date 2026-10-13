@@ -23,10 +23,17 @@ class Lod2ZipRefreshTest(unittest.TestCase):
         self.archive = self.directory / "tile.zip"
         self.url = "https://example.invalid/tile.zip"
         self.log = MagicMock()
-        self.resolver = actual_functions("lod2.py", ["_urls_to_local_citygml_paths"], dict(
-            os=os, unquote=unquote, ZipFile=ZipFile, BadZipFile=BadZipFile,
-            utils=types.SimpleNamespace(_aria2_targets=load_helpers()["_aria2_targets"]),
-        ))["_urls_to_local_citygml_paths"]
+        self.resolver = actual_functions(
+            "lod2.py",
+            ["_urls_to_local_citygml_paths"],
+            dict(
+                os=os,
+                unquote=unquote,
+                ZipFile=ZipFile,
+                BadZipFile=BadZipFile,
+                utils=types.SimpleNamespace(_aria2_targets=load_helpers()["_aria2_targets"]),
+            ),
+        )["_urls_to_local_citygml_paths"]
 
     def write_archive(self, member, contents):
         with ZipFile(self.archive, "w") as archive:
@@ -67,11 +74,17 @@ class DgmCogRefreshTest(unittest.TestCase):
             return types.SimpleNamespace(returncode=0, stdout="")
 
         self.gdal = MagicMock(side_effect=convert)
-        self.worker = actual_functions("opendata_bavaria.py",
-                                       ["_dgm1_file_stamp", "_convert_dgm1_tile_to_cog_worker"], dict(
-            Path=Path, json=json, os=os, tempfile=tempfile,
-            subprocess=types.SimpleNamespace(run=self.gdal, PIPE=-1, STDOUT=-2),
-        ))["_convert_dgm1_tile_to_cog_worker"]
+        self.worker = actual_functions(
+            "opendata_bavaria.py",
+            ["_dgm1_file_stamp", "_convert_dgm1_tile_to_cog_worker"],
+            dict(
+                Path=Path,
+                json=json,
+                os=os,
+                tempfile=tempfile,
+                subprocess=types.SimpleNamespace(run=self.gdal, PIPE=-1, STDOUT=-2),
+            ),
+        )["_convert_dgm1_tile_to_cog_worker"]
 
     def convert(self, target_res=None):
         return self.worker(str(self.source), str(self.output), target_res)
@@ -103,7 +116,7 @@ class DgmCogRefreshTest(unittest.TestCase):
         self.assertEqual(self.convert(5.0), (True, str(self.output), None))
         cmd = self.gdal.call_args.args[0]
         self.assertEqual(cmd[0], "gdalwarp")
-        self.assertEqual(cmd[cmd.index("-tr") + 1:cmd.index("-tr") + 3], ["5.0", "5.0"])
+        self.assertEqual(cmd[cmd.index("-tr") + 1 : cmd.index("-tr") + 3], ["5.0", "5.0"])
         self.assertEqual(self.gdal.call_count, 2)
 
     def test_failed_refresh_does_not_return_or_trust_previous_cog(self):
@@ -184,22 +197,34 @@ class DgmCogRefreshTest(unittest.TestCase):
                 events.append(("register", self.output.read_bytes()))
             return 0
 
-        infdb.connect.return_value.__enter__.return_value.execute_query.side_effect = (
-            lambda sql: events.append(("drop", sql))
+        infdb.connect.return_value.__enter__.return_value.execute_query.side_effect = lambda sql: events.append(
+            ("drop", sql)
         )
-        utils = types.SimpleNamespace(download_aria2c_many=download, do_cmd=command,
-                                      get_number_processes=lambda *args: 1,
-                                      _pg_connstring_for_psql=lambda *args: "postgresql://offline.invalid/test")
-        loader = actual_functions("opendata_bavaria.py", ["_load_dgm1", "_write_file_list", "_chunk_list"], dict(
-            InfDB=object, Path=Path, shlex=shlex, utils=utils, os=os,
-            _build_urls_for_region=lambda *args: ["https://example.invalid/tile.tif"],
-            _convert_dgm1_tiles_to_cogs_in_parallel=convert_tiles,
-            _build_consolidated_overview=lambda **kwargs: None,
-        ))["_load_dgm1"]
+        utils = types.SimpleNamespace(
+            download_aria2c_many=download,
+            do_cmd=command,
+            get_number_processes=lambda *args: 1,
+            _pg_connstring_for_psql=lambda *args: "postgresql://offline.invalid/test",
+        )
+        loader = actual_functions(
+            "opendata_bavaria.py",
+            ["_load_dgm1", "_write_file_list", "_chunk_list"],
+            dict(
+                InfDB=object,
+                Path=Path,
+                shlex=shlex,
+                utils=utils,
+                os=os,
+                _build_urls_for_region=lambda *args: ["https://example.invalid/tile.tif"],
+                _convert_dgm1_tiles_to_cogs_in_parallel=convert_tiles,
+                _build_consolidated_overview=lambda **kwargs: None,
+            ),
+        )["_load_dgm1"]
         loader(infdb, self.directory, 25832)
         loader(infdb, self.directory, 25832)
-        self.assertEqual([event for event in events if event[0] == "register"],
-                         [("register", b"old"), ("register", b"new")])
+        self.assertEqual(
+            [event for event in events if event[0] == "register"], [("register", b"old"), ("register", b"new")]
+        )
         self.assertEqual([event[0] for event in events], ["drop"] * 4 + ["register"] + ["drop"] * 4 + ["register"])
         self.assertEqual(self.gdal.call_count, 2)
 

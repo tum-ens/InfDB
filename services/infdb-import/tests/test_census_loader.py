@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-
 SOURCE = Path(__file__).resolve().parents[1] / "src"
 
 
@@ -25,21 +24,35 @@ class CensusLoaderTest(unittest.TestCase):
         pyinfdb.InfDB = MagicMock(return_value=self.infdb)
         spec = importlib.util.spec_from_file_location("test_loader_package.census2022", SOURCE / "census2022_2011.py")
         self.loader = importlib.util.module_from_spec(spec)
-        with patch.dict(sys.modules, {"test_loader_package": package, "pyinfdb": pyinfdb,
-                                    "test_loader_package.utils": self.utils,
-                                    "test_loader_package.census_tables": self.tables,
-                                    "test_loader_package.census_views": self.views}):
+        with patch.dict(
+            sys.modules,
+            {
+                "test_loader_package": package,
+                "pyinfdb": pyinfdb,
+                "test_loader_package.utils": self.utils,
+                "test_loader_package.census_tables": self.tables,
+                "test_loader_package.census_views": self.views,
+            },
+        ):
             spec.loader.exec_module(self.loader)
         self.infdb.get_config_value.side_effect = lambda keys: {
-            "years": [2022, 2011], "resolutions": ["100m", "1km", "10km"],
-            "prefix": "zensus", "schema": "opendata",
+            "years": [2022, 2011],
+            "resolutions": ["100m", "1km", "10km"],
+            "prefix": "zensus",
+            "schema": "opendata",
         }[keys[-1]]
         self.infdb.get_config_path.return_value = "/private/tmp/census-test-unused"
         self.infdb.get_db_parameters_dict.return_value = {"epsg": 25832}
         self.utils.download_files.return_value = ["/private/tmp/census-test-unused.zip"]
         self.utils.get_file.side_effect = ["100m.csv", "1km.csv", "10km.csv"]
-        self.dataset = {"name": "Population", "status": "active", "year": 2022,
-                        "table_name": "bevoelkerungszahl", "url": "unused", "types": {"einwohner": "bigint"}}
+        self.dataset = {
+            "name": "Population",
+            "status": "active",
+            "year": 2022,
+            "table_name": "bevoelkerungszahl",
+            "url": "unused",
+            "types": {"einwohner": "bigint"},
+        }
 
     def test_worker_publishes_all_resolutions_once_after_copy(self):
         events = []
@@ -84,7 +97,10 @@ class CensusLoaderTest(unittest.TestCase):
     def test_2011_building_categories_use_pivot_loader_without_2022_publication(self):
         self.dataset.update(year=2011, table_name="gebaeude_art")
         self.infdb.get_config_value.side_effect = lambda keys: {
-            "years": [2011, 2022], "resolutions": ["100m"], "prefix": "zensus", "schema": "opendata",
+            "years": [2011, 2022],
+            "resolutions": ["100m"],
+            "prefix": "zensus",
+            "schema": "opendata",
         }[keys[-1]]
         self.assertTrue(self.loader.process_dataset(self.dataset, "infdb-import"))
         self.utils.fast_copy_points_csv.assert_not_called()

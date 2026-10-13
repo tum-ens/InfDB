@@ -11,22 +11,22 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-
 REPO = Path(__file__).resolve().parents[2]
 
 
 class ImportReplaceTest(unittest.TestCase):
     def setUp(self):
         # Isolate optional geospatial/DB dependencies, not the entry-point logic.
-        spec = importlib.util.spec_from_file_location(
-            "import_main", REPO / "services/infdb-import/main.py")
+        spec = importlib.util.spec_from_file_location("import_main", REPO / "services/infdb-import/main.py")
         self.main = importlib.util.module_from_spec(spec)
         state_spec = importlib.util.spec_from_file_location(
-            "import_state", REPO / "services/infdb-import/src/import_state.py")
+            "import_state", REPO / "services/infdb-import/src/import_state.py"
+        )
         state = importlib.util.module_from_spec(state_spec)
         state_spec.loader.exec_module(state)
-        with patch.dict(sys.modules, {"pyinfdb": MagicMock(), "src": MagicMock(import_state=state)}):
+        with patch.dict(sys.modules, {"src": MagicMock(import_state=state)}):
             spec.loader.exec_module(self.main)
+        self.main.InfDB = MagicMock()
 
     def test_unset_false_and_invalid_values_skip_all_work(self):
         self.main.InfDB.side_effect = AssertionError("Skip must not initialize InfDB")
@@ -57,17 +57,19 @@ class ImportReplaceTest(unittest.TestCase):
             processes.append(instance)
             return instance
 
-        with patch.dict(os.environ, INFDB_IMPORT_REPLACE=" True "), \
-                patch.object(self.main.mp, "Process", side_effect=process), \
-                patch.object(self.main.mp, "freeze_support"), \
-                patch.object(self.main.import_state, "get_checkpoint", return_value=None):
+        with (
+            patch.dict(os.environ, INFDB_IMPORT_REPLACE=" True "),
+            patch.object(self.main.mp, "Process", side_effect=process),
+            patch.object(self.main.mp, "freeze_support"),
+            patch.object(self.main.import_state, "get_checkpoint", return_value=None),
+        ):
             self.main.main()
         queries = [call.args[0] for call in db.execute_query.call_args_list]
         self.assertIn("DROP SCHEMA IF EXISTS opendata CASCADE;", queries)
         self.assertIn("DROP SCHEMA IF EXISTS tmp_bld CASCADE;", queries)
         self.assertTrue(any("pg_terminate_backend" in sql for sql in queries))
         self.main.bkg.load.assert_not_called()  # No active BKG in this test config.
-        self.main.utils.create_building_tables.assert_called_once_with(infdb=infdb)
+        self.main.utils.create_building_tables.assert_not_called()  # TABULA-only does not derive LoD2.
         self.assertTrue(processes)
         for instance in processes:
             instance.start.assert_called_once()
@@ -75,8 +77,7 @@ class ImportReplaceTest(unittest.TestCase):
 
     def test_explicit_modes_still_require_replacement_opt_in(self):
         for mode in ("clean", "update", "remove bkg"):
-            with self.subTest(mode=mode), patch.dict(
-                    os.environ, INFDB_IMPORT_REPLACE="false", INFDB_IMPORT_MODE=mode):
+            with self.subTest(mode=mode), patch.dict(os.environ, INFDB_IMPORT_REPLACE="false", INFDB_IMPORT_MODE=mode):
                 self.main.main()
         self.main.InfDB.assert_not_called()
 
@@ -85,13 +86,13 @@ class ImportReplaceTest(unittest.TestCase):
             "import runpy,sys\nfrom unittest.mock import MagicMock\n"
             "pyinfdb = MagicMock()\n"
             "pyinfdb.InfDB.side_effect = AssertionError('Skip must not initialize InfDB')\n"
-            "sys.modules.update({'pyinfdb':pyinfdb, 'src':MagicMock()})\n"
+            "sys.modules.update({'src':MagicMock()})\n"
             f"runpy.run_path({str(REPO / 'services/infdb-import/main.py')!r}, "
-            "run_name='__main__')\n")
+            "run_name='__main__')\n"
+        )
         env = dict(os.environ)
         env.pop("INFDB_IMPORT_REPLACE", None)
-        result = subprocess.run([sys.executable, "-B", "-c", code], env=env,
-                                text=True, capture_output=True)
+        result = subprocess.run([sys.executable, "-B", "-c", code], env=env, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Skipping infdb-import", result.stderr)
 
@@ -103,10 +104,13 @@ class ImportStartupTest(unittest.TestCase):
             bash = "/opt/homebrew/bin/bash"
         with tempfile.TemporaryDirectory(prefix="infdb-startup-") as temp:
             root = Path(temp)
-            for relative in ("infdb.sh", ".env.template",
-                             "services/infdb-db/compose.yml",
-                             "services/infdb-import/compose.yml",
-                             "services/infdb-import/compose.db.yml"):
+            for relative in (
+                "infdb.sh",
+                ".env.template",
+                "services/infdb-db/compose.yml",
+                "services/infdb-import/compose.yml",
+                "services/infdb-import/compose.db.yml",
+            ):
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(REPO / relative, target)
@@ -123,16 +127,18 @@ class ImportStartupTest(unittest.TestCase):
                 f"#!{sys.executable}\nimport json,os,sys\n"
                 "with open('calls.jsonl', 'a') as out:\n"
                 " out.write(json.dumps({'args':sys.argv[1:], "
-                "'replace':os.environ.get('INFDB_IMPORT_REPLACE')})+'\\n')\n")
+                "'replace':os.environ.get('INFDB_IMPORT_REPLACE')})+'\\n')\n"
+            )
             fake.chmod(0o755)
             env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"])
             env.pop("INFDB_IMPORT_REPLACE", None)
-            result = subprocess.run([bash, "infdb.sh", "start"], cwd=root,
-                                    env=env, text=True, capture_output=True)
+            result = subprocess.run([bash, "infdb.sh", "start"], cwd=root, env=env, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            return ((root / "compose.yml").read_text(),
-                    config.read_text() if config.exists() else None,
-                    [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()])
+            return (
+                (root / "compose.yml").read_text(),
+                config.read_text() if config.exists() else None,
+                [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()],
+            )
 
     def test_import_profile_prepares_config_and_includes_db_readiness(self):
         compose, configured, calls = self.run_start("db,import")

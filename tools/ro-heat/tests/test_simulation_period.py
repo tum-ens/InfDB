@@ -24,8 +24,7 @@ class SimulationPeriodTest(unittest.TestCase):
             db.execute("INSERT INTO basedata.bld2ts VALUES ('building', 1)")
             db.execute("INSERT INTO basedata.buildings VALUES ('building', '09185149')")
             all_times = list(timestamps) + [pd.Timestamp(start) - pd.Timedelta(hours=1), pd.Timestamp(end)]
-            db.executemany("INSERT INTO opendata.openmeteo_ts_data VALUES (?, 10, 1)",
-                           [(str(t),) for t in all_times])
+            db.executemany("INSERT INTO opendata.openmeteo_ts_data VALUES (?, 10, 1)", [(str(t),) for t in all_times])
             result = timedata.get_all_timeseries_data(db, pd.Timestamp(start), pd.Timestamp(end), "09185149")
             self.assertEqual(len(result), hours)
             observed = set(pd.to_datetime(result.index))
@@ -33,8 +32,7 @@ class SimulationPeriodTest(unittest.TestCase):
             self.assertIn(pd.Timestamp(f"{year}-12-31 23:00:00"), observed)
             self.assertNotIn(pd.Timestamp(end), observed)
             # Reproduce the old endpoint against the same data/query.
-            old = timedata.get_all_timeseries_data(db, pd.Timestamp(start),
-                                                   pd.Timestamp(f"{year}-12-31"), "09185149")
+            old = timedata.get_all_timeseries_data(db, pd.Timestamp(start), pd.Timestamp(f"{year}-12-31"), "09185149")
             self.assertEqual(len(old), hours - 24)
 
     def test_regular_year(self):

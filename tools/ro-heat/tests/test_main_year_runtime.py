@@ -19,6 +19,7 @@ from types import ModuleType
 from unittest.mock import patch
 
 import pandas as pd
+from main_test_helpers import setup_main_db
 
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = os.environ.get("INFDB_SQL_TEST_IMAGE")
@@ -81,6 +82,9 @@ class MainFixture:
     def stop_logger(self):
         pass
 
+    def close(self):
+        pass
+
     def get_config_value(self, keys):
         config = {
             "ro-heat": {
@@ -100,7 +104,7 @@ class MainFixture:
             }
         }
         for key in keys:
-            config = config[key]
+            config = config.get(key) if isinstance(config, dict) else None
         return config
 
     def get_pandas_sqlfile(self, filename, **_kwargs):
@@ -132,14 +136,20 @@ class MainFixture:
         storage_module.PostgresTimescaleStorage = object
         storage_module.StorageConfig = object
         infdb_module = ModuleType("pyinfdb")
+        infdb_module.__path__ = [str(Path(__file__).resolve().parents[3] / "src/infdb_package/pyinfdb")]
         infdb_module.InfDB = lambda **_kwargs: self
         source_package = ModuleType("src")
-        source_package.__path__ = []
+        source_package.__path__ = [str(ROOT / "src")]
         source_package.timedata = source_module("year_runtime_timedata", "timedata.py")
         source_package.refurbishment = source_module("year_runtime_refurbishment", "refurbishment.py")
         tabula_module = ModuleType("src.tabula_handling")
         tabula_module.create_tabula_structure = lambda _elements: {}
         tabula_module.calculate_rc_values = lambda *_args: (0.1, 1_000_000.0)
+
+        def unrelated_construction(*_args, **_kwargs):
+            raise AssertionError("ISO13790 construction is outside this annual-period fixture")
+
+        tabula_module.resolve_construction = unrelated_construction
         source_package.tabula_handling = tabula_module
 
         def record_write(frame, name, *_args, **_kwargs):
@@ -152,12 +162,16 @@ class MainFixture:
                 "entise.io.storage": storage_module,
                 "pyinfdb": infdb_module,
                 "src": source_package,
+                "src.timedata": source_package.timedata,
+                "src.refurbishment": source_package.refurbishment,
+                "src.tabula_handling": tabula_module,
             }
         )
         with patch.dict(sys.modules, modules), patch.object(pd.DataFrame, "to_sql", record_write):
             # Execute the entire source file and call its real main(), not an AST
             # extraction or a reimplementation of its method dispatch/boundaries.
             namespace = runpy.run_path(str(ROOT / "main.py"), run_name="ro_heat_runtime_test")
+            setup_main_db(namespace, self, self)
             namespace["main"]()
 
 

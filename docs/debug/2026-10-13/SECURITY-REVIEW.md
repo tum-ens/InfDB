@@ -1,0 +1,155 @@
+# Security review, 13 October 2026
+
+Status: proposal only; scanner configuration and specific suppressions below have NOT been applied. The automatic approval review rejected the proposed change pending explicit user approval.
+
+The consolidated LOW threshold remains unchanged. Stack stages retain their existing MEDIUM threshold and B608 exception; their passing jobs do not claim zero LOW findings.
+
+Proposed B101 scope: only pytest assertions under tests. All other rules keep scanning test files. A strengthened negative control must detect production assertions and unsafe exec(input()) in a test file.
+
+## Test assertions by file
+
+- services/infdb-import/tests/test_failure_reporting.py: 1 B101 findings
+- tests/integration/test_mixed_use_postgis.py: 16 B101 findings
+- tests/unit/test_ci_mypy_runner.py: 7 B101 findings
+- tests/unit/test_ci_test_runner.py: 3 B101 findings
+- tests/unit/test_consolidated_release.py: 9 B101 findings
+- tests/unit/test_db_redaction.py: 44 B101 findings
+- tests/unit/test_db_redaction_consumers.py: 38 B101 findings
+- tests/unit/test_dependencies.py: 15 B101 findings
+- tests/unit/test_import_dependency_execution.py: 13 B101 findings
+- tests/unit/test_import_dependency_gates.py: 10 B101 findings
+- tests/unit/test_metadata_contracts.py: 6 B101 findings
+- tests/unit/test_pyinfdb_quickstart.py: 6 B101 findings
+- tests/unit/test_rebase_integration.py: 15 B101 findings
+- tests/unit/test_sunpot_import_api.py: 3 B101 findings
+- tests/unit/test_tool_dependencies.py: 10 B101 findings
+- tests/unit/test_tool_dependency_execution.py: 5 B101 findings
+- tools/ro-heat/tests/test_tabula_data.py: 1 B101 findings
+
+## Individually reviewed remaining findings
+
+- scripts/ci/check_compose_health.py:5 B404 (LOW, production): Reviewed fixed command/argv without shell=True; executable provisioned on trusted runner PATH.
+- scripts/ci/check_compose_health.py:30 B607 (LOW, production): Reviewed fixed command/argv without shell=True; executable provisioned on trusted runner PATH.
+- scripts/ci/check_compose_health.py:30 B603 (LOW, production): Reviewed fixed command/argv without shell=True; executable provisioned on trusted runner PATH.
+- services/infdb-api/pygeoapi/tests/test_timeseries_config.py:67 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- services/infdb-api/pygeoapi/tests/test_timeseries_config.py:71 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- services/infdb-db/tests/test_roles.py:6 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- services/infdb-db/tests/test_roles.py:53 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- services/infdb-db/tests/test_roles.py:54 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- services/infdb-db/tests/test_roles.py:71 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- services/infdb-db/tests/test_roles.py:73 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- services/infdb-import/src/aria2_cache.py:8 B404 (LOW, production): Reviewed fixed command/argv without shell=True; executable provisioned on trusted runner PATH.
+- services/infdb-import/src/aria2_cache.py:100 B607 (LOW, production): Reviewed fixed command/argv without shell=True; executable provisioned on trusted runner PATH.
+- services/infdb-import/src/aria2_cache.py:100 B603 (LOW, production): Reviewed fixed command/argv without shell=True; executable provisioned on trusted runner PATH.
+- services/infdb-import/src/opendata_bavaria.py:6 B404 (LOW, production): Reviewed fixed command/argv without shell=True; executable provisioned on trusted runner PATH.
+- services/infdb-import/src/osm.py:72 B607 (LOW, production): Reviewed fixed command/argv without shell=True; executable provisioned on trusted runner PATH.
+- services/infdb-import/src/osm.py:72 B603 (LOW, production): Reviewed fixed command/argv without shell=True; executable provisioned on trusted runner PATH.
+- services/infdb-import/tests/test_aria2_cache.py:41 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- services/infdb-import/tests/test_aria2_results.py:20 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- services/infdb-import/tests/test_bulk_load_statistics.py:23 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- services/infdb-import/tests/test_bulk_load_statistics.py:42 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- services/infdb-import/tests/test_failure_reporting.py:76 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- services/infdb-import/tests/test_openmeteo_failures.py:36 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- services/infdb-import/tests/test_required_operations.py:6 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- services/infdb-import/tests/test_required_operations.py:55 B604 (MEDIUM, test): Intentional failure test with fixed commands/local CLI stubs.
+- services/infdb-import/tests/test_required_operations.py:57 B604 (MEDIUM, test): Intentional failure test with fixed commands/local CLI stubs.
+- services/infdb-import/tests/test_required_operations.py:150 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- services/infdb-import/tests/test_required_operations.py:158 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- services/infdb-import/tests/test_required_operations.py:356 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- services/infdb-mcp/tests/test_config_and_auth.py:19 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- services/infdb-mcp/tests/test_config_and_auth.py:36 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- services/infdb-mcp/tests/test_imports.py:31 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/ci/encoding_check.py:4 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/ci/test_deployment.py:9 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/ci/test_deployment.py:146 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tests/ci/test_deployment.py:146 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/integration/test_mixed_use_postgis.py:4 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/integration/test_mixed_use_postgis.py:16 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tests/integration/test_mixed_use_postgis.py:16 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/integration/test_mixed_use_postgis.py:31 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tests/integration/test_mixed_use_postgis.py:31 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_bandit_scope.py:34 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_bandit_scope.py:35 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_ci_instance_cleanup.py:4 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_ci_instance_cleanup.py:44 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_ci_mypy_runner.py:5 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_ci_mypy_runner.py:50 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tests/unit/test_ci_mypy_runner.py:50 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_ci_parallel_cache.py:3 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_ci_parallel_cache.py:49 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_ci_parallel_cache.py:85 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tests/unit/test_ci_parallel_cache.py:85 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_ci_test_runner.py:4 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_ci_test_runner.py:53 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tests/unit/test_ci_test_runner.py:53 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_consolidated_release.py:29 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/unit/test_db_redaction.py:24 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_db_redaction.py:103 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_db_redaction_consumers.py:19 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_db_redaction_consumers.py:102 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_db_redaction_consumers.py:127 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_import_compose.py:6 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_import_compose.py:52 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_import_compose.py:88 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tests/unit/test_import_compose.py:88 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_import_dependency_execution.py:205 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/unit/test_import_modes.py:494 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/unit/test_import_startup.py:7 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_import_startup.py:95 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_import_startup.py:135 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_metadata_contracts.py:5 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_metadata_contracts.py:54 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_package_imports.py:3 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_package_imports.py:10 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_package_imports.py:45 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_psql_command_security.py:142 B106 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_psql_command_security.py:151 B604 (MEDIUM, test): Intentional failure test with fixed commands/local CLI stubs.
+- tests/unit/test_psql_command_security.py:156 B106 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_pyinfdb_quickstart.py:8 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_pyinfdb_quickstart.py:22 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_pyinfdb_quickstart.py:50 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/unit/test_pyinfdb_quickstart.py:73 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/unit/test_pyinfdb_quickstart.py:108 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tests/unit/test_pyinfdb_quickstart.py:108 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_pyinfdb_quickstart.py:117 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_source_consumers.py:40 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/unit/test_source_consumers.py:147 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/unit/test_source_import_workflow.py:49 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/unit/test_source_import_workflow.py:185 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_source_ro_heat.py:41 B102 (MEDIUM, test): Test executes checked-in AST/source or fixed fixture code, no external input.
+- tests/unit/test_source_smoke.py:119 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_source_smoke.py:141 B106 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_source_smoke.py:184 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_source_views.py:205 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tests/unit/test_sunpot_import_api.py:5 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tests/unit/test_sunpot_import_api.py:16 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tests/unit/test_sunpot_import_api.py:32 B105 (LOW, test): Synthetic test credential, no real service authentication.
+- tools/linear-heat-density/tests/test_residential_lhd_sql.py:8 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tools/linear-heat-density/tests/test_residential_lhd_sql.py:23 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tools/linear-heat-density/tests/test_residential_lhd_sql.py:23 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/linear-heat-density/tests/test_residential_lhd_sql.py:41 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tools/linear-heat-density/tests/test_residential_lhd_sql.py:41 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/linear-heat-density/tests/test_residential_lhd_sql.py:53 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tools/linear-heat-density/tests/test_residential_lhd_sql.py:53 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/ro-heat/tests/test_entise_lhd_sql.py:9 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tools/ro-heat/tests/test_entise_lhd_sql.py:25 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tools/ro-heat/tests/test_entise_lhd_sql.py:25 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/ro-heat/tests/test_entise_lhd_sql.py:43 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tools/ro-heat/tests/test_entise_lhd_sql.py:43 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/ro-heat/tests/test_entise_lhd_sql.py:55 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tools/ro-heat/tests/test_entise_lhd_sql.py:55 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/ro-heat/tests/test_main_year_runtime.py:13 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tools/ro-heat/tests/test_main_year_runtime.py:223 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tools/ro-heat/tests/test_main_year_runtime.py:223 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/ro-heat/tests/test_main_year_runtime.py:243 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tools/ro-heat/tests/test_main_year_runtime.py:243 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/ro-heat/tests/test_main_year_runtime.py:255 B607 (LOW, test): Runner-provisioned executable on trusted CI PATH, no shell interpolation.
+- tools/ro-heat/tests/test_main_year_runtime.py:255 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/ro-heat/tests/test_window_import.py:4 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tools/ro-heat/tests/test_window_import.py:48 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+- tools/sunpot/tests/test_compose.py:4 B404 (LOW, test): Reviewed subprocess import; execution occurs only at explicit calls.
+- tools/sunpot/tests/test_compose.py:7 B405 (LOW, test): Checked-in Sunpot XML fixture only, no external XML input.
+- tools/sunpot/tests/test_compose.py:30 B314 (MEDIUM, test): Checked-in Sunpot XML fixture only, no external XML input.
+- tools/sunpot/tests/test_compose.py:50 B603 (LOW, test): Reviewed fixed argv, checked-in scripts or local test CLI stubs.
+
+Risk: a mistaken annotation or test-path classification could hide a genuine issue. Approval covers these listed findings only, not future findings or a blanket rule exclusion.

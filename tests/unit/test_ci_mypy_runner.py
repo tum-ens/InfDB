@@ -1,4 +1,5 @@
 """Check namespace packages, shared imports and complete mypy execution."""
+
 import os
 import shutil
 import subprocess
@@ -39,7 +40,9 @@ def test_checks_namespace_projects_and_continues_after_errors(tmp_path, failure)
     if failure == "type":
         write_file(tmp_path, "services/infdb-import/src/worker.py", "answer: int = 'wrong type'\n")
     elif failure == "import":
-        write_file(tmp_path, "services/infdb-import/src/worker.py", "import nonexistent_local_module\nanswer: int = 1\n")
+        write_file(
+            tmp_path, "services/infdb-import/src/worker.py", "import nonexistent_local_module\nanswer: int = 1\n"
+        )
     env = dict(os.environ, PATH=f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
     env.pop("MYPYPATH", None)
     env.pop("PYTHONPATH", None)

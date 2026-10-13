@@ -4,28 +4,121 @@ import re
 from dataclasses import dataclass
 
 MAX_SQL_BYTES = 16_384
-SAFE_FUNCTIONS = frozenset({
-    "abs", "avg", "ceil", "ceiling", "count", "date_part", "date_trunc",
-    "floor", "length", "lower", "max", "min", "round", "sum", "upper",
-})
-FORBIDDEN_WORDS = frozenset({
-    "alter", "analyze", "begin", "call", "cast", "comment", "commit", "copy",
-    "create", "delete", "discard", "do", "drop", "execute", "explain", "fetch",
-    "for", "grant", "insert", "into", "listen", "load", "lock", "merge",
-    "notify", "prepare", "reindex", "reset", "revoke", "rollback", "savepoint",
-    "set", "show", "truncate", "unlisten", "update", "vacuum", "with",
-})
+SAFE_FUNCTIONS = frozenset(
+    {
+        "abs",
+        "avg",
+        "ceil",
+        "ceiling",
+        "count",
+        "date_part",
+        "date_trunc",
+        "floor",
+        "length",
+        "lower",
+        "max",
+        "min",
+        "round",
+        "sum",
+        "upper",
+    }
+)
+FORBIDDEN_WORDS = frozenset(
+    {
+        "alter",
+        "analyze",
+        "begin",
+        "call",
+        "cast",
+        "comment",
+        "commit",
+        "copy",
+        "create",
+        "delete",
+        "discard",
+        "do",
+        "drop",
+        "execute",
+        "explain",
+        "fetch",
+        "for",
+        "grant",
+        "insert",
+        "into",
+        "listen",
+        "load",
+        "lock",
+        "merge",
+        "notify",
+        "prepare",
+        "reindex",
+        "reset",
+        "revoke",
+        "rollback",
+        "savepoint",
+        "set",
+        "show",
+        "truncate",
+        "unlisten",
+        "update",
+        "vacuum",
+        "with",
+    }
+)
 # These SQL constructs can precede a parenthesized expression, not a function.
-EXPRESSION_WORDS = frozenset({
-    "all", "and", "any", "as", "by", "case", "distinct", "else", "except",
-    "exists", "filter", "from", "having", "in", "intersect", "join", "not",
-    "on", "or", "over", "select", "some", "then", "union", "when", "where",
-})
+EXPRESSION_WORDS = frozenset(
+    {
+        "all",
+        "and",
+        "any",
+        "as",
+        "by",
+        "case",
+        "distinct",
+        "else",
+        "except",
+        "exists",
+        "filter",
+        "from",
+        "having",
+        "in",
+        "intersect",
+        "join",
+        "not",
+        "on",
+        "or",
+        "over",
+        "select",
+        "some",
+        "then",
+        "union",
+        "when",
+        "where",
+    }
+)
 # Unlike type/function names, these keywords can introduce a plain string expression.
-STRING_EXPRESSION_WORDS = frozenset({
-    "all", "and", "between", "case", "distinct", "else", "from", "having",
-    "in", "limit", "not", "offset", "on", "or", "select", "then", "when", "where",
-})
+STRING_EXPRESSION_WORDS = frozenset(
+    {
+        "all",
+        "and",
+        "between",
+        "case",
+        "distinct",
+        "else",
+        "from",
+        "having",
+        "in",
+        "limit",
+        "not",
+        "offset",
+        "on",
+        "or",
+        "select",
+        "then",
+        "when",
+        "where",
+    }
+)
 TOKEN = re.compile(
     r"(?P<space>\s+)|(?P<line>--[^\r\n]*)|(?P<block>/\*)"
     r"|(?P<string>'(?:[^']|'')*')|(?P<identifier>\"(?:[^\"]|\"\")*\")"
@@ -102,18 +195,24 @@ def validate_select(query):
             before = tokens[index - 2] if index > 1 else None
             # LIKE/ILIKE can also be type names: only accept them after an expression.
             pattern_operator = (
-                previous.kind == "word" and previous.value in {"like", "ilike"} and before is not None
-                and (before.kind in {"identifier", "number", "string"}
-                     or (before.kind == "symbol" and before.value == ")")
-                     or (before.kind == "word" and before.value not in
-                         EXPRESSION_WORDS | STRING_EXPRESSION_WORDS | {"like", "ilike"}))
+                previous.kind == "word"
+                and previous.value in {"like", "ilike"}
+                and before is not None
+                and (
+                    before.kind in {"identifier", "number", "string"}
+                    or (before.kind == "symbol" and before.value == ")")
+                    or (
+                        before.kind == "word"
+                        and before.value not in EXPRESSION_WORDS | STRING_EXPRESSION_WORDS | {"like", "ilike"}
+                    )
+                )
             )
-            if (previous.kind == "identifier"
-                    or (previous.kind == "word" and previous.value not in STRING_EXPRESSION_WORDS
-                        and not pattern_operator)
-                    or (previous.kind == "symbol" and previous.value in {")", "."})
-                    or (previous.kind == "word" and before is not None
-                        and before.kind == "symbol" and before.value == ".")):
+            if (
+                previous.kind == "identifier"
+                or (previous.kind == "word" and previous.value not in STRING_EXPRESSION_WORDS and not pattern_operator)
+                or (previous.kind == "symbol" and previous.value in {")", "."})
+                or (previous.kind == "word" and before is not None and before.kind == "symbol" and before.value == ".")
+            ):
                 raise ValueError("Typed and prefixed SQL string literals are disabled.")
         if token.value != "(" or token.kind != "symbol" or not index:
             continue
@@ -129,7 +228,7 @@ def validate_select(query):
             continue
         if names[-1] not in SAFE_FUNCTIONS or (len(names) > 1 and names[:-1] != ["pg_catalog"]):
             raise ValueError("Only allowlisted pg_catalog functions are supported.")
-    return query[:tokens[-1].end].strip()
+    return query[: tokens[-1].end].strip()
 
 
 def row_limit(requested, maximum):

@@ -12,7 +12,9 @@ class InitializationUpgradeTest(unittest.TestCase):
         for schema in ("basedata", "custom_basedata"):
             with self.subTest(schema=schema):
                 sql = SQL_PATH.read_text(encoding="utf-8").format(
-                    output_schema=schema, input_schema="opendata", EPSG=25832,
+                    output_schema=schema,
+                    input_schema="opendata",
+                    EPSG=25832,
                 )
                 # The existing-table/function path ends here. DDL before this
                 # END IF is skipped on an already initialized installation.

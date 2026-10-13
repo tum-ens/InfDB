@@ -29,14 +29,20 @@ def load_module(name, path):
 # entry-point dependencies so this suite needs geopandas and sqlalchemy only.
 package = types.ModuleType("boundary_test_import")
 package.__path__ = [str(SOURCE)]
-with patch.dict(sys.modules, {
-    "boundary_test_import": package,
-    **{name: Mock() for name in ("pyinfdb", "pySmartDL", "chardet", "bs4", "requests", "psycopg2")},
-}):
+with patch.dict(
+    sys.modules,
+    {
+        "boundary_test_import": package,
+        **{name: Mock() for name in ("pySmartDL", "chardet", "bs4", "requests", "psycopg2")},
+    },
+):
     utils = load_module("boundary_test_import.utils", SOURCE / "utils.py")
     osm = load_module("boundary_test_import.osm", SOURCE / "osm.py")
     basemap = load_module("boundary_test_import.basemap", SOURCE / "basemap.py")
-    ways_main = load_module("boundary_test_ways", WAYS / "main.py")
+    ways_package = types.ModuleType("src")
+    ways_package.__path__ = [str(WAYS / "src")]
+    with patch.dict(sys.modules, {"src": ways_package}):
+        ways_main = load_module("boundary_test_ways", WAYS / "main.py")
 
 
 class BoundaryClipTest(unittest.TestCase):
@@ -49,7 +55,8 @@ class BoundaryClipTest(unittest.TestCase):
         self.other = box(4400000, 2900000, 4401000, 2901000)
         self.scope = gpd.GeoDataFrame(
             {"ags": ["09775135", "09162000"], "geom": [self.boundary, self.other]},
-            geometry="geom", crs=3035,
+            geometry="geom",
+            crs=3035,
         )
         self.near = LineString([(4299750, 2800100), (4299750, 2800900)])
         self.far = LineString([(4299400, 2800100), (4299400, 2800900)])
@@ -57,7 +64,10 @@ class BoundaryClipTest(unittest.TestCase):
     def clip(self, buffer_m=0, target_crs=3035, state_prefix=None):
         with patch.object(utils, "get_envelop", return_value=self.scope):
             geometry, method, count = utils.get_clip_geometry(
-                target_crs, self.infdb, state_prefix=state_prefix, buffer_m=buffer_m,
+                target_crs,
+                self.infdb,
+                state_prefix=state_prefix,
+                buffer_m=buffer_m,
             )
         return wkt.loads(geometry), method, count
 
@@ -98,11 +108,13 @@ class BoundaryClipTest(unittest.TestCase):
     def test_osm_passes_default_buffer_and_copies_whole_features(self):
         engine = self.infdb.get_db_engine.return_value
         connection = engine.connect.return_value.__enter__.return_value
-        with patch.object(utils, "if_active", return_value=True), \
-                patch.object(utils, "get_clip_geometry", return_value=(self.boundary.wkt, "buffered", 1)) as clip, \
-                patch.object(osm, "_staging_is_populated", return_value=True), \
-                patch.object(osm, "_list_base_tables", return_value=["road_line"]), \
-                patch.object(osm, "_spatial_columns", return_value={"road_line": ("geom", 25832)}):
+        with (
+            patch.object(utils, "if_active", return_value=True),
+            patch.object(utils, "get_clip_geometry", return_value=(self.boundary.wkt, "buffered", 1)) as clip,
+            patch.object(osm, "_staging_is_populated", return_value=True),
+            patch.object(osm, "_list_base_tables", return_value=["road_line"]),
+            patch.object(osm, "_spatial_columns", return_value={"road_line": ("geom", 25832)}),
+        ):
             self.assertTrue(osm.load(self.infdb))
         clip.assert_called_once_with(target_crs=25832, infdb=self.infdb, buffer_m=500)
         queries = [str(call.args[0]) for call in connection.execute.call_args_list]
@@ -111,16 +123,24 @@ class BoundaryClipTest(unittest.TestCase):
 
     def test_basemap_passes_default_buffer_to_gdal_import(self):
         def config(keys):
-            return {"status": "active", "filter": ["by"], "layer": ["verkehrslinie"],
-                    "schema": "opendata", "prefix": "basemap"}.get(keys[-1])
+            return {
+                "status": "active",
+                "filter": ["by"],
+                "layer": ["verkehrslinie"],
+                "schema": "opendata",
+                "prefix": "basemap",
+            }.get(keys[-1])
 
         self.infdb.get_config_value.side_effect = config
         self.infdb.get_config_path.return_value = "/private/tmp/boundary-clip-test"
-        with patch.object(basemap.os, "makedirs"), \
-                patch.object(utils, "get_links", return_value=["unused"]), \
-                patch.object(utils, "get_file_from_url", return_value=("unused", "basemap-01", ".gpkg")), \
-                patch.object(utils, "download_files"), patch.object(utils, "get_file", return_value="unused"), \
-                patch.object(utils, "import_layers") as import_layers:
+        with (
+            patch.object(basemap.os, "makedirs"),
+            patch.object(utils, "get_links", return_value=["unused"]),
+            patch.object(utils, "get_file_from_url", return_value=("unused", "basemap-01", ".gpkg")),
+            patch.object(utils, "download_files"),
+            patch.object(utils, "get_file", return_value="unused"),
+            patch.object(utils, "import_layers") as import_layers,
+        ):
             with self.assertRaises(SystemExit) as result:
                 basemap.load(self.infdb)
         self.assertEqual(result.exception.code, 0)
@@ -128,10 +148,13 @@ class BoundaryClipTest(unittest.TestCase):
 
     def test_import_layers_passes_buffer_to_clip_geometry(self):
         self.infdb.get_db_parameters_dict.return_value = {"epsg": 3035}
-        with patch.object(utils, "_pg_connstring_for_gdal", return_value="unused"), \
-                patch.object(utils, "get_clip_geometry", return_value=(None, None, None)) as clip, \
-                patch.object(utils, "_ogr2ogr"):
-            utils.import_layers("unused", ["verkehrslinie"], "opendata", self.infdb, clip_buffer_m=500)
+        with (
+            patch.object(utils, "_pg_connstring_for_gdal", return_value="unused"),
+            patch.object(utils, "get_clip_geometry", return_value=(None, None, None)) as clip,
+            patch.object(utils, "_ogr2ogr"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "no usable clip geometry"):
+                utils.import_layers("unused", ["verkehrslinie"], "opendata", self.infdb, clip_buffer_m=500)
         clip.assert_called_once_with(target_crs=3035, infdb=self.infdb, buffer_m=500)
 
 
@@ -146,12 +169,17 @@ class MunicipalityRoadSelectionTest(unittest.TestCase):
         }
         with sqlite3.connect(":memory:") as db:
             db.execute("ATTACH DATABASE ':memory:' AS opendata")
-            db.execute("CREATE TABLE opendata.basemap_verkehrslinie "
-                       "(ogc_fid INTEGER, klasse TEXT, objektart TEXT, geom TEXT, name TEXT, name_kurz TEXT)")
+            db.execute(
+                "CREATE TABLE opendata.basemap_verkehrslinie "
+                "(ogc_fid INTEGER, klasse TEXT, objektart TEXT, geom TEXT, name TEXT, name_kurz TEXT)"
+            )
             db.execute("CREATE TABLE opendata.bkg_vg5000_gem (ags TEXT, geom TEXT)")
             db.execute("INSERT INTO opendata.bkg_vg5000_gem VALUES (?, ?)", ("09775135", boundary.wkt))
-            db.executemany("INSERT INTO opendata.basemap_verkehrslinie VALUES (?, 'Gemeindestraße', "
-                           "'Strassenachse', ?, 'Silcherstraße', NULL)", [(i, g.wkt) for i, g in roads.items()])
+            db.executemany(
+                "INSERT INTO opendata.basemap_verkehrslinie VALUES (?, 'Gemeindestraße', "
+                "'Strassenachse', ?, 'Silcherstraße', NULL)",
+                [(i, g.wkt) for i, g in roads.items()],
+            )
             # Execute the actual SELECTs using GEOS-backed spatial functions.
             # All fixture coordinates are EPSG:3035; reprojection is tested above.
             db.create_function("ST_Transform", 2, lambda geom, srid: geom)
@@ -178,13 +206,15 @@ class MunicipalityRoadSelectionTest(unittest.TestCase):
         scopes = ("09775135", "09775136")
         with sqlite3.connect(":memory:") as db:
             db.execute("ATTACH DATABASE ':memory:' AS opendata")
-            db.execute("CREATE TABLE opendata.basemap_verkehrslinie "
-                       "(ogc_fid INTEGER, klasse TEXT, objektart TEXT, geom TEXT)")
+            db.execute(
+                "CREATE TABLE opendata.basemap_verkehrslinie (ogc_fid INTEGER, klasse TEXT, objektart TEXT, geom TEXT)"
+            )
             db.execute("CREATE TABLE opendata.bkg_vg5000_gem (ags TEXT, geom TEXT)")
-            db.executemany("INSERT INTO opendata.bkg_vg5000_gem VALUES (?, ?)",
-                           [(ags, boundary.wkt) for ags in scopes])
-            db.execute("INSERT INTO opendata.basemap_verkehrslinie VALUES "
-                       "(1, 'Gemeindestraße', 'Strassenachse', ?)", (road.wkt,))
+            db.executemany("INSERT INTO opendata.bkg_vg5000_gem VALUES (?, ?)", [(ags, boundary.wkt) for ags in scopes])
+            db.execute(
+                "INSERT INTO opendata.basemap_verkehrslinie VALUES (1, 'Gemeindestraße', 'Strassenachse', ?)",
+                (road.wkt,),
+            )
             db.create_function("ST_Transform", 2, lambda geom, srid: geom)
             db.create_function("ST_SRID", 1, lambda geom: 3035)
             db.create_function("ST_Buffer", 2, lambda geom, distance: wkt.loads(geom).buffer(distance).wkt)
@@ -195,8 +225,10 @@ class MunicipalityRoadSelectionTest(unittest.TestCase):
             src = sql.split("WITH src AS (", 1)[1].split("\n),\ndumped AS (", 1)[0]
             # SQLite's concatenation coerces values to text; remove only PG casts.
             query = "WITH src AS (" + src.replace("::text", "") + ") SELECT src_id FROM src"
-            ids = [db.execute(query.format(input_schema="opendata", ags=ags,
-                                           boundary_buffer_m=500)).fetchone()[0] for ags in scopes]
+            ids = [
+                db.execute(query.format(input_schema="opendata", ags=ags, boundary_buffer_m=500)).fetchone()[0]
+                for ags in scopes
+            ]
             self.assertEqual(ids, [ags + ":1" for ags in scopes])
             self.assertEqual(len(set(ids)), 2)  # LHD street_id is a global primary key.
 
@@ -209,9 +241,10 @@ class MunicipalityRoadSelectionTest(unittest.TestCase):
             query = "SELECT direct_way.id FROM buildings b LEFT JOIN ways_tem direct_way" + join
             query = query.replace("::boolean", "").replace("::text", "")
             query += " WHERE b.gemeindeschluessel = '{ags}'"
-            for ags, expected in zip(scopes, ids):
-                self.assertEqual(db.execute(query.format(ags=ags, use_address_information="true")).fetchone()[0],
-                                 expected)
+            for ags, expected in zip(scopes, ids, strict=True):
+                self.assertEqual(
+                    db.execute(query.format(ags=ags, use_address_information="true")).fetchone()[0], expected
+                )
 
     def test_lhd_replacement_removes_old_ids_only_for_current_scope(self):
         sql = (ROOT / "tools/linear-heat-density/sql/01_calc_linear_heat_density.sql").read_text()
@@ -221,27 +254,38 @@ class MunicipalityRoadSelectionTest(unittest.TestCase):
         delete = sql[start:].split(";", 1)[0]
         with sqlite3.connect(":memory:") as db:
             db.execute("CREATE TABLE lhd (street_id TEXT PRIMARY KEY, gemeindeschluessel TEXT)")
-            db.executemany("INSERT INTO lhd VALUES (?, ?)",
-                           [("1", "09775135"), ("old-split", "09775135"), ("09775136:1", "09775136")])
+            db.executemany(
+                "INSERT INTO lhd VALUES (?, ?)",
+                [("1", "09775135"), ("old-split", "09775135"), ("09775136:1", "09775136")],
+            )
             db.execute(delete.format(output_schema="main", output_table="lhd", ags="09775135"))
-            self.assertEqual(db.execute("SELECT street_id, gemeindeschluessel FROM lhd").fetchall(),
-                             [("09775136:1", "09775136")])
+            self.assertEqual(
+                db.execute("SELECT street_id, gemeindeschluessel FROM lhd").fetchall(), [("09775136:1", "09775136")]
+            )
             db.execute("INSERT INTO lhd VALUES ('09775135:1', '09775135')")
             self.assertEqual(db.execute("SELECT COUNT(*) FROM lhd").fetchone()[0], 2)
 
     def test_tool_passes_default_zero_and_custom_buffer_to_sql(self):
         for value, expected in ((None, 500), (0, 0), (750, 750)):
-            infdb = Mock()
-            infdb.get_config_value.side_effect = lambda keys: value if keys[-1] == "boundary_buffer_m" else None
-            with patch.object(ways_main, "InfDB", return_value=infdb):
+            infdb = MagicMock()
+            infdb.prepare_source_views.side_effect = lambda _db, _tool, params, **_kwargs: params
+            infdb.get_config_value.side_effect = lambda keys, value=value: (
+                value if keys[-1] == "boundary_buffer_m" else None
+            )
+            with patch.object(ways_main, "InfDB", return_value=infdb), patch.object(ways_main, "preflight_tool"):
                 ways_main.main()
-            params = infdb.connect.return_value.execute_sql_files.call_args.kwargs["format_params"]
+            params = infdb.connect.return_value.__enter__.return_value.execute_sql_files.call_args.kwargs[
+                "format_params"
+            ]
             self.assertEqual(params["boundary_buffer_m"], expected)
 
     def test_invalid_tool_buffer_fails_before_sql(self):
         for value in (-1, "nan", "inf", "invalid"):
-            infdb = Mock()
-            infdb.get_config_value.side_effect = lambda keys: value if keys[-1] == "boundary_buffer_m" else None
+            infdb = MagicMock()
+            infdb.prepare_source_views.side_effect = lambda _db, _tool, params, **_kwargs: params
+            infdb.get_config_value.side_effect = lambda keys, value=value: (
+                value if keys[-1] == "boundary_buffer_m" else None
+            )
             with patch.object(ways_main, "InfDB", return_value=infdb), self.assertRaises(ValueError):
                 ways_main.main()
             infdb.connect.assert_not_called()

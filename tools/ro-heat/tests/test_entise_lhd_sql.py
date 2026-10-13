@@ -125,6 +125,7 @@ class EntiseLinearHeatDensitySqlTests(unittest.TestCase):
                 ags="09185149",
                 tool_name="ro-heat",
                 process_id=123,
+                output_decimal_places=2,
             ),
             check=False,
         )
@@ -156,6 +157,7 @@ class EntiseLinearHeatDensitySqlTests(unittest.TestCase):
         params = dict(
             output_schema="linear_heat_density",
             output_table="linear_heat_density",
+            output_decimal_places=2,
             ags="09185149",
             tool_name="linear-heat-density",
             process_id=123,
@@ -215,14 +217,14 @@ class EntiseLinearHeatDensitySqlTests(unittest.TestCase):
         self.assertEqual(self.publish("('old', 0, 0, 0, 0)").returncode, 0)
         self.assertEqual(
             self.row(
-                "SELECT \"heating:demand[kWh]\", pmax, (changelog_id IS NOT NULL) "
+                'SELECT "heating:demand[kWh]", pmax, (changelog_id IS NOT NULL) '
                 "FROM ro_heat.annual_heating_demand WHERE building_objectid='old'"
             ),
             ["0", "0", "t"],
         )
         self.assertEqual(
             self.row(
-                "SELECT \"heating:demand[kWh]\", pmax FROM ro_heat.annual_heating_demand "
+                'SELECT "heating:demand[kWh]", pmax FROM ro_heat.annual_heating_demand '
                 "WHERE building_objectid='outside'"
             ),
             ["123", "456"],
@@ -244,7 +246,7 @@ class EntiseLinearHeatDensitySqlTests(unittest.TestCase):
         self.init_heat()
         self.assertEqual(self.publish("('a', 2000000, 1500, 50, 20)").returncode, 0)
         self.sql(
-            'ALTER TABLE ro_heat.annual_heating_demand ADD CONSTRAINT fixture_limit '
+            "ALTER TABLE ro_heat.annual_heating_demand ADD CONSTRAINT fixture_limit "
             'CHECK ("heating:demand[kWh]" < 2500);'
         )
         result = self.publish("('a', 3000000, 1700, 0, 0)")

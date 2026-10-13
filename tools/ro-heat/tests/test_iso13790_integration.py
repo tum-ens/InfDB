@@ -8,33 +8,49 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
-
+from main_test_helpers import setup_main_db
 from test_iso13790 import building, constructions
 
 
 class ISO13790IntegrationTest(unittest.TestCase):
     def run_main(self, method, store_timeseries=False, iso_config=None):
         generator = MagicMock()
-        summary = pd.DataFrame({
-            "heating:demand[Wh]": [1.0], "heating:load_max[W]": [1.0],
-            "cooling:demand[Wh]": [0.0], "cooling:load_max[W]": [0.0],
-        }, index=["example"])
+        summary = pd.DataFrame(
+            {
+                "heating:demand[Wh]": [1.0],
+                "heating:load_max[W]": [1.0],
+                "cooling:demand[Wh]": [0.0],
+                "cooling:load_max[W]": [0.0],
+            },
+            index=["example"],
+        )
         generator.generate.return_value = summary, {}
         handler = MagicMock()
-        config = {"ro-heat": {"data": {
-            "input": {"schema": "basedata", "simulation_year": 2023, "method": method,
-                      "random_seed": 42, "heating_setpoint": 20.0, "Heated_Area_Ratio": 0.8,
-                      "iso13790": {"air_change_rate": 1.0}},
-            "output": {"schema": "ro_heat"}, "refurbishment": {},
-            "storage": {"store_timeseries": store_timeseries, "ts_type": "hvac", "series": []},
-        }}}
+        config = {
+            "ro-heat": {
+                "data": {
+                    "input": {
+                        "schema": "basedata",
+                        "simulation_year": 2023,
+                        "method": method,
+                        "random_seed": 42,
+                        "heating_setpoint": 20.0,
+                        "Heated_Area_Ratio": 0.8,
+                        "iso13790": {"air_change_rate": 1.0},
+                    },
+                    "output": {"schema": "ro_heat"},
+                    "refurbishment": {},
+                    "storage": {"store_timeseries": store_timeseries, "ts_type": "hvac", "series": []},
+                }
+            }
+        }
         if iso_config is not None:
             config["ro-heat"]["data"]["input"]["iso13790"] = iso_config
 
         def config_value(keys):
             value = config
             for key in keys:
-                value = value[key]
+                value = value.get(key) if isinstance(value, dict) else None
             return value
 
         handler.get_config_value.side_effect = config_value
@@ -44,13 +60,22 @@ class ISO13790IntegrationTest(unittest.TestCase):
         rows = pd.DataFrame([building()])
         rows["postcode"] = 80333
         client.get_pandas_sqlfile.side_effect = [rows, pd.DataFrame()]
-        modules = {name: types.ModuleType(name) for name in [
-            "entise", "entise.core", "entise.core.generator", "entise.io", "entise.io.storage", "pyinfdb",
-        ]}
+        modules = {
+            name: types.ModuleType(name)
+            for name in [
+                "entise",
+                "entise.core",
+                "entise.core.generator",
+                "entise.io",
+                "entise.io.storage",
+                "pyinfdb",
+            ]
+        }
         modules["entise.core.generator"].Generator = MagicMock(return_value=generator)
         storage = modules["entise.io.storage"]
         storage.PostgresTimescaleStorage = MagicMock()
         storage.StorageConfig = MagicMock()
+        modules["pyinfdb"].__path__ = [str(Path(__file__).resolve().parents[3] / "src/infdb_package/pyinfdb")]
         modules["pyinfdb"].InfDB = MagicMock(return_value=handler)
         path = Path(__file__).resolve().parents[1] / "main.py"
         spec = importlib.util.spec_from_file_location("ro_heat_main_113", path)
@@ -58,22 +83,26 @@ class ISO13790IntegrationTest(unittest.TestCase):
         with patch.dict(sys.modules, modules):
             spec.loader.exec_module(main)
 
-        weather = pd.DataFrame({"ts_metadata_id": [11, 11], "value": [0.0, 5.0]},
-                               index=pd.date_range("2023-01-01", periods=2, freq="h"))
+        weather = pd.DataFrame(
+            {"ts_metadata_id": [11, 11], "value": [0.0, 5.0]}, index=pd.date_range("2023-01-01", periods=2, freq="h")
+        )
         mapping = pd.DataFrame({"bld_objectid": ["example"], "ts_metadata_id": [11]})
         writes = {}
 
         def save_frame(frame, name, *args, **kwargs):
             writes[name] = frame.copy()
 
-        with patch.object(main.refurbishment, "sample_construction_year", return_value=[1990]), \
-             patch.object(main.refurbishment, "simulate_refurbishment", side_effect=lambda df, *a, **k: df), \
-             patch.object(main.refurbishment, "harmonize_with_quota", side_effect=lambda df, *a, **k: df), \
-             patch.object(main.tabula_handling, "create_tabula_structure", return_value=constructions()) as create, \
-             patch.object(main.timedata, "get_bld2ts", return_value=mapping), \
-             patch.object(main.timedata, "get_all_timeseries_data", return_value=weather), \
-             patch.object(main.os, "cpu_count", return_value=1), \
-             patch.object(pd.DataFrame, "to_sql", new=save_frame):
+        with (
+            patch.object(main.refurbishment, "sample_construction_year", return_value=[1990]),
+            patch.object(main.refurbishment, "simulate_refurbishment", side_effect=lambda df, *a, **k: df),
+            patch.object(main.refurbishment, "harmonize_with_quota", side_effect=lambda df, *a, **k: df),
+            patch.object(main.tabula_handling, "create_tabula_structure", return_value=constructions()) as create,
+            patch.object(main.timedata, "get_bld2ts", return_value=mapping),
+            patch.object(main.timedata, "get_all_timeseries_data", return_value=weather),
+            patch.object(main.os, "cpu_count", return_value=1),
+            patch.object(pd.DataFrame, "to_sql", new=save_frame),
+        ):
+            setup_main_db(main, handler, client)
             main.main()
         return generator, create, writes, client
 
@@ -95,8 +124,11 @@ class ISO13790IntegrationTest(unittest.TestCase):
         self.assertEqual(rc["capacitance"], 8400000.0)
         self.assertEqual(gen.generate.call_args.kwargs, {"workers": 1})
         self.assertIn("temp_entise_summary_09162000", writes)
-        self.assertTrue(any(args[0].endswith("upsert_entise_summary.sql")
-                            for args, kwargs in client.execute_sql_file.call_args_list))
+        self.assertTrue(
+            any(
+                args[0].endswith("upsert_entise_summary.sql") for args, kwargs in client.execute_sql_file.call_args_list
+            )
+        )
 
     def test_ground_temperature_factor_reaches_generator_and_rc_export(self):
         gen, _, writes, _ = self.run_main(
@@ -131,15 +163,16 @@ class ISO13790IntegrationTest(unittest.TestCase):
                 self.assertAlmostEqual(obj["resistance[K W-1]"], 1 / 192.0)
                 self.assertEqual(obj["capacitance[J K-1]"], 6560000.0)
                 self.assertEqual(obj["ventilation[W K-1]"], 0.0)
-                self.assertEqual(obj["gains_solar"], 0.0)
+                self.assertEqual(obj["gains_solar[W]"], 0.0)
                 self.assertNotIn("H_tr_em[W K-1]", obj.index)
 
     def test_existing_internal_method_does_not_call_entise(self):
         gen, create, writes, client = self.run_main("1R0C_internal")
         gen.add_objects.assert_not_called()
         self.assertEqual(create.call_args.kwargs, {})
-        self.assertTrue(any(args[0].endswith("03_heat-demand-r.sql")
-                            for args, kwargs in client.execute_sql_file.call_args_list))
+        self.assertTrue(
+            any(args[0].endswith("03_heat-demand-r.sql") for args, kwargs in client.execute_sql_file.call_args_list)
+        )
 
 
 if __name__ == "__main__":

@@ -8,8 +8,12 @@ from .tabula_handling import resolve_construction
 
 
 def calculate_parameters(
-    tabula: DataFrame, row: Series, area_ratio: float = 1.0, air_change_rate: float = 0.5,
-    *, ground_temperature_factor: float = 0.5,
+    tabula: DataFrame,
+    row: Series,
+    area_ratio: float = 1.0,
+    air_change_rate: float = 0.5,
+    *,
+    ground_temperature_factor: float = 0.5,
 ) -> dict[str, float]:
     """Use R in m² K/W, internal areal C in J/(m² K), geometry in m²/m³.
 
@@ -71,11 +75,11 @@ def calculate_parameters(
         if component != "Window":
             kappa = checked(match["C"], f"{component} C")
             c_m += kappa * area
-            mass_area_denominator += kappa ** 2 * area
+            mass_area_denominator += kappa**2 * area
 
     checked(c_m, "C_m", positive=True)
     # ISO 13790 (65), (64), (63): preserve the opaque steady-state conductance.
-    a_m = c_m ** 2 / mass_area_denominator
+    a_m = c_m**2 / mass_area_denominator
     h_tr_ms = 9.1 * a_m
     if not 0 < h_tr_op < h_tr_ms:
         raise ValueError(f"Building {building_id}: 5R1C requires 0 < H_tr_op < H_tr_ms")
@@ -95,14 +99,16 @@ def calculate_parameters(
 
 def to_entise_input(parameters: DataFrame) -> DataFrame:
     """Map standard symbols to EnTiSe's 5R1C object keys, including units."""
-    return parameters.rename(columns={
-        "building_objectid": "id",
-        "H_tr_w": "H_tr_w[W K-1]",
-        "H_tr_em": "H_tr_em[W K-1]",
-        "H_tr_ms": "H_tr_ms[W K-1]",
-        "H_tr_is": "H_tr_is[W K-1]",
-        "H_ve": "H_ve[W K-1]",
-        "C_m": "C_m[J K-1]",
-        "A_m": "area_m[m2]",
-        "A_t": "area_tot[m2]",
-    })
+    return parameters.rename(
+        columns={
+            "building_objectid": "id",
+            "H_tr_w": "H_tr_w[W K-1]",
+            "H_tr_em": "H_tr_em[W K-1]",
+            "H_tr_ms": "H_tr_ms[W K-1]",
+            "H_tr_is": "H_tr_is[W K-1]",
+            "H_ve": "H_ve[W K-1]",
+            "C_m": "C_m[J K-1]",
+            "A_m": "area_m[m2]",
+            "A_t": "area_tot[m2]",
+        }
+    )

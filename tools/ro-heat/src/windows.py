@@ -6,7 +6,6 @@ import math
 import numpy as np
 import pandas as pd
 
-
 WINDOW_COLUMNS = ["id", "area", "orientation", "tilt", "g_value", "shading", "frame_fraction"]
 
 
@@ -18,10 +17,15 @@ def to_entise_windows(frame):
     """
     result = frame.drop(columns="frame_fraction").copy()
     result["area"] *= 1 - frame["frame_fraction"]
-    return result.rename(columns={
-        "area": "area[m2]", "orientation": "orientation[degree]", "tilt": "tilt[degree]",
-        "g_value": "g_value[1]", "shading": "shading[1]",
-    })
+    return result.rename(
+        columns={
+            "area": "area[m2]",
+            "orientation": "orientation[degree]",
+            "tilt": "tilt[degree]",
+            "g_value": "g_value[1]",
+            "shading": "shading[1]",
+        }
+    )
 
 
 def get_wall_properties(geometry):
@@ -95,9 +99,16 @@ def build_window_dataframe(buildings, wall_faces=None, *, g_value=0.6, shading=0
                 raise ValueError(f"Window area exceeds wall area for building {building.building_objectid}")
         total_weight = sum(weight for weight, _ in faces)
         for weight, orientation in faces:
-            records.append([
-                building.building_objectid, area * weight / total_weight, orientation,
-                90.0, g_value, shading, frame_fraction,
-            ])
+            records.append(
+                [
+                    building.building_objectid,
+                    area * weight / total_weight,
+                    orientation,
+                    90.0,
+                    g_value,
+                    shading,
+                    frame_fraction,
+                ]
+            )
 
     return pd.DataFrame(records, columns=WINDOW_COLUMNS)

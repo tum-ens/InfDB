@@ -1,7 +1,7 @@
 -- ============================================================
 -- 00_initalization.sql
 -- Creates shared functions and tables for parallel AGS processing
--- 
+--
 -- Purpose:
 --   - Creates shared functions used across all workers
 --   - Uses advisory lock to prevent race conditions
@@ -38,8 +38,8 @@ BEGIN
         -- predate newly added helper functions, so a buildings table alone is not
         -- sufficient evidence that initialization is complete.
         IF NOT EXISTS (
-            SELECT 1 FROM pg_tables 
-            WHERE schemaname = '{output_schema}' 
+            SELECT 1 FROM pg_tables
+            WHERE schemaname = '{output_schema}'
               AND tablename = 'buildings'
         ) OR NOT EXISTS (
             SELECT 1
@@ -677,6 +677,12 @@ BEGIN
             RAISE NOTICE '[Init] Resources already exist, skipping creation';
         END IF;
 
+        ALTER TABLE {output_schema}.buildings
+            ADD COLUMN IF NOT EXISTS residential_floor_area double precision,
+            ADD COLUMN IF NOT EXISTS nonresidential_floor_area double precision,
+            ADD COLUMN IF NOT EXISTS mix_rule text,
+            ADD COLUMN IF NOT EXISTS mix_exclusion_reason text;
+
         -- Upgrade existing installations as well as newly created resources.
         -- Keep index creation under the lock to serialize concurrent workers.
         CREATE INDEX IF NOT EXISTS building_surface_gemeindeschluessel_idx ON {output_schema}.building_surface_area (gemeindeschluessel);
@@ -696,8 +702,8 @@ BEGIN
 
         -- Double-check if resources are ready
         IF NOT EXISTS (
-            SELECT 1 FROM pg_tables 
-            WHERE schemaname = '{output_schema}' 
+            SELECT 1 FROM pg_tables
+            WHERE schemaname = '{output_schema}'
               AND tablename = 'buildings'
         ) THEN
             RAISE NOTICE '[Init] Resources not ready yet, waiting 2 more seconds...';

@@ -9,7 +9,6 @@ import re
 import unicodedata
 from typing import Optional
 
-
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue"})
 _DASHES = str.maketrans({char: "-" for char in "‐‑‒–—−"})
 

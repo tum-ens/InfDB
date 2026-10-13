@@ -4,9 +4,10 @@ import importlib.util
 import unittest
 from pathlib import Path
 
-
 MODULE_PATH = Path(__file__).resolve().parents[2] / "src/infdb_package/pyinfdb/address.py"
 spec = importlib.util.spec_from_file_location("address", MODULE_PATH)
+if spec is None or spec.loader is None:
+    raise ImportError("Repository test module could not be loaded")
 address = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(address)
 
@@ -44,11 +45,16 @@ class AddressNormalizationTest(unittest.TestCase):
 
     def test_house_number_suffixes_ranges_and_slashes(self):
         for value, expected in (
-            (" 12 A ", "12a"), ("12a", "12a"),
-            ("12 A – 14 B", "12a-14b"), ("12 - 14", "12-14"),
-            ("12 a - c", "12a-c"), ("12 / 1", "12/1"),
-            ("0012 A", "0012a"), ("12 AB", "12 ab"),
-            ("12; 14", "12; 14"), ("12, 14", "12, 14"),
+            (" 12 A ", "12a"),
+            ("12a", "12a"),
+            ("12 A – 14 B", "12a-14b"),
+            ("12 - 14", "12-14"),
+            ("12 a - c", "12a-c"),
+            ("12 / 1", "12/1"),
+            ("0012 A", "0012a"),
+            ("12 AB", "12 ab"),
+            ("12; 14", "12; 14"),
+            ("12, 14", "12, 14"),
         ):
             with self.subTest(value=value):
                 self.assertEqual(address.normalize_house_number(value), expected)

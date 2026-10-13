@@ -2,15 +2,26 @@ import os
 
 import numpy as np
 import pandas as pd
+
 # entise package has to type stubs
 from entise.core.generator import Generator  # type: ignore
 from entise.io.storage import PostgresTimescaleStorage, StorageConfig  # type: ignore
 from pyinfdb import InfDB
-from pyinfdb.tool_dependencies import preflight_tool
 from pyinfdb.output_precision import OUTPUT_DECIMAL_PLACES
+from pyinfdb.tool_dependencies import preflight_tool
 
-from src import heat_balance, heating_season, iso13790, refurbishment, shared_walls, tabula_data, tabula_handling, timedata, window_weather, windows
-
+from src import (
+    heat_balance,
+    heating_season,
+    iso13790,
+    refurbishment,
+    shared_walls,
+    tabula_data,
+    tabula_handling,
+    timedata,
+    window_weather,
+    windows,
+)
 
 # Parameters
 construction_year_col = "construction_year"
@@ -80,7 +91,6 @@ def main():
             buildings = buildings[buildings["postcode"].isin(plz_set)].reset_index(drop=True)
             infdblog.info(f"Filtered to {len(buildings)} buildings in PLZ {sorted(plz_set)}")
 
-
         if len(buildings) == 0:
             infdblog.warning(f"No buildings found for AGS {ags}. Returning without result")
             return
@@ -92,10 +102,18 @@ def main():
         opendata_schema = infdbclient_citydb.prepare_source_views(
             raw_tabula + ["openmeteo_ts_metadata", "openmeteo_ts_data"], ags
         )
-        preflight_tool(infdbhandler, ags, db=infdbclient_citydb,
-                       schema_bindings={input_schema: basedata_schema, "basedata": basedata_schema,
-                                        "opendata": opendata_schema, "tabula_elements": None},
-                       tabula_catalogue_schema=input_schema if central_tabula else None)
+        preflight_tool(
+            infdbhandler,
+            ags,
+            db=infdbclient_citydb,
+            schema_bindings={
+                input_schema: basedata_schema,
+                "basedata": basedata_schema,
+                "opendata": opendata_schema,
+                "tabula_elements": None,
+            },
+            tabula_catalogue_schema=input_schema if central_tabula else None,
+        )
         tabula_elements = tabula_data.load_tabula_elements(
             infdbclient_citydb, input_schema, infdblog, opendata_schema=opendata_schema
         )
@@ -112,8 +130,11 @@ def main():
         if heat_balance_enabled:
             building_heat_balance = buildings[["building_objectid"]].copy()
             building_heat_balance[["ventilation", "internal_gains"]] = buildings.apply(
-                lambda row: heat_balance.calculate_heat_balance_coefficients(row, heated_area_ratio, heat_balance_config),
-                axis=1, result_type="expand",
+                lambda row: heat_balance.calculate_heat_balance_coefficients(
+                    row, heated_area_ratio, heat_balance_config
+                ),
+                axis=1,
+                result_type="expand",
             )
 
         if window_enabled:
@@ -121,15 +142,20 @@ def main():
             if orientation_source == "lod2":
                 wall_faces = infdbclient_citydb.get_pandas_sqlfile(
                     os.path.join("sql", "04_get_window_wall_faces.sql"),
-                    format_params={"ags": ags, "opendata_schema": infdbclient_citydb.prepare_source_views(
-                        ["building_surface"], ags)}
+                    format_params={
+                        "ags": ags,
+                        "opendata_schema": infdbclient_citydb.prepare_source_views(["building_surface"], ags),
+                    },
                 )
-            window_frame = windows.to_entise_windows(windows.build_window_dataframe(
-                buildings, wall_faces,
-                g_value=window_config.get("g_value", 0.6),
-                shading=window_config.get("shading", 0.9),
-                frame_fraction=window_config.get("frame_fraction", 0.2),
-            ))
+            window_frame = windows.to_entise_windows(
+                windows.build_window_dataframe(
+                    buildings,
+                    wall_faces,
+                    g_value=window_config.get("g_value", 0.6),
+                    shading=window_config.get("shading", 0.9),
+                    frame_fraction=window_config.get("frame_fraction", 0.2),
+                )
+            )
 
         shared_wall_config = infdbhandler.get_config_value(["ro-heat", "data", "input", "shared_walls"]) or {}
         shared_wall_params = shared_walls.get_query_parameters(shared_wall_config, ags)
@@ -177,7 +203,11 @@ def main():
 
         infdblog.info("Writing harmonized refurbishment data to database")
         harmonized_df.to_sql(
-            f"temp_buildings_refurbished_status_{ags}", engine, if_exists="replace", schema=output_schema, method="multi",
+            f"temp_buildings_refurbished_status_{ags}",
+            engine,
+            if_exists="replace",
+            schema=output_schema,
+            method="multi",
             index=False,
             index_label="building_objectid",
         )
@@ -189,38 +219,44 @@ def main():
             "tool_name": infdbhandler.get_toolname(),
             "process_id": os.getpid(),
         }
-        infdbclient_citydb.execute_sql_file(os.path.join("sql", "upsert_buildings_refurbished_status.sql"),
-                                            format_params_output_schema)
+        infdbclient_citydb.execute_sql_file(
+            os.path.join("sql", "upsert_buildings_refurbished_status.sql"), format_params_output_schema
+        )
 
         # Calculate R & C values by constructing building elements
         infdblog.info("Starting construction of building elements")
-        
+
         infdblog.debug(f"Loaded {len(tabula_elements)} building elements from the database.")
         if method == "5R1C":
             tabula_structure = tabula_handling.create_tabula_structure(tabula_elements, specific_heat_unit="kJ")
         else:
             tabula_structure = tabula_handling.create_tabula_structure(tabula_elements)
         infdblog.debug("Tabula structure created")
-        
+
         if method == "5R1C":
             iso_config = infdbhandler.get_config_value(["ro-heat", "data", "input", "iso13790"]) or {}
             iso_parameters = harmonized_df.apply(
                 lambda row: iso13790.calculate_parameters(
-                    tabula_structure, row, heated_area_ratio, iso_config.get("air_change_rate", 0.5),
-                    ground_temperature_factor=iso_config.get("ground_temperature_factor", 0.5)
-                ), axis=1, result_type="expand"
+                    tabula_structure,
+                    row,
+                    heated_area_ratio,
+                    iso_config.get("air_change_rate", 0.5),
+                    ground_temperature_factor=iso_config.get("ground_temperature_factor", 0.5),
+                ),
+                axis=1,
+                result_type="expand",
             )
             iso_parameters["building_objectid"] = harmonized_df["building_objectid"]
             # Store the equivalent transmission R and mass C in the existing RC table.
             harmonized_df["resistance"] = 1.0 / (
-                iso_parameters["H_tr_w"] + 1.0 / (
-                    1.0 / iso_parameters["H_tr_em"] + 1.0 / iso_parameters["H_tr_ms"]
-                )
+                iso_parameters["H_tr_w"] + 1.0 / (1.0 / iso_parameters["H_tr_em"] + 1.0 / iso_parameters["H_tr_ms"])
             )
             harmonized_df["capacitance"] = iso_parameters["C_m"]
         else:
             harmonized_df[["resistance", "capacitance"]] = harmonized_df.apply(
-                lambda row: tabula_handling.calculate_rc_values(tabula_structure, row, heated_area_ratio), axis=1, result_type="expand"
+                lambda row: tabula_handling.calculate_rc_values(tabula_structure, row, heated_area_ratio),
+                axis=1,
+                result_type="expand",
             )
         infdblog.debug("Done with construction of building elements")
 
@@ -245,8 +281,14 @@ def main():
         all_ts_df = None
         heating_masks = None
         if heating_season_config.get("mode", "disabled") != "disabled":
-            all_ts_df = timedata.get_all_timeseries_data(source_connection, pd.Timestamp(start_time), pd.Timestamp(end_time), ags,
-                                                          opendata_schema=opendata_schema, basedata_schema=basedata_schema)
+            all_ts_df = timedata.get_all_timeseries_data(
+                source_connection,
+                pd.Timestamp(start_time),
+                pd.Timestamp(end_time),
+                ags,
+                opendata_schema=opendata_schema,
+                basedata_schema=basedata_schema,
+            )
             heating_masks = heating_season.get_heating_masks(all_ts_df, heating_season_config)
 
         if method == "1R0C_internal":
@@ -254,18 +296,31 @@ def main():
             season_join = ""
             heating_temperature = "ts.value"
             if heating_masks is not None:
-                heating_masks.to_sql(season_table, engine, if_exists="replace", schema=output_schema,
-                                     method="multi", chunksize=10000, index=False)
-                season_join = (f"JOIN {output_schema}.{season_table} AS season "
-                               "ON season.ts_metadata_id = ts.ts_metadata_id AND season.time = ts.time")
+                heating_masks.to_sql(
+                    season_table,
+                    engine,
+                    if_exists="replace",
+                    schema=output_schema,
+                    method="multi",
+                    chunksize=10000,
+                    index=False,
+                )
+                season_join = (
+                    f"JOIN {output_schema}.{season_table} AS season "
+                    "ON season.ts_metadata_id = ts.ts_metadata_id AND season.time = ts.time"
+                )
                 heating_temperature = f"CASE WHEN season.heating_enabled THEN ts.value ELSE {heating_setpoint} END"
 
             sql_file = "03_heat-demand-r.sql"
             if heat_balance_enabled:
                 # Stage the same per-building coefficients that are passed to EnTiSe.
                 building_heat_balance.to_sql(
-                    f"temp_heat_balance_{ags}", engine, if_exists="replace", schema=output_schema,
-                    method="multi", index=False,
+                    f"temp_heat_balance_{ags}",
+                    engine,
+                    if_exists="replace",
+                    schema=output_schema,
+                    method="multi",
+                    index=False,
                 )
                 sql_file = "03_heat-demand-r-heat-balance.sql"
             format_params = {
@@ -283,9 +338,7 @@ def main():
                 "process_id": os.getpid(),
             }
             try:
-                infdbclient_citydb.execute_sql_file(
-                    os.path.join("sql", sql_file), format_params=format_params
-                )
+                infdbclient_citydb.execute_sql_file(os.path.join("sql", sql_file), format_params=format_params)
             finally:
                 if heating_masks is not None:
                     infdbclient_citydb.execute_query(f"DROP TABLE {output_schema}.{season_table}")
@@ -296,14 +349,21 @@ def main():
             # infdbclient_citydb.execute_query(sql)
 
         elif method == "1R1C" or method == "1R0C" or method == "5R1C":
-            bld2ts = timedata.get_bld2ts(database_connection=source_connection, ags=ags,
-                                       basedata_schema=basedata_schema)
+            bld2ts = timedata.get_bld2ts(
+                database_connection=source_connection, ags=ags, basedata_schema=basedata_schema
+            )
 
             if window_enabled:
                 weather_start = pd.Timestamp(start_time, tz="UTC")
                 weather_end = pd.Timestamp(f"{simulation_year + 1}-01-01", tz="UTC")
-                weather_rows = timedata.get_window_weather(source_connection, weather_start, weather_end, ags,
-                                                          opendata_schema=opendata_schema, basedata_schema=basedata_schema)
+                weather_rows = timedata.get_window_weather(
+                    source_connection,
+                    weather_start,
+                    weather_end,
+                    ags,
+                    opendata_schema=opendata_schema,
+                    basedata_schema=basedata_schema,
+                )
                 weather_objects, data = window_weather.prepare_weather(
                     weather_rows, bld2ts, buildings["building_objectid"], weather_start, weather_end
                 )
@@ -366,8 +426,10 @@ def main():
             else:
                 from src.seasonal_generator import SeasonalGenerator
 
-                masks = {key: group.set_index("time")["heating_enabled"]
-                         for key, group in heating_masks.groupby("ts_metadata_id")}
+                masks = {
+                    key: group.set_index("time")["heating_enabled"]
+                    for key, group in heating_masks.groupby("ts_metadata_id")
+                }
                 gen = SeasonalGenerator(masks)
             gen.add_objects(entise_input)
 
@@ -410,8 +472,9 @@ def main():
                 index=True,
                 method="multi",
             )
-            infdbclient_citydb.execute_sql_file(os.path.join("sql", "upsert_entise_summary.sql"),
-                                                format_params_output_schema)
+            infdbclient_citydb.execute_sql_file(
+                os.path.join("sql", "upsert_entise_summary.sql"), format_params_output_schema
+            )
 
             infdblog.info(summary.head())
         else:

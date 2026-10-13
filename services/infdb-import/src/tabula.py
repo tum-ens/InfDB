@@ -38,6 +38,9 @@ def load(infdb: InfDB) -> bool:
         material_path = utils.get_file(base_path, "material", JSON_EXT, infdb)
         type_elements_path = utils.get_file(base_path, "TypeElements", JSON_EXT, infdb)
 
+        if material_path is None or type_elements_path is None:
+            raise FileNotFoundError("TABULA material and TypeElements JSON files are required")
+
         # --- Load JSON files ---
         with open(type_elements_path, "r", encoding=FILE_ENCODING) as f:
             type_elements: Dict[str, Any] = json.load(f)

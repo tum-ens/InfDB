@@ -13,8 +13,10 @@ from http_auth import BearerAuth
 class ConfigurationTest(unittest.TestCase):
     def setUp(self):
         self.env = {
-            "SERVICES_MCP_DB_HOST": "db", "SERVICES_MCP_DB_NAME": "infdb",
-            "SERVICES_MCP_DB_ROLE": "reader", "SERVICES_MCP_DB_PASSWORD": "test-password",
+            "SERVICES_MCP_DB_HOST": "db",
+            "SERVICES_MCP_DB_NAME": "infdb",
+            "SERVICES_MCP_DB_ROLE": "reader",
+            "SERVICES_MCP_DB_PASSWORD": "test-password",
         }
 
     def test_stdio_does_not_require_http_token(self):
@@ -38,8 +40,10 @@ class ConfigurationTest(unittest.TestCase):
 
     def test_rejects_unbounded_settings_and_wildcard_hosts(self):
         invalid = {
-            "SERVICES_MCP_MAX_ROWS": "1001", "SERVICES_MCP_STATEMENT_TIMEOUT_MS": "0",
-            "SERVICES_MCP_DB_PORT": "invalid", "SERVICES_MCP_ALLOWED_HOSTS": "*",
+            "SERVICES_MCP_MAX_ROWS": "1001",
+            "SERVICES_MCP_STATEMENT_TIMEOUT_MS": "0",
+            "SERVICES_MCP_DB_PORT": "invalid",
+            "SERVICES_MCP_ALLOWED_HOSTS": "*",
             "SERVICES_MCP_ALLOWED_ORIGINS": "https://*",
         }
         for name, value in invalid.items():
@@ -67,7 +71,9 @@ class HttpAuthenticationTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_wrong_and_duplicate_tokens_are_rejected(self):
         for headers in (
-            [], [(b"authorization", b"Bearer wrong")], [(b"authorization", b"Basic " + b"a" * 32)],
+            [],
+            [(b"authorization", b"Bearer wrong")],
+            [(b"authorization", b"Basic " + b"a" * 32)],
             [(b"authorization", b"Bearer " + b"a" * 32)] * 2,
         ):
             with self.subTest(headers=headers):

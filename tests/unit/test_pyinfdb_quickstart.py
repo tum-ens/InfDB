@@ -12,9 +12,7 @@ from unittest.mock import Mock, call
 
 import pytest
 import yaml
-
 from pyinfdb import InfdbClient
-
 
 QUICKSTART = Path(__file__).resolve().parents[2] / "docs/mkdocs/docs/api/pyinfdb/index.md"
 DB_VALUES = {
@@ -63,6 +61,7 @@ def test_quickstart_executes_sql_file(tmp_path, monkeypatch):
     sql = "CREATE TABLE quickstart (id integer);"
     (scripts / "setup_schema.sql").write_text(sql)
     client = InfdbClient.__new__(InfdbClient)
+    client._passwords = ()
     client.cur = Mock()
     client.cur.fetchall.return_value = [(1,)]
     client.conn = Mock()
@@ -92,7 +91,9 @@ def test_quickstart_env_file(tmp_path, override):
     env = {key: value for key, value in os.environ.items() if not key.startswith("SERVICES_POSTGRES_")}
     env["PYTHONPATH"] = str(QUICKSTART.parents[5] / "src/infdb_package")
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    python = example("python")[0] + """
+    python = (
+        example("python")[0]
+        + """
 import json
 from pathlib import Path
 try:
@@ -100,6 +101,7 @@ try:
 finally:
     infdb.stop_logger()
 """
+    )
     # Execute the documented export, followed by Python in the very same shell.
     shell = "\n".join(example("bash")[2:])
     command = f"{shell}\n{shlex.quote(sys.executable)} - <<'PYTHON'\n{python}\nPYTHON\n"

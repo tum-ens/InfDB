@@ -16,7 +16,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools/infdb-basedata-ways"
 
@@ -39,10 +38,19 @@ class MemoryClient:
         self.conn.executemany("INSERT INTO basedata.buildings VALUES (?, ?, ?)", buildings)
         self.scripts = []
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def prepare_source_views(self, relations, scope, schema="opendata", **kwargs):
+        return schema
+
     def execute_query(self, query, params=None):
         # psycopg2 binds two arrays for bulk insertion; SQLite binds rows instead.
         if "unnest(%s::text[], %s::text[])" in query:
-            self.conn.executemany("INSERT INTO temp_street_keys VALUES (?, ?)", zip(*params))
+            self.conn.executemany("INSERT INTO temp_street_keys VALUES (?, ?)", zip(*params, strict=True))
             return []
         query = query.replace("CREATE INDEX ON temp_street_keys", "CREATE INDEX street_key_index ON temp_street_keys")
         cursor = self.conn.execute(query, params or ())
@@ -60,12 +68,15 @@ class MemoryClient:
                 # for the before-fix regression run, translating DISTINCT ON.
                 if "UPDATE basedata.buildings AS b" not in sql:
                     continue
-                sql = sql[sql.index("UPDATE basedata.buildings AS b"):]
+                sql = sql[sql.index("UPDATE basedata.buildings AS b") :]
                 sql = sql.replace("SELECT DISTINCT ON (ba.building_id)", "SELECT")
-                sql = sql.replace("wn.way_id\n    FROM", """wn.way_id,
+                sql = sql.replace(
+                    "wn.way_id\n    FROM",
+                    """wn.way_id,
                     ROW_NUMBER() OVER (PARTITION BY ba.building_id
                         ORDER BY ST_Distance(wn.geom, ba.centroid), wn.way_id) AS choice
-                    FROM""")
+                    FROM""",
+                )
                 sql = re.sub(r"    ORDER BY ba.building_id[^\n]*\n", "", sql)
                 sql = sql.replace("WHERE b.id = w.building_id", "WHERE w.choice = 1 AND b.id = w.building_id")
             self.conn.executescript(sql)
@@ -90,14 +101,20 @@ class AddressMatchingTest(unittest.TestCase):
         package.InfDB = lambda **kwargs: infdb
         tool_package = types.ModuleType("src")
         tool_package.__path__ = [str(TOOL / "src")]
-        with contextlib.chdir(TOOL), patch.dict(sys.modules, {"pyinfdb": package, "src": tool_package}), patch.object(
-            sys, "path", [str(TOOL)] + sys.path
+        with (
+            contextlib.chdir(TOOL),
+            patch.dict(sys.modules, {"pyinfdb": package, "src": tool_package}),
+            patch.object(sys, "path", [str(TOOL)] + sys.path),
         ):
             spec = importlib.util.spec_from_file_location("ways_main", TOOL / "main.py")
             main = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(main)
-            main.main()
-        return client, client.conn.execute("SELECT id, address_street_id FROM basedata.buildings ORDER BY id").fetchall()
+            # These fixtures represent already prepared inputs; retain the actual matching pipeline.
+            with patch.object(main, "preflight_tool"):
+                main.main()
+        return client, client.conn.execute(
+            "SELECT id, address_street_id FROM basedata.buildings ORDER BY id"
+        ).fetchall()
 
     def test_normalized_match_in_productive_tool(self):
         _, result = self.run_tool([(10, 5, "Muellerstraße", None)], [(1, 0, "Müllerstr.")])
@@ -121,9 +138,7 @@ class AddressMatchingTest(unittest.TestCase):
         self.assertEqual(result, [(1, 10)])
 
     def test_collision_across_distinct_streets_is_rejected(self):
-        _, result = self.run_tool(
-            [(10, 5, "Maßeweg", None), (11, 20, "Masseweg", None)], [(1, 0, "MASSEWEG")]
-        )
+        _, result = self.run_tool([(10, 5, "Maßeweg", None), (11, 20, "Masseweg", None)], [(1, 0, "MASSEWEG")])
         self.assertEqual(result, [(1, None)])
 
     def test_collision_of_short_names_is_rejected(self):
@@ -141,9 +156,7 @@ class AddressMatchingTest(unittest.TestCase):
         self.assertEqual(result, [(1, None)])
 
     def test_duplicate_address_variants_allow_fallback(self):
-        _, result = self.run_tool(
-            [(10, 5, "Muellerstraße", None)], [(1, 0, "Müllerstr."), (1, 0, "MUELLERSTRASSE")]
-        )
+        _, result = self.run_tool([(10, 5, "Muellerstraße", None)], [(1, 0, "Müllerstr."), (1, 0, "MUELLERSTRASSE")])
         self.assertEqual(result, [(1, 10)])
 
     def test_multiple_exact_addresses_keep_nearest_match(self):
@@ -158,13 +171,9 @@ class AddressMatchingTest(unittest.TestCase):
         self.assertEqual(result, [(1, None)])
 
     def test_radius_and_municipality_restrict_fallback(self):
-        _, result = self.run_tool(
-            [(10, 1001, "Muellerstraße", None)], [(1, 0, "Müllerstr.")]
-        )
+        _, result = self.run_tool([(10, 1001, "Muellerstraße", None)], [(1, 0, "Müllerstr.")])
         self.assertEqual(result, [(1, None)])
-        _, result = self.run_tool(
-            [(10, 5, "Muellerstraße", None)], [(1, 0, "Müllerstr.")], [(1, "other", None)]
-        )
+        _, result = self.run_tool([(10, 5, "Muellerstraße", None)], [(1, 0, "Müllerstr.")], [(1, "other", None)])
         self.assertEqual(result, [(1, None)])
 
     def test_apostrophes_are_bound_as_values(self):
@@ -172,9 +181,7 @@ class AddressMatchingTest(unittest.TestCase):
         self.assertEqual(result, [(1, 10)])
 
     def test_missing_address_blocks_fallback(self):
-        _, result = self.run_tool(
-            [(10, 5, "Muellerstraße", None)], [(1, 0, "Müllerstr."), (1, 0, None)]
-        )
+        _, result = self.run_tool([(10, 5, "Muellerstraße", None)], [(1, 0, "Müllerstr."), (1, 0, None)])
         self.assertEqual(result, [(1, None)])
 
     def test_empty_input_and_existing_assignment(self):

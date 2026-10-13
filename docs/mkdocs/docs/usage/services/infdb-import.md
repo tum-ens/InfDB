@@ -63,7 +63,7 @@ infdb-import:
     scope:
         - "09162000"  # Municipality Key (AGS)
     config-infdb: "config-infdb.yml"
-    
+
     # Database Connection (uses defaults if None)
     hosts:
         postgres:
@@ -72,8 +72,8 @@ infdb-import:
             db: None
             host: None
             exposed_port: None
-            epsg: None 
-            
+            epsg: None
+
     sources:
         zensus_2022:
             status: active
@@ -263,8 +263,7 @@ try:
     config = infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022"])
     for dataset in config["datasets"]:
         if dataset["year"] == 2022:
-            publish_category(infdb, config["schema"], config["prefix"],
-                             2022, dataset["table_name"], {})
+            publish_category(infdb, config["schema"], config["prefix"], 2022, dataset["table_name"], {})
 finally:
     infdb.stop_logger()
 ```

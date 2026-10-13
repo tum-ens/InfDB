@@ -1,4 +1,5 @@
 """Per-resource aria2 results and serialized, verifiable conditional-GET caches."""
+
 import fcntl
 import json
 import os
@@ -54,7 +55,9 @@ def _trusted(directory, state, url, name):
     except (TypeError, ValueError, OverflowError):
         return False
     return entry == {
-        "url": url, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+        "url": url,
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
         "last_modified": entry.get("last_modified"),
     } and isinstance(entry.get("last_modified"), str)
 
@@ -70,7 +73,7 @@ def _verified_entry(directory, target):
     if urlparse(url).scheme not in ("http", "https") or not path.is_file():
         return None
     try:
-        with urlopen(Request(url, method="HEAD"), timeout=30) as response:
+        with urlopen(Request(url, method="HEAD"), timeout=30) as response:  # nosec B310
             if response.status != 200:
                 return None
             modified = response.headers.get("Last-Modified")
@@ -94,13 +97,24 @@ class _Aria2:
         self.token = "token:" + secrets.token_hex(24)
         self.endpoint = f"http://127.0.0.1:{port}/jsonrpc"
         self.http = build_opener(ProxyHandler({}))  # RPC must not travel through an HTTP proxy.
-        self.process = subprocess.Popen([
-            "aria2c", "--no-conf=true", "--enable-rpc=true", "--rpc-listen-all=false",
-            f"--rpc-listen-port={port}", f"--rpc-secret={self.token[6:]}",
-            f"--max-download-result={count}", "--max-concurrent-downloads=5",
-            "--summary-interval=0", f"--console-log-level={'warn' if quiet else 'info'}",
-            f"--stop-with-process={os.getpid()}",
-        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, pass_fds=(lock_fd,))
+        self.process = subprocess.Popen(
+            [
+                "aria2c",
+                "--no-conf=true",
+                "--enable-rpc=true",
+                "--rpc-listen-all=false",
+                f"--rpc-listen-port={port}",
+                f"--rpc-secret={self.token[6:]}",
+                f"--max-download-result={count}",
+                "--max-concurrent-downloads=5",
+                "--summary-interval=0",
+                f"--console-log-level={'warn' if quiet else 'info'}",
+                f"--stop-with-process={os.getpid()}",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            pass_fds=(lock_fd,),
+        )
         try:
             deadline = time.monotonic() + 10
             while True:
@@ -117,9 +131,14 @@ class _Aria2:
 
     def rpc(self, method, *params):
         parameters = ([self.token] if method.startswith("aria2.") else []) + list(params)
-        payload = json.dumps({
-            "jsonrpc": "2.0", "id": "infdb", "method": method, "params": parameters,
-        }).encode()
+        payload = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": "infdb",
+                "method": method,
+                "params": parameters,
+            }
+        ).encode()
         request = Request(self.endpoint, data=payload, headers={"Content-Type": "application/json"})
         with self.http.open(request, timeout=5) as response:
             reply = json.load(response)
@@ -134,8 +153,10 @@ class _Aria2:
         results = {}
         while remaining:
             indices = list(remaining)
-            calls = [{"methodName": "aria2.tellStatus", "params": [self.token, remaining[index],
-                      ["status", "errorCode"]]} for index in indices]
+            calls = [
+                {"methodName": "aria2.tellStatus", "params": [self.token, remaining[index], ["status", "errorCode"]]}
+                for index in indices
+            ]
             replies = self.rpc("system.multicall", calls)
             for index, reply in zip(indices, replies, strict=True):
                 if not isinstance(reply, list) or len(reply) != 1:
@@ -168,9 +189,17 @@ class _Aria2:
 
 
 def download_targets(
-    directory: Path, targets: list[tuple[str, str]], log,
-    *, connections=8, split=8, use_cache=True, allow_overwrite=True,
-    auto_file_renaming=False, quiet=True, allow_missing=False,
+    directory: Path,
+    targets: list[tuple[str, str]],
+    log,
+    *,
+    connections=8,
+    split=8,
+    use_cache=True,
+    allow_overwrite=True,
+    auto_file_renaming=False,
+    quiet=True,
+    allow_missing=False,
 ):
     """Download all targets; only an explicit policy tolerates HTTP 404.
 
@@ -193,13 +222,24 @@ def download_targets(
         jobs = []
         for url, name in targets:
             trusted = _trusted(directory, state, url, name)
-            jobs.append((url, {
-                "dir": str(directory), "out": name, "conditional-get": str(use_cache and trusted).lower(),
-                "remote-time": "true", "continue": "false", "allow-overwrite": str(allow_overwrite).lower(),
-                "auto-file-renaming": str(auto_file_renaming).lower(),
-                "max-connection-per-server": str(connections), "split": str(split),
-                "follow-torrent": "false", "follow-metalink": "false",
-            }))
+            jobs.append(
+                (
+                    url,
+                    {
+                        "dir": str(directory),
+                        "out": name,
+                        "conditional-get": str(use_cache and trusted).lower(),
+                        "remote-time": "true",
+                        "continue": "false",
+                        "allow-overwrite": str(allow_overwrite).lower(),
+                        "auto-file-renaming": str(auto_file_renaming).lower(),
+                        "max-connection-per-server": str(connections),
+                        "split": str(split),
+                        "follow-torrent": "false",
+                        "follow-metalink": "false",
+                    },
+                )
+            )
         aria = _Aria2(lock.fileno(), len(jobs), quiet)
         try:
             results = aria.download(jobs)

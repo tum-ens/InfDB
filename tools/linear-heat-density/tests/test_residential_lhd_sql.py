@@ -221,8 +221,7 @@ class ResidentialLinearHeatDensitySqlTests(unittest.TestCase):
             )
             for _ in range(30):
                 if self.row(
-                    "SELECT count(*) FROM pg_locks "
-                    "WHERE locktype='advisory' AND objid=99999996 AND granted"
+                    "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid=99999996 AND granted"
                 ) == ["1"]:
                     break
                 time.sleep(0.05)
@@ -230,9 +229,7 @@ class ResidentialLinearHeatDensitySqlTests(unittest.TestCase):
                 self.fail("Fixture worker did not acquire the initialization lock")
             initializer = pool.submit(self.initialize)
             for _ in range(30):
-                if self.row(
-                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event='advisory'"
-                ) == ["1"]:
+                if self.row("SELECT count(*) FROM pg_stat_activity WHERE wait_event='advisory'") == ["1"]:
                     break
                 time.sleep(0.05)
             else:
@@ -240,9 +237,9 @@ class ResidentialLinearHeatDensitySqlTests(unittest.TestCase):
             self.assertFalse(initializer.done())
             holder.result()
             self.assertEqual(initializer.result().returncode, 0)
-        self.assertEqual(self.row(
-            "SELECT linear_heat_density_residential FROM linear_heat_density.linear_heat_density"
-        ), ["5"])
+        self.assertEqual(
+            self.row("SELECT linear_heat_density_residential FROM linear_heat_density.linear_heat_density"), ["5"]
+        )
 
     def test_ambiguous_dual_columns_fail_without_selecting_or_deleting_values(self):
         self.legacy_table()

@@ -47,14 +47,23 @@ def load(infdb: InfDB) -> None:
             log.info("Basemap: downloading to path %s", expected_monthly_path)
             utils.download_files(url, expected_monthly_path, infdb)
 
-            gpkg_files.append(utils.get_file(base_path, flt, ".gpkg", infdb))
+            gpkg_file = utils.get_file(base_path, flt, ".gpkg", infdb)
+            if gpkg_file is None:
+                raise FileNotFoundError(f"Basemap: downloaded GeoPackage not found for filter {flt!r}")
+            gpkg_files.append(gpkg_file)
 
         # First file replaces the tables, the following files append to them
         layers = [layer + "_bdlm" for layer in layer_names]
         for i, download_file in enumerate(gpkg_files):
             log.info("Basemap: importing %s into schema %s", download_file, schema)
             utils.import_layers(
-                download_file, layers, schema, infdb, prefix=prefix, layer_names=layer_names, overwrite=(i == 0),
+                download_file,
+                layers,
+                schema,
+                infdb,
+                prefix=prefix,
+                layer_names=layer_names,
+                overwrite=(i == 0),
                 clip_buffer_m=clip_buffer_m,
             )
 

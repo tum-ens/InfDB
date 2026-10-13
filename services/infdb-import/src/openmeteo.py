@@ -5,7 +5,7 @@ from typing import Any, Dict
 
 import openmeteo_requests
 import pandas as pd
-import pyinfdb as InfDB
+from pyinfdb import InfDB
 
 from . import utils
 from .openmeteo_http import create_session, location_batch_size
@@ -273,7 +273,9 @@ def load(infdb: InfDB) -> bool:
                 FROM {schema}.bkg_vg5000_gem
                 WHERE ags = ANY(%s)
             """
-            pd_dataframe = pd.read_sql(sql=sql, con=db.conn, params=(ags_list,))
+            pd_dataframe = pd.DataFrame(
+                db.execute_query(sql, params=(ags_list,)), columns=["id", "latitude", "longitude"]
+            )
         log.debug("Grid preview:\n%s", pd_dataframe.head())
         log.info("Total grid cells: %d", len(pd_dataframe))
 

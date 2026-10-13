@@ -105,15 +105,24 @@ def main():
     else:
         security = TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
-            allowed_hosts=list(settings.allowed_hosts), allowed_origins=list(settings.allowed_origins),
+            allowed_hosts=list(settings.allowed_hosts),
+            allowed_origins=list(settings.allowed_origins),
         )
         app = mcp.streamable_http_app(
-            stateless_http=True, json_response=True, transport_security=security,
-            max_request_body_size=65_536, host=settings.http_host,
+            stateless_http=True,
+            json_response=True,
+            transport_security=security,
+            max_request_body_size=65_536,
+            host=settings.http_host,
         )
         uvicorn.run(
-            BearerAuth(app, settings.http_token), host=settings.http_host, port=settings.http_port,
-            limit_concurrency=16, timeout_keep_alive=5, proxy_headers=False, access_log=False,
+            BearerAuth(app, settings.http_token),
+            host=settings.http_host,
+            port=settings.http_port,
+            limit_concurrency=16,
+            timeout_keep_alive=5,
+            proxy_headers=False,
+            access_log=False,
         )
 
 

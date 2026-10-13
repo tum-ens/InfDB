@@ -3,11 +3,13 @@
 The consolidated branch uses aria2 RPC instead of parsing a process-wide log.
 Real HTTP/binary and simultaneous-process cases remain in test_aria2_cache.
 """
+
 import ast
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
 from test_aria2_cache import helpers_from_source
 
 
@@ -37,10 +39,16 @@ class Aria2ResultsTest(unittest.TestCase):
         factory.start()
         self.addCleanup(factory.stop)
         # Server metadata verification is covered by the real HTTP tests.
-        verifier = patch.object(self.driver, "_verified_entry", side_effect=lambda directory, target: {
-            "url": target[0], "verified": True, "size": (directory / target[1]).stat().st_size,
-            "mtime_ns": (directory / target[1]).stat().st_mtime_ns,
-        })
+        verifier = patch.object(
+            self.driver,
+            "_verified_entry",
+            side_effect=lambda directory, target: {
+                "url": target[0],
+                "verified": True,
+                "size": (directory / target[1]).stat().st_size,
+                "mtime_ns": (directory / target[1]).stat().st_mtime_ns,
+            },
+        )
         verifier.start()
         self.addCleanup(verifier.stop)
 
@@ -57,8 +65,12 @@ class Aria2ResultsTest(unittest.TestCase):
 
     def download(self, urls=None, **kwargs):
         return self.helpers["download_aria2c_many"](
-            self.infdb, urls or [self.good, self.missing], self.directory,
-            connections=1, max_connection_per_server=1, **kwargs,
+            self.infdb,
+            urls or [self.good, self.missing],
+            self.directory,
+            connections=1,
+            max_connection_per_server=1,
+            **kwargs,
         )
 
     def test_optional_missing_reports_exact_url_and_keeps_success(self):
@@ -103,7 +115,11 @@ class Aria2ResultsTest(unittest.TestCase):
             self.download([url], allow_missing=True)
 
     def test_unsafe_names_fail_before_rpc_or_file_access(self):
-        for url in ("https://example.invalid/%2e%2e", "https://example.invalid/a%2fb.gml", "https://example.invalid/a%0ab.gml"):
+        for url in (
+            "https://example.invalid/%2e%2e",
+            "https://example.invalid/a%2fb.gml",
+            "https://example.invalid/a%0ab.gml",
+        ):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 self.download([url])
         self.aria.download.assert_not_called()

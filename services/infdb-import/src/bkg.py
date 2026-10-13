@@ -159,7 +159,7 @@ def create_geogitter(resolutions: Union[Sequence[str], str], infdb: InfDB, clear
                 db.execute_query(insert_sql)
 
 
-def load(infdb: InfDB) -> bool:
+def load(infdb: InfDB) -> None:
     """Downloads BKG sources, imports layers, and generates geogitter grid.
 
     Behavior preserved:

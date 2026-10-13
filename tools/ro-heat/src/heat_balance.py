@@ -6,8 +6,7 @@ from math import isfinite
 def is_heat_balance_enabled(config=None):
     """Validate both switches and report whether coefficients are needed."""
     config = config or {}
-    switches = [config.get(term, {}).get("enabled", False)
-                for term in ("ventilation", "internal_gains")]
+    switches = [config.get(term, {}).get("enabled", False) for term in ("ventilation", "internal_gains")]
     if any(not isinstance(value, bool) for value in switches):
         raise ValueError("Heat balance 'enabled' must be a boolean")
     return any(switches)
@@ -45,9 +44,7 @@ def calculate_heat_balance_coefficients(row, area_ratio, config=None):
     if ventilation.get("enabled", False):
         height = number(row["height"], "height [m]", positive=True)
         air_changes = number(ventilation.get("air_changes_per_hour", 0.5), "air_changes_per_hour [1/h]")
-        air_capacity = number(
-            ventilation.get("air_heat_capacity_wh_per_m3_k", 0.33), "air_heat_capacity [Wh/(m³ K)]"
-        )
+        air_capacity = number(ventilation.get("air_heat_capacity_wh_per_m3_k", 0.33), "air_heat_capacity [Wh/(m³ K)]")
         # Wh/(m³ K) * 1/h * m³ = W/K; no factor 3600 is needed.
         h_ve = air_capacity * air_changes * footprint * height * area_ratio
 

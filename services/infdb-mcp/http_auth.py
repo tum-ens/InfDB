@@ -15,10 +15,13 @@ class BearerAuth:
         headers = [value for key, value in scope.get("headers", []) if key.lower() == b"authorization"]
         scheme, _, token = headers[0].partition(b" ") if len(headers) == 1 else (b"", b"", b"")
         if scheme.lower() != b"bearer" or not secrets.compare_digest(token, self.token):
-            await send({
-                "type": "http.response.start", "status": 401,
-                "headers": [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer")],
-            })
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer")],
+                }
+            )
             await send({"type": "http.response.body", "body": b'{"error":"unauthorized"}'})
             return
         await self.app(scope, receive, send)
