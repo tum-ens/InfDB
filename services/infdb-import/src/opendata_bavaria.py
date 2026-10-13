@@ -579,7 +579,8 @@ def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
 
     # ---------- 10. Register selected COG files directly as out-of-db rasters ----------
     pgurl = utils._pg_connstring_for_psql(infdb)
-    psql_cmd = f'psql --no-psqlrc -q -v ON_ERROR_STOP=1 -X "{pgurl}"'
+    psql_args = ["psql", "--no-psqlrc", "-q", "-v", "ON_ERROR_STOP=1", "-X", pgurl]
+    psql_cmd = shlex.join(psql_args)
 
     # All paths cannot go on one command line: statewide Bavaria is ~70k tiles, which
     # is ~5.5 MB of arguments against an ARG_MAX of 2 MB. Register in chunks instead,
@@ -608,10 +609,10 @@ def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
             f"-t auto "
             f"-N -9999 "
             f"{quoted_cog_paths} "
-            f"{target_table} | {psql_cmd}"
+            f"{shlex.quote(target_table)} | {psql_cmd}"
         )
 
-        rc = utils.do_cmd(infdb, import_pipeline, shell=True)
+        rc = utils.do_cmd(infdb, ["/bin/bash", "-o", "pipefail", "-c", import_pipeline])
 
         if rc != 0:
             raise RuntimeError(
@@ -635,7 +636,7 @@ def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
         ANALYZE {target_table};
     """
 
-    rc = utils.do_cmd(infdb, f'{psql_cmd} -c "{finalize_sql}"', shell=True)
+    rc = utils.do_cmd(infdb, psql_args + ["-c", finalize_sql])
 
     if rc != 0:
         raise RuntimeError("DGM1 COG OUTDB: constraint/index creation failed.")
@@ -665,8 +666,7 @@ def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
     log.info("DGM1 COG OUTDB: checking raster_columns metadata for the main table.")
     rc = utils.do_cmd(
         infdb,
-        f'{psql_cmd} -c "{metadata_sql}"',
-        shell=True,
+        psql_args + ["-c", metadata_sql],
     )
 
     if rc != 0:
@@ -691,8 +691,7 @@ def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
     log.info("DGM1 COG OUTDB: validating that PostgreSQL can read the registered COG rasters.")
     rc = utils.do_cmd(
         infdb,
-        f'{psql_cmd} -c "{read_validation_sql}"',
-        shell=True,
+        psql_args + ["-c", read_validation_sql],
     )
 
     if rc != 0:
@@ -721,8 +720,7 @@ def _load_dgm1(infdb: InfDB, base_path: Path, target_epsg: int):
     log.info("DGM1 COG OUTDB: checking the first registered COG paths.")
     rc = utils.do_cmd(
         infdb,
-        f'{psql_cmd} -c "{path_check_sql}"',
-        shell=True,
+        psql_args + ["-c", path_check_sql],
     )
 
     if rc != 0:

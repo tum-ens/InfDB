@@ -27,6 +27,8 @@ pyinfdb = { path = "src/infdb_package", editable = true }
 [dependency-groups]
 dev = ["flake8==7.1.1"]
 lint = [
+  "fastapi>=0.115,<1",
+  "psycopg[binary]>=3.2,<4",
   "mypy>=1.19.1",
   "pandas-stubs>=2.3.3",
   "ruff>=0.14.9",
@@ -38,6 +40,8 @@ precommit-hook = [
   "pre-commit>=4.5.1",
 ]
 security-lint = [
+  "fastapi>=0.115,<1",
+  "psycopg[binary]>=3.2,<4",
   "bandit>=1.9.2",
   "safety>=3.7.0",
 ]
@@ -83,3 +87,7 @@ extend-exclude = [
 
 [tool.mypy]
 mypy_path = ["src/infdb_package"]
+
+[[tool.mypy.overrides]]
+module = ["bs4.*"]
+ignore_missing_imports = true

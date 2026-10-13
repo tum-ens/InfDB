@@ -204,3 +204,6 @@ jats/*
 
 # Graphify
 graphify-out
+
+# GitLab JUnit output
+junit.xml

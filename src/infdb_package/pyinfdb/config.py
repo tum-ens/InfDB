@@ -17,7 +17,7 @@ FILE_ENCODING: str = "utf-8"
 class InfdbConfig:
     """Read and resolve tool-specific YAML config with optional InfDB base merge."""
 
-    def __init__(self, tool_name: str, config_path: str, host: str = None) -> None:
+    def __init__(self, tool_name: str, config_path: Optional[str], host: Optional[str] = None) -> None:
         """Initializes the configuration for a tool.
 
         Args:
@@ -37,7 +37,7 @@ class InfdbConfig:
 
     # ---------------- internal helpers ----------------
 
-    def _load_config(self, path: str) -> Dict[str, Any]:
+    def _load_config(self, path: Optional[str]) -> Dict[str, Any]:
         """Loads a YAML file. Raises FileNotFoundError if the file is missing."""
         if path:
             if os.path.exists(path):
@@ -137,7 +137,7 @@ class InfdbConfig:
         """Returns the project root path (two levels up from this file)."""
         return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-    def get_db_parameters(self, db_name: str = "postgres") -> Dict[str, str]:
+    def get_db_parameters(self, db_name: str = "postgres") -> Dict[str, Any]:
         """Retrieve database connection parameters for a specified service.
 
         Reads database configuration from the config-choose-a-name.yml file and merges it with
