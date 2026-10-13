@@ -72,11 +72,11 @@ class ParallelCacheTest(unittest.TestCase):
                 compose = yaml.safe_load(compose_path.read_text())
                 service = compose["services"]["infdb-import"]
                 environment = dict(entry.split("=", 1) for entry in service["environment"])
-                self.assertEqual(environment["UV_CACHE_DIR"], "/tmp/ci-uv/cache")
+                self.assertEqual(environment["UV_CACHE_DIR"], "/opt/infdb-ci-python/cache")
                 self.assertEqual(environment["UV_LINK_MODE"], "hardlink")
                 self.assertEqual(environment["KEEP_THIS"], "value")
                 self.assertIn("infdb-import-data:/workspaces/data", service["volumes"])
-                self.assertIn("ci-uv-cache:/tmp/ci-uv", service["volumes"])
+                self.assertIn("ci-uv-cache:/opt/infdb-ci-python", service["volumes"])
                 self.assertEqual(compose["volumes"]["infdb-import-data"], {"external": True, "name": "test-data"})
                 self.assertEqual(
                     compose["volumes"]["ci-uv-cache"], {"external": True, "name": "infdb-ci-fixture-uv-cache"}
@@ -88,4 +88,4 @@ class ParallelCacheTest(unittest.TestCase):
                     capture_output=True,
                     text=True,
                 )
-            self.assertEqual(environments, ["/tmp/ci-uv/venv-a", "/tmp/ci-uv/venv-b"])
+            self.assertEqual(environments, ["/opt/infdb-ci-python/venv-a", "/opt/infdb-ci-python/venv-b"])

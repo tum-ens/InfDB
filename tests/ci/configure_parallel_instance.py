@@ -21,8 +21,8 @@ def configure(configs: Path, scope: str, sources: list[str], cache_volume: str, 
     compose = yaml.safe_load(path.read_text())
     service = compose["services"]["infdb-import"]
     settings = {
-        "UV_CACHE_DIR": "/tmp/ci-uv/cache",
-        "UV_PROJECT_ENVIRONMENT": f"/tmp/ci-uv/venv-{instance}",
+        "UV_CACHE_DIR": "/opt/infdb-ci-python/cache",
+        "UV_PROJECT_ENVIRONMENT": f"/opt/infdb-ci-python/venv-{instance}",
         "UV_LINK_MODE": "hardlink",
     }
     environment = service.get("environment", [])
@@ -35,7 +35,7 @@ def configure(configs: Path, scope: str, sources: list[str], cache_volume: str, 
         ]
     else:
         raise ValueError("Unsupported importer environment configuration")
-    service.setdefault("volumes", []).append("ci-uv-cache:/tmp/ci-uv")
+    service.setdefault("volumes", []).append("ci-uv-cache:/opt/infdb-ci-python")
     compose.setdefault("volumes", {})["ci-uv-cache"] = {"external": True, "name": cache_volume}
     path.write_text(yaml.safe_dump(compose, sort_keys=False))
 
