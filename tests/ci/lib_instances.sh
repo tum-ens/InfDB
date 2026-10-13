@@ -52,9 +52,9 @@ wait_healthy() {  # name
     return 1
 }
 
-remove_instances() {  # names... : best-effort teardown including the instance DB volumes
+remove_instances() {  # Reload each instance .env; inherited CI variables must not select another project.
     for name in "$@"; do
-        [ -d "$WORK/$name" ] && instance "$name" docker compose down -v --remove-orphans >/dev/null 2>&1 || true
+        [ -d "$WORK/$name" ] && instance "$name" bash infdb.sh remove db >/dev/null 2>&1 || true
     done
 }
 
