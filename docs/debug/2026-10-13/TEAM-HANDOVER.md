@@ -1,6 +1,6 @@
 # Team-Übergabe nach dem Merge nach develop
 
-Stand: 13.10.2026. Diese Notiz beschreibt die vorbereiteten Änderungen. Ein Merge nach develop und ein Versand an das Team wurden nicht ausgeführt. Die endgültigen CI-Ergebnisse stehen in GitLab; bekannte offene Befunde sind im Security-Review dokumentiert.
+Stand: 13.10.2026, Abschluss. Produktcode 4f514717 ist veröffentlicht. Finale Pipeline #941686: Test-/DB-/Ruff-/Hook-/Typ-/Docs-Jobs bestanden; Security Warning. Der vollständige LoD2-Leser-Test #3768118 scheitert an Runner-Speicherplatz und bleibt offen. Diese Notiz beschreibt die vorbereiteten Änderungen. Ein Merge nach develop und ein Versand an das Team wurden nicht ausgeführt. Die endgültigen CI-Ergebnisse stehen in GitLab; bekannte offene Befunde sind im Security-Review dokumentiert.
 
 ## Wo liegen welche Änderungen?
 
@@ -45,7 +45,7 @@ Das kann die Gebäudeausgaben und aggregierten Bewohner-/Haushaltszahlen nach ei
 >
 > Die Tests bestätigen diese technischen Eigenschaften, aber noch nicht die fachliche Treffergenauigkeit der Mixed-Klassifikation. Für Neuburg benötigen wir die vorhandenen Gebäudedaten und die früheren Street-View-Stichproben als nachvollziehbare Referenz. Bitte klären wir die Referenzfelder, die Definition echter Mischnutzung und die Qualität bzw. Aktualität der Labels. Danach bewerten wir unabhängige Testdaten mit Precision/Recall, Fehlern der Wohnflächenanteile und Auswirkungen auf Bewohner-/Wärmebedarfszuordnung.
 >
-> Für die gemeinsame Datenablage unterstützen wir zwei parallele Importe bereits vollständiger Dateien in getrennte Datenbanken. Gleichzeitige Downloads bzw. Cache-Aktualisierungen durch mehrere Instanzen sind nicht Teil des Supportumfangs. Eine Instanz lädt zuerst vollständig; anschließend starten die Leser.
+> Als Betriebsmodus für die gemeinsame Datenablage vereinbaren wir zwei parallele Importe bereits vollständiger Dateien in getrennte Datenbanken. Die vollständige LoD2-Ende-zu-Ende-Abnahme bleibt wegen Runner-Speichermangel offen; sie ist noch nicht als erfolgreich nachgewiesen. Gleichzeitige Downloads bzw. Cache-Aktualisierungen durch mehrere Instanzen sind nicht Teil des Supportumfangs. Eine Instanz lädt zuerst vollständig; anschließend starten die Leser.
 
 ## Prüfung und nächste Schritte für das Team
 

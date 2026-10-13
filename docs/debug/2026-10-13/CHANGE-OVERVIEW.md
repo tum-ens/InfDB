@@ -130,3 +130,7 @@ Vier neue Mehrprozess-Tests scheitern am alten Stand und bestehen mit dem Fix. S
 ## Final vereinbarter Shared-Volume-Support
 
 Eine Instanz befüllt und bereitet den Cache vollständig vor. Danach dürfen zwei eigene InfDB-Installationen gleichzeitig dieselben fertigen Dateien lesen/importieren. Parallele Downloads oder Cache-Aktualisierungen durch mehrere Instanzen werden nicht unterstützt. Der finale Test erstellt nach Vorbereitung frische DBs, startet beide Importe gleichzeitig und verlangt neben Exitcodes/Tabellenzählungen unveränderte SHA-256-Dateimanifeste. Der ausschließliche gemeinsame Lesezugriff wird damit zusätzlich auf Inhaltebene geprüft.
+
+## Tatsächliches Abschlussresultat
+
+Produktcode 4f514717 ist auf GitLab veröffentlicht. Der konsolidierte Lauf #941686 ist abgeschlossen: 728 gemeldete Testfälle, 0 failures, 0 errors; alle automatischen Jobs außer Security bestanden. Gesamtstatus Warning. D #941679 besteht die automatischen Jobs. E #941680 hat zusätzlich den fehlgeschlagenen manuellen Leserjob #3768118: Cache-Vorbereitung exit 0, anschließend A/B exit 1 wegen PostgreSQL/LoD2 „No space left on device“. Der abschließende Vergleich wurde nicht erreicht; die vollständige Leser-Abnahme bleibt offen. Keine weiteren Umbauten wurden begonnen. Alle Einzelheiten und die offenen Folgepunkte stehen in FINAL-REPORT.md.
