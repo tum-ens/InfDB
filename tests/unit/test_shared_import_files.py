@@ -12,6 +12,8 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 from zipfile import ZipFile
 
+import pyinfdb
+
 SOURCE = Path(__file__).resolve().parents[2] / "services/infdb-import/src"
 
 
@@ -26,7 +28,7 @@ def load_sources():
         "requests": ModuleType("requests"),
         "bs4": SimpleNamespace(BeautifulSoup=object),
         "pySmartDL": SimpleNamespace(SmartDL=object),
-        "pyinfdb": SimpleNamespace(InfDB=object),
+        "pyinfdb": pyinfdb,
     }
     modules = []
     with patch.dict(sys.modules, dependencies):
