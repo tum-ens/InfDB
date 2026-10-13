@@ -20,6 +20,7 @@ RUN_ID="${CI_JOB_ID:-local$$}"  # unique per CI job: names of installations and 
 SCOPE="${PARALLEL_SCOPE:-09185149}"
 SOURCES="${PARALLEL_SOURCES:-plz,bkg,lod2}"
 VOLUME="${PARALLEL_VOLUME:-infdb-ci-${RUN_ID}-parallel-import-data}"
+UV_CACHE_VOLUME="infdb-ci-${RUN_ID}-uv-cache"
 WORK="$(mktemp -d)"
 OUT="$REPO/parallel-import"
 # shellcheck source=tests/ci/lib_instances.sh
@@ -27,6 +28,7 @@ source "$REPO/tests/ci/lib_instances.sh"
 
 cleanup() {
     remove_instances a b
+    docker volume rm -f "$UV_CACHE_VOLUME" >/dev/null 2>&1 || true
     if [ -z "${PARALLEL_VOLUME:-}" ]; then
         docker volume rm -f "$VOLUME" >/dev/null 2>&1 || true
     fi
@@ -38,21 +40,10 @@ python_with_yaml() {
     if python3 -c "import yaml" 2>/dev/null; then python3 "$@"; else uv run --no-project --with pyyaml python "$@"; fi
 }
 
-configure_import() {  # name: one AGS, only the selected sources
-    python_with_yaml - "$WORK/$1/configs" "$SCOPE" "$SOURCES" <<'EOF'
-import sys
-import yaml
-
-configs, scope, sources = sys.argv[1], sys.argv[2], sys.argv[3].split(",")
-with open(f"{configs}/config-infdb-import.yml.template") as f:
-    config = yaml.safe_load(f)
-importer = config["infdb-import"]
-importer["scope"] = [scope]
-for name, source in importer["sources"].items():
-    source["status"] = "active" if name in sources else "not-active"
-with open(f"{configs}/config-infdb-import.yml", "w") as f:
-    yaml.safe_dump(config, f, sort_keys=False, allow_unicode=True)
-EOF
+configure_import() {
+    python_with_yaml "$REPO/tests/ci/configure_parallel_instance.py" \
+        --configs "$WORK/$1/configs" --scope "$SCOPE" --sources "$SOURCES" \
+        --uv-cache-volume "$UV_CACHE_VOLUME" --instance "$1"
 }
 
 table_counts() {  # name: "schema.table count" per line for all opendata tables
@@ -66,6 +57,9 @@ table_counts() {  # name: "schema.table count" per line for all opendata tables
 mkdir -p "$OUT"
 print_versions | tee "$OUT/summary.txt"
 echo "scope $SCOPE, sources $SOURCES, volume $VOLUME" | tee -a "$OUT/summary.txt"
+
+docker volume create "$UV_CACHE_VOLUME" >/dev/null
+echo "dependency cache $UV_CACHE_VOLUME, separate hardlinked environments A/B" | tee -a "$OUT/summary.txt"
 
 for name in a b; do
     setup_instance "$name"
