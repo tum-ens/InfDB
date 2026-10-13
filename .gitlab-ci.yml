@@ -73,8 +73,8 @@ shared-import-volume:
   script:
     - bash tests/ci/shared_import_volume.sh
 
-# Exploratory: two imports of one small region at the same time into one shared volume (up to ~1 h).
-# Concurrent imports are known to race on shared file paths; the job documents what happens.
+# Supported: populate one shared cache once, then import its completed files concurrently into two DBs.
+# Concurrent multi-instance downloads/cache refreshes are outside the support contract.
 parallel-import:
   stage: test
   when: manual
