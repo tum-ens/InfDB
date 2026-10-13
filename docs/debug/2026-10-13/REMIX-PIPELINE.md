@@ -41,3 +41,9 @@ Logs beside the checkout: stack-tests-final.log, stack-mypy-second.log,
 stack-mypy-last.log, stack-bandit.log, stack-lint-last.log.
 No deployment, merge, existing database mutation, global scanner-ignore expansion
 or new GitHub CI was performed.
+
+Actual GitLab pipeline 941489 on d469bc70 passed tests/artifact upload, Ruff,
+typechecks and Safety. Only pre-commit failed: the diagnostic git snapshot had
+omitted already-tracked compose.yml/.env aliases because their names match
+.gitignore. The original-history checkout reproduces all 15 EOF/whitespace
+changes; the follow-up commit includes them. No settings or scanner rules change.
