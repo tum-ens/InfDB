@@ -135,21 +135,34 @@ def setup_fdw(infdb: InfDB) -> None:
                 db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
                 db.execute_query(f"CREATE SCHEMA {_quote_identifier(local_schema)};")
 
+                # 5. Import the remote schema into the local FDW provider schema
+                log.info(f"Importing foreign schema '{foreign_schema}' into local schema '{local_schema}'...")
+                import_schema_sql = f"""
+                    IMPORT FOREIGN SCHEMA {_quote_identifier(foreign_schema)}
+                    FROM SERVER {_quote_identifier(server_name)}
+                    INTO {_quote_identifier(local_schema)};
+                """
                 try:
-                    log.info(f"Importing foreign schema '{foreign_schema}' into local schema '{local_schema}'...")
-                    import_schema_sql = f"""
-                        IMPORT FOREIGN SCHEMA {_quote_identifier(foreign_schema)}
-                        FROM SERVER {_quote_identifier(server_name)}
-                        INTO {_quote_identifier(local_schema)};
-                    """
                     db.execute_query(import_schema_sql)
                 except Exception as import_err:
+                    # If the remote schema does not exist on the central server,
+                    # IMPORT FOREIGN SCHEMA will raise an FDW schema-not-found error.
+                    # Handle that case specially so the import process can continue
+                    # in local-only setups. Re-raise other unexpected errors.
                     if isinstance(import_err, FdwSchemaNotFound) or import_err.__class__.__name__ == 'FdwSchemaNotFound':
                         log.warning(f"Remote schema '{foreign_schema}' not found on central server; skipping FDW import.")
-                        db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
-                        continue
-                    raise
-
+                        # Clean up what we created so far and return without raising
+                        try:
+                            db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
+                            db.execute_query(f"DROP USER MAPPING IF EXISTS FOR CURRENT_USER SERVER {server_name};")
+                            db.execute_query(f"DROP SERVER IF EXISTS {server_name};")
+                            log.info("Cleaned up partial FDW setup after missing remote schema")
+                        except Exception as cleanup_err:
+                            log.error(f"Cleanup after missing remote schema failed: {str(cleanup_err)}")
+                        return
+                    raise import_err
+                # 6. Grant permissions on the provider schema
+                log.info("Granting permissions on foreign schema...")
                 privileges = "SELECT" if read_only else "ALL PRIVILEGES"
                 grant_sql = f"""
                     GRANT USAGE ON SCHEMA {_quote_identifier(local_schema)} TO PUBLIC;
