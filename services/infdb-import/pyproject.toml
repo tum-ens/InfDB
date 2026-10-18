@@ -23,6 +23,7 @@ dependencies = [
     "marshmallow>=3.13,<4",
     "charset-normalizer",
     "pyinfdb",
+    "pandas-stubs~=3.0.2",
 ]
 
 [tool.uv.sources]
