@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Benchmark FDW pushdown vs. no-pushdown vs. no-FDW for a single AGS.
+"""Benchmark direct source access vs. FDW pushdown and no-pushdown.
 
 This script compares three execution modes for the same spatial filter workload:
-1. local/no-FDW: the table lives in the local database
+1. source-direct: query the existing PostGIS source database directly
 2. fdw-no-pushdown: foreign table without remote PostGIS pushdown metadata
 3. fdw-pushdown: foreign table with the server configured for PostGIS pushdown
 
 The workload is a synthetic-but-representative geometry predicate that forces a
 PostGIS evaluation on the geometry column while restricting to a municipality.
-This is meant as a repeatable benchmark for AGS 091620000000 (Munich).
+The direct-source baseline avoids duplicating source data into InfDB, though its
+network path differs from the FDW cases.
 
 Examples:
     python scripts/fdw_pushdown_benchmark.py --ags 091620000000 --runs 3
@@ -20,6 +21,7 @@ from __future__ import annotations
 import argparse
 import statistics
 import time
+import uuid
 from typing import Iterable, Tuple
 
 from pyinfdb import InfDB
@@ -97,7 +99,7 @@ def _find_spatial_table(db, preferred_relation: str | None = None, schemas: Iter
     raise RuntimeError("No spatial table with a municipality key and geometry column found in basedata/opendata schemas")
 
 
-def _ensure_fdw_server(db, server_name: str, host: str, port: int, dbname: str, username: str, password: str, enable_pushdown: bool) -> None:
+def _ensure_fdw_server(db, server_name: str, host: str, port: int, dbname: str, username: str, password: str, enable_pushdown: bool) -> bool:
     db.execute_query(
         f"CREATE SERVER IF NOT EXISTS {server_name} FOREIGN DATA WRAPPER postgres_fdw OPTIONS (host '{host}', port '{port}', dbname '{dbname}');"
     )
@@ -106,14 +108,32 @@ def _ensure_fdw_server(db, server_name: str, host: str, port: int, dbname: str, 
     )
     if enable_pushdown:
         try:
-            db.execute_query(f"ALTER SERVER {server_name} OPTIONS (ADD extensions 'postgis');")
-            print(f"✓ Set PostGIS pushdown for FDW server '{server_name}'")
+            rows = db.execute_query(
+                "SELECT srvoptions FROM pg_foreign_server WHERE srvname = %s;",
+                (server_name,),
+            )
+            current_options = rows[0][0] if rows else []
+            extensions_option_exists = False
+            if current_options:
+                for option in current_options:
+                    normalized = str(option).strip().lower()
+                    if normalized.startswith("extensions="):
+                        extensions_option_exists = True
+                        value = normalized.split("=", 1)[1].strip().strip("'")
+                        if value == "postgis":
+                            print(f"✓ FDW server '{server_name}' already has PostGIS pushdown enabled.")
+                            return True
+            operation = "SET" if extensions_option_exists else "ADD"
+            db.execute_query(f"ALTER SERVER {server_name} OPTIONS ({operation} extensions 'postgis');")
+            print(f"✓ {operation.title()} PostGIS pushdown option for FDW server '{server_name}'")
+            return True
         except Exception as exc:
             msg = str(exc).lower()
-            if "extensions" in msg or "option" in msg or "not found" in msg:
-                print(f"⚠ PostgreSQL does not support the FDW 'extensions' option; PostGIS pushdown is unavailable on this server and the benchmark will skip FDW pushdown.")
-            else:
-                raise
+            if "invalid option" in msg or "not a valid option" in msg or "unrecognized option" in msg:
+                print(f"⚠ This postgres_fdw installation rejected the 'extensions' option ({exc}); PostGIS pushdown is unavailable and the benchmark will skip it.")
+                return False
+            raise
+    return True
 
 
 def _import_fdw_schema(db, server_name: str, remote_schema: str, local_schema: str) -> None:
@@ -135,20 +155,32 @@ def _count_rows(db, table_name: str, scope_col: str, geom_col: str, ags: str) ->
     return int(row[0][0])
 
 
-def benchmark_case(db, label: str, table_name: str, scope_col: str, geom_col: str, ags: str, runs: int) -> dict:
+class _PsycopgAdapter:
+    """Expose psycopg cursors through the execute_query interface used below."""
+
+    def __init__(self, connection):
+        self.connection = connection
+
+    def execute_query(self, query: str, params=None):
+        with self.connection.cursor() as cursor:
+            cursor.execute(query, params)
+            return cursor.fetchall()
+
+
+def benchmark_case(db, label: str, table_name: str, scope_col: str, geom_col: str, ags: str, runs: int, warmup: int = 0) -> dict:
     results: list[float] = []
     result_count: int | None = None
+    query = f"""
+        SELECT COUNT(*)
+        FROM {table_name}
+        WHERE {scope_col} = %s
+          AND ST_DWithin({geom_col}, ST_Centroid({geom_col}), 1)
+    """
+    for _ in range(warmup):
+        db.execute_query(query, (ags,))
     for _ in range(runs):
         start = time.perf_counter()
-        row = db.execute_query(
-            f"""
-                SELECT COUNT(*)
-                FROM {table_name}
-                WHERE {scope_col} = %s
-                  AND ST_DWithin({geom_col}, ST_Centroid({geom_col}), 1)
-            """,
-            (ags,),
-        )
+        row = db.execute_query(query, (ags,))
         elapsed = time.perf_counter() - start
         results.append(elapsed)
         result_count = int(row[0][0])
@@ -163,45 +195,62 @@ def benchmark_case(db, label: str, table_name: str, scope_col: str, geom_col: st
     }
 
 
+def _print_remote_plan(db, label: str, table_name: str, scope_col: str, geom_col: str, ags: str) -> None:
+    """Show the planner's remote SQL, which is the direct pushdown check."""
+    rows = db.execute_query(
+        f"""EXPLAIN (VERBOSE, COSTS OFF)
+            SELECT COUNT(*) FROM {table_name}
+            WHERE {scope_col} = %s
+              AND ST_DWithin({geom_col}, ST_Centroid({geom_col}), 1)
+        """,
+        (ags,),
+    )
+    plan = [str(row[0]) for row in rows]
+    remote_sql = [line.strip() for line in plan if "Remote SQL:" in line]
+    print(f"\n{label} plan:")
+    for line in remote_sql or plan:
+        print(f"  {line}")
+
+
+def _schema_targets_from_config(fdw_cfg: dict, preferred_relation: str | None = None) -> list[tuple[str, str | None, str | None]]:
+    if preferred_relation:
+        schema, relation = _parse_relation_name(preferred_relation)
+        return [(schema, relation, schema)]
+
+    schema_entries = fdw_cfg.get("schemas") if isinstance(fdw_cfg, dict) and isinstance(fdw_cfg.get("schemas"), list) else []
+    if schema_entries:
+        targets: list[tuple[str, str | None, str | None]] = []
+        seen: set[str] = set()
+        for entry in schema_entries:
+            if not isinstance(entry, dict):
+                continue
+            remote_schema = entry.get("foreign_schema")
+            local_schema = entry.get("local_schema")
+            if remote_schema and remote_schema not in seen:
+                seen.add(remote_schema)
+                targets.append((remote_schema, None, local_schema))
+        if targets:
+            return targets
+
+    return [
+        ("basedata", None, "basedata"),
+        ("opendata", None, "opendata"),
+        ("citydb", None, "citydb"),
+    ]
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Benchmark local vs FDW no-pushdown vs FDW PostGIS pushdown.")
-    parser.add_argument("--ags", default=None, help="Municipality AGS to benchmark (default: auto-detect from database)")
+    parser = argparse.ArgumentParser(description="Benchmark direct source queries vs FDW with and without PostGIS pushdown.")
+    parser.add_argument("--ags", default=None, help="Municipality AGS to benchmark (default: auto-detect from source database)")
     parser.add_argument("--runs", type=int, default=3, help="Number of repeats per benchmark (default: 3)")
+    parser.add_argument("--warmup", type=int, default=1, help="Unmeasured warm-up queries per mode (default: 1)")
     parser.add_argument("--relation", default=None, help="Optional schema-qualified relation, e.g. basedata.buildings")
+    parser.add_argument("--direct-host", default=None, help="Host used by this script for direct-source queries (defaults to localhost for host.docker.internal)")
     parser.add_argument("--list-ags", action="store_true", help="List available AGS codes and exit")
     args = parser.parse_args()
 
     infdb = InfDB(tool_name="infdb-import", config_path="configs/config-infdb-import.yml")
 
-    with infdb.connect() as db:
-        # Discover available AGS codes
-        try:
-            rows = db.execute_query(
-                "SELECT gemeindeschluessel, COUNT(*) as cnt FROM basedata.buildings GROUP BY gemeindeschluessel ORDER BY cnt DESC;"
-            )
-            available_ags = [(r[0], r[1]) for r in rows]
-        except Exception:
-            available_ags = []
-
-        if args.list_ags:
-            if available_ags:
-                print("Available AGS codes in database:")
-                for ags, count in available_ags:
-                    print(f"  {ags}: {count} buildings")
-            else:
-                print("No AGS data found in basedata.buildings")
-            return
-
-        # Determine which AGS to benchmark
-        if args.ags:
-            ags_to_benchmark = args.ags
-        elif available_ags:
-            ags_to_benchmark = available_ags[0][0]  # Use AGS with most buildings
-            print(f"ℹ No AGS specified; using {ags_to_benchmark} ({available_ags[0][1]} buildings)")
-        else:
-            raise RuntimeError("No AGS data found in database. Please load data first.")
-
-    # Re-connect for actual benchmarking
     fdw_cfg = infdb.get_config_value([infdb.get_toolname(), "fdw"])
     remote_host = fdw_cfg["central_db"]["host"]
     remote_port = int(fdw_cfg["central_db"]["port"])
@@ -209,88 +258,148 @@ def main() -> None:
     remote_user = fdw_cfg["central_db"]["user"]
     remote_password = fdw_cfg["central_db"]["password"]
 
-    with infdb.connect() as db:
-        schema, relation, scope_col, geom_col = _find_spatial_table(db, preferred_relation=args.relation)
-        local_table = f"{_quote_identifier(schema)}.{_quote_identifier(relation)}"
-        results = []
+    # The FDW host is normally host.docker.internal because PostgreSQL runs in
+    # Docker. The Python benchmark runs on the host, where localhost reaches it.
+    direct_host = args.direct_host or ("localhost" if remote_host == "host.docker.internal" else remote_host)
+    schema_targets = _schema_targets_from_config(fdw_cfg, args.relation)
+    print(f"Direct source: {direct_host}:{remote_port}/{remote_db}")
+    print(f"FDW source configured as: {remote_host}:{remote_port}/{remote_db}")
 
-        local_result = benchmark_case(db, "local_no_fdw", local_table, scope_col, geom_col, ags_to_benchmark, args.runs)
-        results.append(local_result)
-
-        no_pushdown_server = "fdw_no_pushdown_test"
-        pushdown_server = "infdb_central_server"
-
-        # Optional: verify remote PostGIS availability if reachable.
-        # Skip if remote_host is Docker-internal (host.docker.internal).
-        print(f"Remote server configured as: {remote_host}:{remote_port}/{remote_db}")
-        if remote_host not in ("host.docker.internal", "127.0.0.1", "localhost"):
-            try:
-                import psycopg2
-                with psycopg2.connect(
-                    host=remote_host,
-                    port=remote_port,
-                    dbname=remote_db,
-                    user=remote_user,
-                    password=remote_password,
-                    connect_timeout=3,
-                ) as remote_conn:
-                    with remote_conn.cursor() as remote_cur:
-                        remote_cur.execute("SELECT 1 FROM pg_extension WHERE extname = 'postgis';")
-                        if remote_cur.fetchone():
-                            print(f"✓ Confirmed: remote has PostGIS installed.")
-                        else:
-                            print("⚠ Warning: Remote PostGIS extension not found.")
-            except Exception as exc:
-                print(f"⚠ Warning: Could not verify remote PostGIS ({exc}); proceeding anyway.")
-        else:
-            print(f"ℹ Skipping remote PostGIS verification (host is {remote_host}).")
-
-        # Try to set up FDW benchmarks, but gracefully degrade to local-only if remote isn't available
-        fdw_available = False
-        try:
-            _ensure_fdw_server(db, no_pushdown_server, remote_host, remote_port, remote_db, remote_user, remote_password, enable_pushdown=False)
-            _import_fdw_schema(db, no_pushdown_server, fdw_cfg["foreign_schema"], "fdw_no_pushdown")
-            no_pushdown_table = f"{_quote_identifier('fdw_no_pushdown')}.{_quote_identifier(relation)}"
-
-            remote_scope_col, remote_geom_col = _get_table_info(db, "fdw_no_pushdown", relation)
-            no_pushdown_result = benchmark_case(db, "fdw_no_pushdown", no_pushdown_table, remote_scope_col, remote_geom_col, ags_to_benchmark, args.runs)
-            results.append(no_pushdown_result)
-            fdw_available = True
-        except Exception as e:
-            print(f"⚠ FDW without pushdown not available ({e}); skipping.")
-
-        # Only attempt pushdown FDW if no-pushdown succeeded
-        if fdw_available:
-            try:
-                _ensure_fdw_server(db, pushdown_server, remote_host, remote_port, remote_db, remote_user, remote_password, enable_pushdown=True)
-                pushdown_table = f"{_quote_identifier(fdw_cfg['local_schema'])}.{_quote_identifier(relation)}"
-                try:
-                    pushdown_scope_col, pushdown_geom_col = _get_table_info(db, fdw_cfg["local_schema"], relation)
-                except Exception:
-                    _import_fdw_schema(db, pushdown_server, fdw_cfg["foreign_schema"], fdw_cfg["local_schema"])
-                    pushdown_scope_col, pushdown_geom_col = _get_table_info(db, fdw_cfg["local_schema"], relation)
-                pushdown_result = benchmark_case(db, "fdw_pushdown", pushdown_table, pushdown_scope_col, pushdown_geom_col, ags_to_benchmark, args.runs)
-                results.append(pushdown_result)
-            except Exception as e:
-                print(f"⚠ FDW with pushdown not available ({e}); skipping.")
-        else:
-            print("ℹ Skipping FDW with pushdown since FDW without pushdown is unavailable.")
-
-    # Print a compact summary
-    print(f"\nAGS: {ags_to_benchmark}; benchmark table: {results[0]['table']}; runs={args.runs}")
-    for item in results:
-        print(
-            f"- {item['label']}: median={item['median_seconds']:.4f}s, "
-            f"samples={item['samples_seconds']}, count={item['count']}"
+    import psycopg2
+    try:
+        remote_conn = psycopg2.connect(
+            host=direct_host,
+            port=remote_port,
+            dbname=remote_db,
+            user=remote_user,
+            password=remote_password,
+            connect_timeout=5,
         )
+    except Exception as exc:
+        raise RuntimeError(
+            f"Cannot connect directly to the source at {direct_host}:{remote_port}/{remote_db}. "
+            "Set fdw.central_db to the source database and ensure it is reachable from the host."
+        ) from exc
 
-    if len(results) >= 3:
-        no_fdw = results[0]["median_seconds"]
-        no_pushdown = results[1]["median_seconds"]
-        pushdown = results[2]["median_seconds"]
-        print("\nRelative speedup (vs. no-FDW baseline):")
-        print(f"- FDW without pushdown: {no_pushdown / no_fdw:.2f}x baseline")
-        print(f"- FDW with pushdown: {pushdown / no_fdw:.2f}x baseline")
+    try:
+        source = _PsycopgAdapter(remote_conn)
+        try:
+            postgis = source.execute_query("SELECT 1 FROM pg_extension WHERE extname = 'postgis';")
+            if not postgis:
+                print("⚠ PostGIS is not installed in the source database.")
+        except Exception as exc:
+            print(f"⚠ Could not verify source PostGIS ({exc}).")
+
+        if args.list_ags:
+            try:
+                scope_col, _ = _get_table_info(source, "basedata", "buildings")
+                rows = source.execute_query(
+                    f"SELECT {scope_col}, COUNT(*) FROM basedata.buildings GROUP BY {scope_col} ORDER BY COUNT(*) DESC;"
+                )
+            except Exception as exc:
+                raise RuntimeError(f"Could not list AGS values from source basedata.buildings: {exc}") from exc
+            print("AGS values in source basedata.buildings:")
+            for ags, count in rows:
+                print(f"  {ags}: {count} buildings")
+            return
+
+        all_results = []
+        run_id = uuid.uuid4().hex[:8]
+        with infdb.connect() as db:
+            for remote_schema, preferred_relation, local_schema in schema_targets:
+                try:
+                    if args.relation:
+                        schema, relation = _parse_relation_name(args.relation)
+                    else:
+                        schema, relation, _, _ = _find_spatial_table(source, preferred_relation=preferred_relation, schemas=(remote_schema,))
+                except Exception as exc:
+                    print(f"⚠ No usable spatial table found in schema '{remote_schema}' ({exc}); skipping.")
+                    continue
+
+                source_table = f"{_quote_identifier(schema)}.{_quote_identifier(relation)}"
+                source_scope_col, source_geom_col = _get_table_info(source, schema, relation)
+                if args.ags:
+                    ags_to_benchmark = args.ags
+                else:
+                    rows = source.execute_query(
+                        f"SELECT {source_scope_col}, COUNT(*) FROM {source_table} "
+                        f"GROUP BY {source_scope_col} ORDER BY COUNT(*) DESC LIMIT 1;"
+                    )
+                    if not rows:
+                        print(f"⚠ No AGS values found in {schema}.{relation}; skipping.")
+                        continue
+                    ags_to_benchmark = rows[0][0]
+                    print(f"ℹ Using AGS {ags_to_benchmark} ({rows[0][1]} rows in source {schema}.{relation}).")
+
+                schema_results = []
+                source_result = benchmark_case(source, f"source_direct::{remote_schema}", source_table, source_scope_col, source_geom_col, ags_to_benchmark, args.runs, args.warmup)
+                schema_results.append(source_result)
+
+                # Unique server names also ensure a previous run's stale host/port
+                # options cannot silently route this run to a different database.
+                no_pushdown_server = f"fdw_no_{remote_schema}_{run_id}"
+                pushdown_server = f"fdw_yes_{remote_schema}_{run_id}"
+                # Keep benchmark imports isolated from configured application schemas.
+                no_pushdown_schema = f"bench_no_{remote_schema}_{run_id}"
+                pushdown_schema = f"bench_yes_{remote_schema}_{run_id}"
+                fdw_available = False
+                try:
+                    _ensure_fdw_server(db, no_pushdown_server, remote_host, remote_port, remote_db, remote_user, remote_password, enable_pushdown=False)
+                    _import_fdw_schema(db, no_pushdown_server, remote_schema, no_pushdown_schema)
+                    no_pushdown_table = f"{_quote_identifier(no_pushdown_schema)}.{_quote_identifier(relation)}"
+                    remote_scope_col, remote_geom_col = _get_table_info(db, no_pushdown_schema, relation)
+                    _print_remote_plan(db, f"fdw_no_pushdown::{remote_schema}", no_pushdown_table, remote_scope_col, remote_geom_col, ags_to_benchmark)
+                    no_pushdown_result = benchmark_case(db, f"fdw_no_pushdown::{remote_schema}", no_pushdown_table, remote_scope_col, remote_geom_col, ags_to_benchmark, args.runs, args.warmup)
+                    schema_results.append(no_pushdown_result)
+                    fdw_available = True
+                except Exception as e:
+                    print(f"⚠ FDW without pushdown not available for schema '{remote_schema}' ({e}); skipping.")
+
+                if fdw_available:
+                    pushdown_supported = _ensure_fdw_server(db, pushdown_server, remote_host, remote_port, remote_db, remote_user, remote_password, enable_pushdown=True)
+                    if not pushdown_supported:
+                        print(f"ℹ FDW pushdown is unsupported on this server; skipping pushdown benchmark for schema '{remote_schema}'.")
+                        fdw_available = False
+                    else:
+                        try:
+                            # IMPORT FOREIGN SCHEMA records the server on each foreign table.
+                            # A foreign table imported through the no-pushdown server cannot
+                            # test the pushdown server's extensions option.
+                            _import_fdw_schema(db, pushdown_server, remote_schema, pushdown_schema)
+                            pushdown_table = f"{_quote_identifier(pushdown_schema)}.{_quote_identifier(relation)}"
+                            pushdown_scope_col, pushdown_geom_col = _get_table_info(db, pushdown_schema, relation)
+                            _print_remote_plan(db, f"fdw_pushdown::{remote_schema}", pushdown_table, pushdown_scope_col, pushdown_geom_col, ags_to_benchmark)
+                            pushdown_result = benchmark_case(db, f"fdw_pushdown::{remote_schema}", pushdown_table, pushdown_scope_col, pushdown_geom_col, ags_to_benchmark, args.runs, args.warmup)
+                            schema_results.append(pushdown_result)
+                        except Exception as e:
+                            print(f"⚠ FDW with pushdown not available for schema '{remote_schema}' ({e}); skipping.")
+                else:
+                    print(f"ℹ Skipping FDW with pushdown for schema '{remote_schema}' since FDW without pushdown is unavailable.")
+
+                print(f"\nSchema: {remote_schema}; relation: {relation}; AGS: {ags_to_benchmark}; runs={args.runs}")
+                for item in schema_results:
+                    print(
+                        f"- {item['label']}: median={item['median_seconds']:.4f}s, "
+                        f"samples={item['samples_seconds']}, count={item['count']}"
+                    )
+                all_results.extend(schema_results)
+
+        print("\n=== Overall summary ===")
+        if all_results:
+            for item in all_results:
+                print(f"{item['label']} | {item['table']} | median={item['median_seconds']:.4f}s | count={item['count']}")
+
+            if len(all_results) >= 3:
+                source_direct = [r for r in all_results if r["label"].startswith("source_direct")][:1]
+                no_pushdown = [r for r in all_results if "fdw_no_pushdown" in r["label"]][:1]
+                pushdown = [r for r in all_results if "fdw_pushdown" in r["label"]][:1]
+                if source_direct and no_pushdown and pushdown:
+                    baseline = source_direct[0]["median_seconds"]
+                    print("\nFDW / direct source runtime (same data, includes an extra database hop):")
+                    print(f"- FDW without pushdown: {no_pushdown[0]['median_seconds'] / baseline:.2f}x direct-source runtime")
+                    print(f"- FDW with pushdown: {pushdown[0]['median_seconds'] / baseline:.2f}x direct-source runtime")
+    finally:
+        remote_conn.close()
 
 
 if __name__ == "__main__":
