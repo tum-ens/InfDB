@@ -40,6 +40,33 @@ def test_local_only_coverage():
     assert plan['mode'] in ('single', 'combined')
     assert plan['per_ags']['1001'] == 'opendata'
 
+def test_building_local_and_fdw_coverage():
+    coverage = {
+        ('opendata', 'buildings'): {'1001'},
+        ('opendata_fdw', 'buildings'): {'1002', '1003'},
+    }
+    db = DummyDBClient(coverage)
+    plan = resolve_providers('buildings', {'ags': ['1001', '1002']}, ['opendata', 'opendata_fdw'], db)
+    assert plan['mode'] == 'combined'
+    assert plan['per_ags']['1001'] == 'opendata'
+    assert plan['per_ags']['1002'] == 'opendata_fdw'
+
+def test_building_local_and_fdw_coverage_config():
+    coverage = {
+        ("basedata", "buildings"): {"LOCAL_ONLY_AGS", "OVERLAPPING_AGS"},
+        ("basedata_fdw", "buildings"): {"FDW_ONLY_AGS", "OVERLAPPING_AGS"},
+    }
+    db = DummyDBClient(coverage)
+    plan = resolve_providers(
+        "buildings",
+        {"ags": ["LOCAL_ONLY_AGS", "FDW_ONLY_AGS", "OVERLAPPING_AGS"]},
+        ["basedata", "basedata_fdw"],
+        db,
+    )
+    assert plan["per_ags"]["LOCAL_ONLY_AGS"] == "basedata"
+    assert plan["per_ags"]["FDW_ONLY_AGS"] == "basedata_fdw"
+    assert plan["per_ags"]["OVERLAPPING_AGS"] == "basedata"
+    assert plan["mode"] == "combined"
 
 def test_fdw_only_coverage():
     coverage = {('opendata_fdw', 'buildings'): {'2001', '2002'}}
