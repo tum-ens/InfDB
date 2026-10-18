@@ -1,9 +1,11 @@
 """
 Foreign Data Wrapper (FDW) setup module for InfDB.
 
-This module sets up PostgreSQL Foreign Data Wrapper to access the central
-opendata schema from a remote InfDB instance without duplicating data.
+This module sets up PostgreSQL Foreign Data Wrapper to access selected
+schemas from a remote InfDB instance without duplicating data.
 """
+
+from typing import Any, Dict, List, Tuple
 
 from pyinfdb import InfDB
 
@@ -23,6 +25,31 @@ SERVER_NAME = "infdb_central_server"
 def _quote_identifier(identifier: str) -> str:
     """Quote a PostgreSQL identifier."""
     return '"' + str(identifier).replace('"', '""') + '"'
+
+
+def _get_fdw_schema_mappings(fdw_config: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """Return a list of (foreign_schema, local_schema) tuples.
+
+    Supports both the legacy single-schema format and the expanded multi-schema
+    format used for opendata, basedata, and citydb access.
+    """
+    if "schemas" in fdw_config:
+        schemas = fdw_config["schemas"]
+        if not isinstance(schemas, list):
+            raise TypeError("FDW 'schemas' must be a list of schema mappings.")
+        mappings: List[Tuple[str, str]] = []
+        for schema in schemas:
+            if "foreign_schema" not in schema or "local_schema" not in schema:
+                raise KeyError("Each FDW schema entry must define 'foreign_schema' and 'local_schema'.")
+            mappings.append((schema["foreign_schema"], schema["local_schema"]))
+        return mappings
+
+    foreign_schema = fdw_config.get("foreign_schema")
+    local_schema = fdw_config.get("local_schema")
+    if foreign_schema and local_schema:
+        return [(foreign_schema, local_schema)]
+
+    raise KeyError("FDW configuration must include either a single 'foreign_schema'/'local_schema' or a 'schemas' list.")
 
 
 def setup_fdw(infdb: InfDB) -> None:
@@ -47,13 +74,13 @@ def setup_fdw(infdb: InfDB) -> None:
     central_db = fdw_config["central_db"]["db"]
     central_user = fdw_config["central_db"]["user"]
     central_password = fdw_config["central_db"]["password"]
-    foreign_schema = fdw_config["foreign_schema"]
-    local_schema = fdw_config["local_schema"]
     read_only = fdw_config.get("read_only", True)
+    schema_mappings = _get_fdw_schema_mappings(fdw_config)
 
-    log.info(f"Setting up FDW to access '{foreign_schema}' schema from central InfDB instance")
+    log.info("Setting up FDW to access remote InfDB schemas")
     log.info(f"Central DB: {central_host}:{central_port}/{central_db}")
     log.info(f"FDW read-only mode: {read_only}")
+    log.info(f"Remote schemas to map: {[remote for remote, _ in schema_mappings]}")
 
     # Connect to local database
     with infdb.connect() as db:
@@ -102,53 +129,58 @@ def setup_fdw(infdb: InfDB) -> None:
             """
             db.execute_query(create_mapping_sql)
 
-            # 4. Drop and recreate foreign schema (ensures clean import)
-            log.info(f"Preparing foreign schema '{local_schema}' mapping to remote '{foreign_schema}'...")
-            db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
-            db.execute_query(f"CREATE SCHEMA {_quote_identifier(local_schema)};")
+            # 4. Drop and recreate each mapped local schema
+            for foreign_schema, local_schema in schema_mappings:
+                log.info(f"Preparing foreign schema '{local_schema}' mapping to remote '{foreign_schema}'...")
+                db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
+                db.execute_query(f"CREATE SCHEMA {_quote_identifier(local_schema)};")
 
-            # 5. Import the remote schema into the local FDW provider schema
-            log.info(f"Importing foreign schema '{foreign_schema}' into local schema '{local_schema}'...")
-            import_schema_sql = f"""
-                IMPORT FOREIGN SCHEMA {_quote_identifier(foreign_schema)}
-                FROM SERVER {_quote_identifier(server_name)}
-                INTO {_quote_identifier(local_schema)};
-            """
-            try:
-                db.execute_query(import_schema_sql)
-            except Exception as import_err:
-                # If the remote schema does not exist on the central server,
-                # IMPORT FOREIGN SCHEMA will raise an FDW schema-not-found error.
-                # Handle that case specially so the import process can continue
-                # in local-only setups. Re-raise other unexpected errors.
-                if isinstance(import_err, FdwSchemaNotFound) or import_err.__class__.__name__ == 'FdwSchemaNotFound':
-                    log.warning(f"Remote schema '{foreign_schema}' not found on central server; skipping FDW import.")
-                    # Clean up what we created so far and return without raising
-                    try:
-                        db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
-                        db.execute_query(f"DROP USER MAPPING IF EXISTS FOR CURRENT_USER SERVER {server_name};")
-                        db.execute_query(f"DROP SERVER IF EXISTS {server_name};")
-                        log.info("Cleaned up partial FDW setup after missing remote schema")
-                    except Exception as cleanup_err:
-                        log.error(f"Cleanup after missing remote schema failed: {str(cleanup_err)}")
-                    return
-                raise import_err
+                # 5. Import the remote schema into the local FDW provider schema
+                log.info(f"Importing foreign schema '{foreign_schema}' into local schema '{local_schema}'...")
+                import_schema_sql = f"""
+                    IMPORT FOREIGN SCHEMA {_quote_identifier(foreign_schema)}
+                    FROM SERVER {_quote_identifier(server_name)}
+                    INTO {_quote_identifier(local_schema)};
+                """
+                try:
+                    db.execute_query(import_schema_sql)
+                except Exception as import_err:
+                    # If the remote schema does not exist on the central server,
+                    # IMPORT FOREIGN SCHEMA will raise an FDW schema-not-found error.
+                    # Handle that case specially so the import process can continue
+                    # in local-only setups. Re-raise other unexpected errors.
+                    if isinstance(import_err, FdwSchemaNotFound) or import_err.__class__.__name__ == 'FdwSchemaNotFound':
+                        log.warning(f"Remote schema '{foreign_schema}' not found on central server; skipping FDW import.")
+                        # Clean up what we created so far and return without raising
+                        try:
+                            db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
+                            db.execute_query(f"DROP USER MAPPING IF EXISTS FOR CURRENT_USER SERVER {server_name};")
+                            db.execute_query(f"DROP SERVER IF EXISTS {server_name};")
+                            log.info("Cleaned up partial FDW setup after missing remote schema")
+                        except Exception as cleanup_err:
+                            log.error(f"Cleanup after missing remote schema failed: {str(cleanup_err)}")
+                        return
+                    raise import_err
+                # 6. Grant permissions on the provider schema
+                log.info("Granting permissions on foreign schema...")
+                privileges = "SELECT" if read_only else "ALL PRIVILEGES"
+                grant_sql = f"""
+                    GRANT USAGE ON SCHEMA {_quote_identifier(local_schema)} TO PUBLIC;
+                    GRANT {privileges} ON ALL TABLES IN SCHEMA {_quote_identifier(local_schema)} TO PUBLIC;
+                """
+                db.execute_query(grant_sql)
 
-            # 6. Grant permissions on the provider schema
-            log.info("Granting permissions on foreign schema...")
-            privileges = "SELECT" if read_only else "ALL PRIVILEGES"
-            grant_sql = f"""
-                GRANT USAGE ON SCHEMA {_quote_identifier(local_schema)} TO PUBLIC;
-                GRANT {privileges} ON ALL TABLES IN SCHEMA {_quote_identifier(local_schema)} TO PUBLIC;
-            """
-            db.execute_query(grant_sql)
+                log.info(f"You can now access the central {foreign_schema} schema via: {local_schema}.table_name")
 
             log.info("FDW setup completed successfully!")
+            log.info("Example: SELECT * FROM opendata_fdw.buildings;")
+
         except Exception as e:
             log.error(f"FDW setup failed: {str(e)}")
             # Clean up on failure
             try:
-                db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
+                for _, local_schema in schema_mappings:
+                    db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
                 db.execute_query(f"DROP USER MAPPING IF EXISTS FOR CURRENT_USER SERVER {server_name};")
                 db.execute_query(f"DROP SERVER IF EXISTS {server_name};")
                 log.info("Cleaned up failed FDW setup")

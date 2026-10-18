@@ -49,8 +49,16 @@ infdb-import:
             db: "infdb"  # Central InfDB database name
             user: "infdb_user"  # Central InfDB user
             password: "infdb"  # Central InfDB password
-        foreign_schema: "opendata"  # Schema to import via FDW
-        local_schema: "opendata_fdw"  # Local schema name for FDW mapping
+        # Legacy single-schema format still works, but multi-schema mappings allow
+        # access to several remote schemas (e.g. opendata, basedata, citydb) from a
+        # single local FDW setup.
+        schemas:
+            - foreign_schema: "opendata"
+              local_schema: "opendata_fdw"
+            - foreign_schema: "basedata"
+              local_schema: "basedata_fdw"
+            - foreign_schema: "citydb"
+              local_schema: "citydb_fdw"
         read_only: true # default is True - set to False to allow write access to foreign tables (not recommended for production)
     sources:
         package:
