@@ -99,6 +99,7 @@ nav:
       - Usage: tools/infdb-basedata-ways/usage.md
       - Architecture: tools/infdb-basedata-ways/architecture.md
       - Data Pipeline: tools/infdb-basedata-ways/data-pipeline.md
+      - Data Quality Checks: tools/infdb-basedata-ways/data-quality-checks.md
     - infdb-basedata-buildings: 
       - tools/infdb-basedata-buildings/index.md
       - Usage: tools/infdb-basedata-buildings/usage.md

@@ -8,6 +8,8 @@ import os
 
 from pyinfdb import InfDB
 
+from checks.run_checks import run_checks
+
 def _sql_quote(s: str) -> str:
     # SQL single-quote escaping
     return "'" + str(s).replace("'", "''") + "'"
@@ -111,7 +113,12 @@ def main():
 
         log.info("Running SQL scripts ...")
         SQL_DIR = os.path.join("sql")
-        infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)
+        db = infdb.connect()
+        db.execute_sql_files(SQL_DIR, format_params=format_params)
+
+        # Run read-only data-quality checks for this AGS and log the outcome.
+        # These do not modify the database and never abort the pipeline.
+        run_checks(db, format_params, log)
 
         # ===========================================================
         # Demonstrate database querying - remove or comment out if not needed
