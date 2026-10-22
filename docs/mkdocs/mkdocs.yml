@@ -125,6 +125,7 @@ nav:
     - Documentation: development/documentation.md
     - Code of Conduct: development/code-of-conduct.md
     - Tips & Tricks: development/tips-and-tricks.md
+    - FDW Munich Experiment: development/fdw-munich-experiment.md
 
 
 markdown_extensions:
