@@ -1,11 +1,19 @@
 # FDW pushdown benchmark
 
+For a complete no-copy Munich experiment, including provider coverage metadata
+and metadata-routed queries, see
+[the Munich FDW experiment guide](../docs/mkdocs/docs/development/fdw-munich-experiment.md).
+
 `fdw_pushdown_benchmark.py` compares the same municipality-scoped spatial
 `COUNT(*)` query in three modes without copying the source table into InfDB:
 
 - Direct query to the existing source database
 - Foreign table without PostGIS pushdown
 - Foreign table with PostGIS pushdown
+
+Use `--skip-no-pushdown` when geometry transfer makes the no-pushdown case too
+slow; direct and pushdown modes are still measured independently. Repeat
+`--relation` to benchmark several spatial relations in one run.
 
 It reports each mode's median runtime, individual samples, and row count. The
 query applies `ST_DWithin(geom, ST_Centroid(geom), 1)` and filters by AGS; it is
@@ -66,14 +74,23 @@ Available arguments:
 | `--ags AGS` | Municipality to benchmark. If omitted, the script selects the AGS with the most rows in each selected source relation. |
 | `--runs N` | Repetitions per mode; defaults to `3`. |
 | `--warmup N` | Unmeasured warm-up queries per mode; defaults to `1`. |
-| `--relation SCHEMA.TABLE` | Spatial relation to benchmark. If omitted, the script searches `basedata` and `opendata` for a supported buildings/ways table. |
+| `--relation SCHEMA.TABLE` | Spatial relation to benchmark. Repeat this option for multiple relations. If omitted, the script searches configured schemas for relations with a supported municipality key and geometry column. |
 | `--direct-host HOST` | Host for the direct-source baseline; defaults to `localhost` when the FDW host is `host.docker.internal`. |
+| `--skip-no-pushdown` | Skip the geometry-heavy FDW case and run only the direct-source and PostGIS-pushdown cases. |
 | `--list-ags` | List AGS codes and building counts from `basedata.buildings`, then exit. |
 
-The source relation must have a municipality key (`gemeindeschluessel` or
+Each source relation must have a municipality key (`gemeindeschluessel` or
 `ags`) and a geometry column (`geom` or `geometry`). The corresponding foreign
 relation is imported from that same source, so no local copy of the data is
-required.
+required. For example:
+
+```bash
+uv run python scripts/fdw_pushdown_benchmark.py \
+  --ags 09185149 \
+  --relation basedata.buildings \
+  --relation basedata.roads \
+  --skip-no-pushdown
+```
 
 ## Important: database changes
 
@@ -102,6 +119,20 @@ The script also prints each FDW plan's `Remote SQL`. The pushdown plan should
 contain `ST_DWithin` and `ST_Centroid`; the no-pushdown plan should leave those
 expressions out of the remote SQL. This verifies that the measured foreign
 table was imported through the intended FDW server.
+
+## Reducing network overhead
+
+FDW adds a database hop. For the largest improvement, run the InfDB PostgreSQL
+destination in the same host, region, or private network as the source. If the
+application is remote, place the application, InfDB, and source on the same
+private network rather than routing through a laptop or public internet path.
+Use PostGIS pushdown for geometry predicates so only the aggregate result crosses
+the network. The no-pushdown mode deliberately transfers geometries and is useful
+as a comparison, but it is not a good production query path. A B-tree index on
+the municipality column can reduce the remote row set; inspect the source
+`EXPLAIN (ANALYZE, BUFFERS)` plan to confirm that it is used. Connection pooling
+can reduce connection setup costs, but it will not remove the per-query network
+latency.
 
 ## Provider resolver smoke test
 

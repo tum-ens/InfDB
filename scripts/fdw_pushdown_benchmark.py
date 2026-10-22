@@ -76,7 +76,6 @@ def _find_spatial_table(db, preferred_relation: str | None = None, schemas: Iter
             FROM information_schema.columns
             WHERE table_schema = %s
               AND column_name IN ('geom', 'geometry')
-              AND table_name IN ('buildings', 'building', 'ways', 'way')
             GROUP BY table_name
             ORDER BY table_name;
             """,
@@ -212,10 +211,13 @@ def _print_remote_plan(db, label: str, table_name: str, scope_col: str, geom_col
         print(f"  {line}")
 
 
-def _schema_targets_from_config(fdw_cfg: dict, preferred_relation: str | None = None) -> list[tuple[str, str | None, str | None]]:
-    if preferred_relation:
-        schema, relation = _parse_relation_name(preferred_relation)
-        return [(schema, relation, schema)]
+def _schema_targets_from_config(fdw_cfg: dict, preferred_relations: list[str] | None = None) -> list[tuple[str, str | None, str | None]]:
+    if preferred_relations:
+        targets = []
+        for preferred_relation in preferred_relations:
+            schema, relation = _parse_relation_name(preferred_relation)
+            targets.append((schema, relation, schema))
+        return targets
 
     schema_entries = fdw_cfg.get("schemas") if isinstance(fdw_cfg, dict) and isinstance(fdw_cfg.get("schemas"), list) else []
     if schema_entries:
@@ -244,7 +246,17 @@ def main() -> None:
     parser.add_argument("--ags", default=None, help="Municipality AGS to benchmark (default: auto-detect from source database)")
     parser.add_argument("--runs", type=int, default=3, help="Number of repeats per benchmark (default: 3)")
     parser.add_argument("--warmup", type=int, default=1, help="Unmeasured warm-up queries per mode (default: 1)")
-    parser.add_argument("--relation", default=None, help="Optional schema-qualified relation, e.g. basedata.buildings")
+    parser.add_argument(
+        "--relation",
+        action="append",
+        default=None,
+        help="Schema-qualified relation to benchmark; repeat for multiple relations, e.g. --relation basedata.buildings --relation basedata.roads",
+    )
+    parser.add_argument(
+        "--skip-no-pushdown",
+        action="store_true",
+        help="Skip the FDW benchmark without PostGIS pushdown and run only direct plus pushdown modes",
+    )
     parser.add_argument("--direct-host", default=None, help="Host used by this script for direct-source queries (defaults to localhost for host.docker.internal)")
     parser.add_argument("--list-ags", action="store_true", help="List available AGS codes and exit")
     args = parser.parse_args()
@@ -308,16 +320,20 @@ def main() -> None:
         with infdb.connect() as db:
             for remote_schema, preferred_relation, local_schema in schema_targets:
                 try:
-                    if args.relation:
-                        schema, relation = _parse_relation_name(args.relation)
+                    if preferred_relation:
+                        schema, relation = remote_schema, preferred_relation
                     else:
-                        schema, relation, _, _ = _find_spatial_table(source, preferred_relation=preferred_relation, schemas=(remote_schema,))
+                        schema, relation, _, _ = _find_spatial_table(source, schemas=(remote_schema,))
                 except Exception as exc:
                     print(f"⚠ No usable spatial table found in schema '{remote_schema}' ({exc}); skipping.")
                     continue
 
                 source_table = f"{_quote_identifier(schema)}.{_quote_identifier(relation)}"
-                source_scope_col, source_geom_col = _get_table_info(source, schema, relation)
+                try:
+                    source_scope_col, source_geom_col = _get_table_info(source, schema, relation)
+                except ValueError as exc:
+                    print(f"⚠ Skipping {schema}.{relation}: {exc}")
+                    continue
                 if args.ags:
                     ags_to_benchmark = args.ags
                 else:
@@ -331,8 +347,30 @@ def main() -> None:
                     ags_to_benchmark = rows[0][0]
                     print(f"ℹ Using AGS {ags_to_benchmark} ({rows[0][1]} rows in source {schema}.{relation}).")
 
+                source_scope_count = source.execute_query(
+                    f"SELECT COUNT(*) FROM {source_table} WHERE {source_scope_col}::text = %s;",
+                    (str(ags_to_benchmark),),
+                )[0][0]
+                if not source_scope_count:
+                    similar_codes = source.execute_query(
+                        f"""SELECT {source_scope_col}::text, COUNT(*)
+                            FROM {source_table}
+                            WHERE {source_scope_col}::text LIKE %s
+                            GROUP BY {source_scope_col}
+                            ORDER BY COUNT(*) DESC
+                            LIMIT 10;""",
+                        (f"%{ags_to_benchmark}%",),
+                    )
+                    suggestion = "; ".join(f"{code} ({count} rows)" for code, count in similar_codes)
+                    details = f" Similar stored codes: {suggestion}." if suggestion else " No similar stored codes were found."
+                    raise ValueError(
+                        f"AGS {ags_to_benchmark!r} has no rows in source {schema}.{relation}. "
+                        f"Check the exact value with --list-ags or query the source database.{details}"
+                    )
+
                 schema_results = []
-                source_result = benchmark_case(source, f"source_direct::{remote_schema}", source_table, source_scope_col, source_geom_col, ags_to_benchmark, args.runs, args.warmup)
+                relation_label = f"{remote_schema}.{relation}"
+                source_result = benchmark_case(source, f"source_direct::{relation_label}", source_table, source_scope_col, source_geom_col, ags_to_benchmark, args.runs, args.warmup)
                 schema_results.append(source_result)
 
                 # Unique server names also ensure a previous run's stale host/port
@@ -342,39 +380,36 @@ def main() -> None:
                 # Keep benchmark imports isolated from configured application schemas.
                 no_pushdown_schema = f"bench_no_{remote_schema}_{run_id}"
                 pushdown_schema = f"bench_yes_{remote_schema}_{run_id}"
-                fdw_available = False
-                try:
-                    _ensure_fdw_server(db, no_pushdown_server, remote_host, remote_port, remote_db, remote_user, remote_password, enable_pushdown=False)
-                    _import_fdw_schema(db, no_pushdown_server, remote_schema, no_pushdown_schema)
-                    no_pushdown_table = f"{_quote_identifier(no_pushdown_schema)}.{_quote_identifier(relation)}"
-                    remote_scope_col, remote_geom_col = _get_table_info(db, no_pushdown_schema, relation)
-                    _print_remote_plan(db, f"fdw_no_pushdown::{remote_schema}", no_pushdown_table, remote_scope_col, remote_geom_col, ags_to_benchmark)
-                    no_pushdown_result = benchmark_case(db, f"fdw_no_pushdown::{remote_schema}", no_pushdown_table, remote_scope_col, remote_geom_col, ags_to_benchmark, args.runs, args.warmup)
-                    schema_results.append(no_pushdown_result)
-                    fdw_available = True
-                except Exception as e:
-                    print(f"⚠ FDW without pushdown not available for schema '{remote_schema}' ({e}); skipping.")
-
-                if fdw_available:
-                    pushdown_supported = _ensure_fdw_server(db, pushdown_server, remote_host, remote_port, remote_db, remote_user, remote_password, enable_pushdown=True)
-                    if not pushdown_supported:
-                        print(f"ℹ FDW pushdown is unsupported on this server; skipping pushdown benchmark for schema '{remote_schema}'.")
-                        fdw_available = False
-                    else:
-                        try:
-                            # IMPORT FOREIGN SCHEMA records the server on each foreign table.
-                            # A foreign table imported through the no-pushdown server cannot
-                            # test the pushdown server's extensions option.
-                            _import_fdw_schema(db, pushdown_server, remote_schema, pushdown_schema)
-                            pushdown_table = f"{_quote_identifier(pushdown_schema)}.{_quote_identifier(relation)}"
-                            pushdown_scope_col, pushdown_geom_col = _get_table_info(db, pushdown_schema, relation)
-                            _print_remote_plan(db, f"fdw_pushdown::{remote_schema}", pushdown_table, pushdown_scope_col, pushdown_geom_col, ags_to_benchmark)
-                            pushdown_result = benchmark_case(db, f"fdw_pushdown::{remote_schema}", pushdown_table, pushdown_scope_col, pushdown_geom_col, ags_to_benchmark, args.runs, args.warmup)
-                            schema_results.append(pushdown_result)
-                        except Exception as e:
-                            print(f"⚠ FDW with pushdown not available for schema '{remote_schema}' ({e}); skipping.")
+                if args.skip_no_pushdown:
+                    print("ℹ Skipping FDW without pushdown (--skip-no-pushdown).")
                 else:
-                    print(f"ℹ Skipping FDW with pushdown for schema '{remote_schema}' since FDW without pushdown is unavailable.")
+                    try:
+                        _ensure_fdw_server(db, no_pushdown_server, remote_host, remote_port, remote_db, remote_user, remote_password, enable_pushdown=False)
+                        _import_fdw_schema(db, no_pushdown_server, remote_schema, no_pushdown_schema)
+                        no_pushdown_table = f"{_quote_identifier(no_pushdown_schema)}.{_quote_identifier(relation)}"
+                        remote_scope_col, remote_geom_col = _get_table_info(db, no_pushdown_schema, relation)
+                        _print_remote_plan(db, f"fdw_no_pushdown::{relation_label}", no_pushdown_table, remote_scope_col, remote_geom_col, ags_to_benchmark)
+                        no_pushdown_result = benchmark_case(db, f"fdw_no_pushdown::{relation_label}", no_pushdown_table, remote_scope_col, remote_geom_col, ags_to_benchmark, args.runs, args.warmup)
+                        schema_results.append(no_pushdown_result)
+                    except Exception as e:
+                        print(f"⚠ FDW without pushdown not available for schema '{remote_schema}' ({e}); skipping.")
+
+                # Pushdown is independent of the no-pushdown case. This allows
+                # a pushdown-only run when geometry transfer is prohibitively slow.
+                pushdown_supported = _ensure_fdw_server(db, pushdown_server, remote_host, remote_port, remote_db, remote_user, remote_password, enable_pushdown=True)
+                if not pushdown_supported:
+                    print(f"ℹ FDW pushdown is unsupported on this server; skipping pushdown benchmark for schema '{remote_schema}'.")
+                else:
+                    try:
+                        # Import through this server so its extensions option is tested.
+                        _import_fdw_schema(db, pushdown_server, remote_schema, pushdown_schema)
+                        pushdown_table = f"{_quote_identifier(pushdown_schema)}.{_quote_identifier(relation)}"
+                        pushdown_scope_col, pushdown_geom_col = _get_table_info(db, pushdown_schema, relation)
+                        _print_remote_plan(db, f"fdw_pushdown::{relation_label}", pushdown_table, pushdown_scope_col, pushdown_geom_col, ags_to_benchmark)
+                        pushdown_result = benchmark_case(db, f"fdw_pushdown::{relation_label}", pushdown_table, pushdown_scope_col, pushdown_geom_col, ags_to_benchmark, args.runs, args.warmup)
+                        schema_results.append(pushdown_result)
+                    except Exception as e:
+                        print(f"⚠ FDW with pushdown not available for schema '{remote_schema}' ({e}); skipping.")
 
                 print(f"\nSchema: {remote_schema}; relation: {relation}; AGS: {ags_to_benchmark}; runs={args.runs}")
                 for item in schema_results:
@@ -389,15 +424,31 @@ def main() -> None:
             for item in all_results:
                 print(f"{item['label']} | {item['table']} | median={item['median_seconds']:.4f}s | count={item['count']}")
 
-            if len(all_results) >= 3:
-                source_direct = [r for r in all_results if r["label"].startswith("source_direct")][:1]
-                no_pushdown = [r for r in all_results if "fdw_no_pushdown" in r["label"]][:1]
-                pushdown = [r for r in all_results if "fdw_pushdown" in r["label"]][:1]
-                if source_direct and no_pushdown and pushdown:
-                    baseline = source_direct[0]["median_seconds"]
-                    print("\nFDW / direct source runtime (same data, includes an extra database hop):")
-                    print(f"- FDW without pushdown: {no_pushdown[0]['median_seconds'] / baseline:.2f}x direct-source runtime")
-                    print(f"- FDW with pushdown: {pushdown[0]['median_seconds'] / baseline:.2f}x direct-source runtime")
+            source_by_relation = {
+                item["label"].split("::", 1)[1]: item
+                for item in all_results
+                if item["label"].startswith("source_direct::")
+            }
+            no_by_relation = {
+                item["label"].split("::", 1)[1]: item
+                for item in all_results
+                if item["label"].startswith("fdw_no_pushdown::")
+            }
+            push_by_relation = {
+                item["label"].split("::", 1)[1]: item
+                for item in all_results
+                if item["label"].startswith("fdw_pushdown::")
+            }
+            comparable = sorted(set(source_by_relation) & (set(no_by_relation) | set(push_by_relation)))
+            if comparable:
+                print("\nFDW / direct source runtime (same data, includes an extra database hop):")
+                for relation_label in comparable:
+                    baseline = source_by_relation[relation_label]["median_seconds"]
+                    print(f"{relation_label}:")
+                    if relation_label in no_by_relation:
+                        print(f"- FDW without pushdown: {no_by_relation[relation_label]['median_seconds'] / baseline:.2f}x direct-source runtime")
+                    if relation_label in push_by_relation:
+                        print(f"- FDW with pushdown: {push_by_relation[relation_label]['median_seconds'] / baseline:.2f}x direct-source runtime")
     finally:
         remote_conn.close()
 
