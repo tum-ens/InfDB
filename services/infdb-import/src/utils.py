@@ -545,10 +545,10 @@ def download_aria2c_many(
     max_connection_per_server: int = 8,
     continue_download: bool = True,
     quiet: bool = True,
-) -> None:
+) -> int:
     """Downloads many URLs using aria2c in one shot (-i input_file).
 
-    Much faster than calling aria2c once per file.
+    Much faster than calling aria2c once per file. Returns the aria2c exit code.
     """
     if not urls:
         return
@@ -566,7 +566,20 @@ def download_aria2c_many(
     cmd_parts: list[str] = ["aria2c", "--auto-save-interval=5", "--always-resume=false", "--auto-file-renaming=false", "--allow-overwrite=false"]
 
     if continue_download:
-        cmd_parts.append("-c")
+        # Plain -c treats an older local file as a partial download and appends the
+        # server's tail to it (corrupted hybrid) or saves the new version as X.1.gml.
+        # Instead, re-download a file only when the server copy changed:
+        #   --remote-time     sets the local mtime to the server's Last-Modified
+        #   --conditional-get sends If-Modified-Since (304 -> skipped, 200 -> replaced)
+        # Interrupted downloads still resume through aria2's .aria2 control file.
+        cmd_parts.extend(
+            [
+                "--conditional-get=true",
+                "--remote-time=true",
+                "--allow-overwrite=true",
+                "--auto-file-renaming=false",
+            ]
+        )
     cmd_parts.extend(["-x", str(connections), "-s", str(max_connection_per_server)])
 
     if quiet:
@@ -574,9 +587,9 @@ def download_aria2c_many(
 
     cmd_parts.extend(["-d", str(output_dir), "-i", str(url_file)])
 
-    return_code = do_cmd(infdb, cmd_parts)
-    if return_code != 0:
-        raise RuntimeError(f"aria2c download failed with return code {return_code}")
+    # Non-zero is expected when some tiles do not exist on the server (e.g. grid cells
+    # without data), so it is returned instead of raised. do_cmd already logs it.
+    return do_cmd(infdb, cmd_parts)
 
 
 def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False) -> int:

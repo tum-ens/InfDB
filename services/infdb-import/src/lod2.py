@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 from zipfile import BadZipFile, ZipFile
+import sys
+import xml.sax
 
 from pyinfdb import InfDB
 from shapely import wkt as shapely_wkt
@@ -19,7 +21,6 @@ from shapely.geometry import box
 
 from . import utils
 from .import_state import ImportMode, ImportStage, ImportState
-
 
 LOADER_NAME = "lod2"
 CONFIG_PATH = ("../configs/config-infdb-import.yml")
@@ -47,41 +48,188 @@ def _read_json(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as stream:
         return json.load(stream)
 
+def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log) -> list[str]:
+    """Resolve current-run URLs to existing local CityGML file paths.
 
-def _fingerprint(value: Any) -> str:
-    """Hash normalized JSON for detecting selection/configuration changes."""
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    Supports:
+    - direct .gml files
+    - .zip files containing .gml files
+
+    Important:
+    This function only resolves files belonging to the current URL list.
+    It does not import every file in the shared CityGML folder.
+    """
+    local_files = []
+    missing_files = []
+
+    for url in urls:
+        filename = os.path.basename(url)
+        local_path = os.path.join(gml_path, filename)
+
+        if not os.path.isfile(local_path):
+            local_path = os.path.join(gml_path, unquote(filename)) # E.g. to interpret %20 in url as space when downloading from Geoportal Hessen
+
+        if not os.path.isfile(local_path):
+            missing_files.append(local_path)
+            continue
+
+        # An aria2 control file next to the file means the download did not finish
+        # (e.g. interrupted while replacing an older version): never import it.
+        if os.path.exists(local_path + ".aria2"):
+            log.warning("LoD2: incomplete download, skipping: %s", local_path)
+            continue
+
+        if filename.lower().endswith(".gml"):
+            local_files.append(local_path)
+            continue
+
+        if filename.lower().endswith(".zip"):
+            try:
+                # An extracted file is stamped with its zip's mtime (the server's Last-Modified,
+                # set by aria2 --remote-time). A re-released zip therefore never reuses an
+                # older extraction.
+                zip_mtime = int(os.path.getmtime(local_path))
+
+                with ZipFile(local_path, "r") as zf:
+                    gml_members = [
+                        member
+                        for member in zf.namelist()
+                        if member.lower().endswith(".gml")
+                    ]
+
+                    if not gml_members:
+                        log.warning("LoD2 ZIP contains no GML files: %s", local_path)
+                        continue
+
+                    for member in gml_members:
+                        extracted_filename = os.path.basename(member)
+
+                        if not extracted_filename:
+                            continue
+
+                        extracted_path = os.path.join(gml_path, extracted_filename)
+
+                        if not os.path.isfile(extracted_path) or int(os.path.getmtime(extracted_path)) != zip_mtime:
+                            with zf.open(member) as src, open(extracted_path, "wb") as dst:
+                                dst.write(src.read())
+                            os.utime(extracted_path, (zip_mtime, zip_mtime))
+
+                        local_files.append(extracted_path)
+
+            except BadZipFile:
+                log.warning("LoD2 invalid ZIP file: %s", local_path)
+
+            continue
+
+        log.warning("LoD2 unsupported file type: %s", local_path)
+
+    if missing_files:
+        log.warning("LoD2: %d expected files are missing after download.", len(missing_files))
+        for path in missing_files[:20]:
+            log.warning("Missing file: %s", path)
+        if len(missing_files) > 20:
+            log.warning("... and %d more missing files.", len(missing_files) - 20)
+
+    return sorted(set(local_files))
 
 
-def _remove_owned_tree(path: Path) -> None:
-    """Remove a loader directory, but never allow deletion of a filesystem root."""
-    resolved = path.resolve()
-    if resolved == Path(resolved.anchor):
-        raise ValueError(f"Refusing to remove filesystem root: {resolved}")
-    if path.exists():
-        shutil.rmtree(path)
+def _is_valid_xml(path: str) -> bool:
+    """Return True if the file is well-formed XML (streamed, so large GML files are fine)."""
+    try:
+        xml.sax.parse(path, xml.sax.ContentHandler())
+        return True
+    except Exception:
+        return False
 
 
-def _invalidate_from(
-    state: ImportState,
-    stage: ImportStage,
-    infdb: InfDB,
-    reason: str,
-) -> None:
-    """Invalidate a stage and all later stages that depend on it."""
-    stages = state.state.setdefault("stages", {})
-    changed = False
-    for candidate in STAGE_ORDER[STAGE_ORDER.index(stage) :]:
-        if stages.pop(str(candidate), None) is not None:
-            changed = True
-    if changed:
-        state.state["last_completed_stage"] = None
-        state.save()
-        infdb.get_worker_logger().warning(
-            "LoD2: invalidated state from '%s': %s", stage, reason
+def _chunk_list(items: list[str], chunk_size: int) -> list[list[str]]:
+    """Split items into fixed-size chunks."""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be > 0")
+
+    return [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
+
+
+def _import_lod2_batch(
+    batch_files: list[str],
+    tool_name: str,
+    batch_index: int,
+    total_batches: int,
+) -> list[str]:
+    """Import one batch of GML files directly with citydb. Returns the files that were not imported."""
+    try:
+        infdb = InfDB(tool_name=tool_name, config_path="../configs/config-infdb-import.yml")
+        log = infdb.get_worker_logger()
+
+        if not batch_files:
+            log.info("LoD2 batch %d/%d: empty batch, skipping.", batch_index, total_batches)
+            return []
+
+        source_cfg = [infdb.get_toolname(), "sources", "lod2"]
+        params = infdb.get_db_parameters_dict()
+        import_mode = infdb.get_config_value(source_cfg + ["import-mode"]) or "skip"
+
+        log.info(
+            "LoD2 batch %d/%d: importing %d files.",
+            batch_index,
+            total_batches,
+            len(batch_files),
         )
 
+        def run_citydb(files: list[str], mode: str) -> int:
+            return utils.do_cmd(
+                infdb,
+                [
+                    "citydb",
+                    "import",
+                    "citygml",
+                    "-H",
+                    params["host"],
+                    "-d",
+                    params["db"],
+                    "-u",
+                    params["user"],
+                    "-p",
+                    params["password"],
+                    "-P",
+                    str(params["exposed_port"]),
+                    f"--import-mode={mode}",
+                    *files,
+                ],
+            )
+
+        return_code = run_citydb(batch_files, import_mode)
+
+        if return_code != 0:
+            # citydb aborts the batch at the first unreadable file, so all files after it
+            # are not imported. Log the broken files and import the remaining ones.
+            # The batch still counts as failed.
+            bad_files = {f for f in batch_files if not _is_valid_xml(f)}
+            for f in sorted(bad_files):
+                log.error("LoD2 batch %d/%d: invalid XML, not imported: %s", batch_index, total_batches, f)
+
+            good_files = [f for f in batch_files if f not in bad_files]
+            if bad_files and good_files:
+                # import_all would duplicate the files the failed run already imported
+                return_code = run_citydb(good_files, "skip" if import_mode == "import_all" else import_mode)
+
+            if return_code != 0:
+                log.error(
+                    "LoD2 batch %d/%d failed with return code %d.",
+                    batch_index,
+                    total_batches,
+                    return_code,
+                )
+                return batch_files
+            return sorted(bad_files)
+
+        log.info("LoD2 batch %d/%d imported successfully.", batch_index, total_batches)
+        return []
+
+    except Exception:
+        if "log" in locals():
+            log.exception("LoD2 batch %d/%d failed unexpectedly.", batch_index, total_batches)
+        return batch_files
 
 def _get_config(infdb: InfDB) -> dict[str, Any]:
     """Collect loader paths, regional settings, import mode, and output names."""
@@ -119,6 +267,50 @@ def _get_config(infdb: InfDB) -> dict[str, Any]:
             infdb.get_config_value(source + ["table_name"]) or "building"
         ),
     }
+
+def _fingerprint(value: Any) -> str:
+    """Hash normalized JSON for detecting selection/configuration changes."""
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _remove_owned_tree(path: Path) -> None:
+    """Remove a loader directory, but never allow deletion of a filesystem root."""
+    resolved = path.resolve()
+    if resolved == Path(resolved.anchor):
+        raise ValueError(f"Refusing to remove filesystem root: {resolved}")
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def _invalidate_from(
+    state: ImportState,
+    stage: ImportStage,
+    infdb: InfDB,
+    reason: str,
+) -> None:
+    """Invalidate a stage and all later stages that depend on it."""
+    stages = state.state.setdefault("stages", {})
+    changed = False
+    for candidate in STAGE_ORDER[STAGE_ORDER.index(stage) :]:
+        if stages.pop(str(candidate), None) is not None:
+            changed = True
+    if changed:
+        state.state["last_completed_stage"] = None
+        state.save()
+        infdb.get_worker_logger().warning(
+            "LoD2: invalidated state from '%s': %s", stage, reason
+        )
+    not_imported = [f for failed in results for f in failed]
+    if not_imported:
+        log.error(
+            "LoD2: %d of %d files imported, %d NOT imported (check them at the data provider): %s",
+            len(gml_files) - len(not_imported),
+            len(gml_files),
+            len(not_imported),
+            ", ".join(os.path.basename(f) for f in sorted(not_imported)),
+        )
+    return not not_imported
 
 
 def _selection_signature(cfg: dict[str, Any]) -> dict[str, Any]:
