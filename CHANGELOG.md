@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scripts can detect failures. `infdb.sh import` no longer accepts `-d`, and extra `up` options (e.g.
   `--no-recreate`) apply only to the importer, not to the services it starts in the background.
 
+### Security
+- `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684
+  (`set_key`/`unset_key` could overwrite a symlink target).
+- Postal-code downloads accept only HTTP(S) URLs and use a timeout; five `psql` and raster calls pass argument lists
+  instead of using `shell=True`.
+
 ## [4.1.4] - 2026-06-09
 
 - Release archived on Zenodo: https://doi.org/10.5281/zenodo.20609117
