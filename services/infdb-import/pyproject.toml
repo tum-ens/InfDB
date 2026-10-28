@@ -22,6 +22,8 @@ dependencies = [
     "duckdb>=1.0.0",
     "marshmallow>=3.13,<4",
     "charset-normalizer",
+    "h5netcdf>=1.3",
+    "h5py>=3.11",
     "pyinfdb",
 ]
 

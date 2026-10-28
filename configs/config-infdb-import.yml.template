@@ -822,3 +822,91 @@ infdb-import:
                 - "Gebaeude_Fortschreibung_hoch"
                 - "Gebaeude_Fortschreibung_erhoeht"
 
+        pygreta:
+            # Input data of pyGRETA (https://github.com/tum-ens/pyGRETA), read from a local copy of its database
+            # folder "0_database" (set PYGRETA_DATA_DIR in .env; mounted read-only at /workspaces/pygreta-data).
+            # The datasets are cut to a box around the land area and the EEZ of 'countries' and stay in EPSG:4326 on
+            # the grid of the source files. The schema is kept across runs; only the active datasets are replaced.
+            status: not-active
+            schema: opendata_global
+            path:
+                base: "/workspaces/pygreta-data"
+            extent:
+                countries: ["DEU"]  # ISO 3166-1 alpha-3
+                buffer_cells: 2  # MERRA-2 cells (0.5° x 0.625°) added around the box
+                land: "01 Raw inputs/Maps/Countries/gadm36_0.shp"
+                eez: "01 Raw inputs/Maps/EEZ/eez_v10.shp"
+            merra2:
+                status: active
+                years: [2023]
+                path: "01 Raw inputs/Renewable energy/World {year}"
+            rasters:  # table: file; clip: false imports the whole file
+                topography_250m:
+                    file: "01 Raw inputs/Maps/Topography/Topography_250m.tif"
+                bathymetry_etopo1_250m:
+                    file: "01 Raw inputs/Maps/Bathymetry/ETOPO1_Ice_c_geotiff_250m.tif"
+                landuse_cci_250m:
+                    file: "01 Raw inputs/Maps/Landuse/CCI-250m.tif"
+                settlements_wsf2015:
+                    file: "01 Raw inputs/Maps/WSF/WSF2015_Full.tif"
+                livestock_cattle_2006:
+                    file: "01 Raw inputs/Maps/Livestock/Glb_Cattle_2006.tif"
+                livestock_sheep_2006:
+                    file: "01 Raw inputs/Maps/Livestock/Glb_Sheep_2006.tif"
+                livestock_goats_2006:
+                    file: "01 Raw inputs/Maps/Livestock/Glb_Goats_2006.tif"
+                livestock_chickens_2006:
+                    file: "01 Raw inputs/Maps/Livestock/Glb_Chickens_2006.tif"
+                livestock_pigs_2006:
+                    file: "01 Raw inputs/Maps/Livestock/Glb_Pigs_2006.tif"
+                gwa_wind_speed_50m_deu:
+                    file: "04 Global Wind Atlas Wind Speed/DEU_wind-speed_50m.tif"
+                    clip: false
+            vectors:  # table: file; clip: false imports the whole file
+                wdpa_2018_11:
+                    file: "01 Raw inputs/Maps/Protected Areas/WDPA_Nov2018-shapefile-polygons.shp"
+                eez_v10:
+                    file: "01 Raw inputs/Maps/EEZ/eez_v10.shp"
+                eez_internal_waters_v3:
+                    file: "01 Raw inputs/Maps/Internal Waters/eez_internal_waters_v3.shp"
+                osm_deu_roads:
+                    file: "01 Raw inputs/Maps/OSM/DEU-roads.shp"
+                osm_deu_railways:
+                    file: "01 Raw inputs/Maps/OSM/DEU-railways.shp"
+                osm_deu_landuse:
+                    file: "01 Raw inputs/Maps/OSM/DEU-landuse.shp"
+                hydrolakes_v10:
+                    file: "01 Raw inputs/Maps/HydroLakes/HydroLAKES_polys_v10.shp"
+                hydrorivers_v10:
+                    file: "01 Raw inputs/Maps/HydroRivers/HydroRIVERS_v10.shp"
+                regions_gadm40_deu_0:
+                    file: "02 Shapefiles for regions/User-defined/gadm40_DEU_shp/gadm40_DEU_0.shp"
+                    clip: false
+                regions_gadm40_deu_1:
+                    file: "02 Shapefiles for regions/User-defined/gadm40_DEU_shp/gadm40_DEU_1.shp"
+                    clip: false
+                regions_gadm40_deu_2:
+                    file: "02 Shapefiles for regions/User-defined/gadm40_DEU_shp/gadm40_DEU_2.shp"
+                    clip: false
+                regions_gadm40_deu_3:
+                    file: "02 Shapefiles for regions/User-defined/gadm40_DEU_shp/gadm40_DEU_3.shp"
+                    clip: false
+                regions_gadm40_deu_4:
+                    file: "02 Shapefiles for regions/User-defined/gadm40_DEU_shp/gadm40_DEU_4.shp"
+                    clip: false
+                regions_vg250_gemeinden_deu:
+                    file: "02 Shapefiles for regions/User-defined/gadm40_DEU_shp/VG250_Gemeinden_DEU.shp"
+                    clip: false
+            tables:  # table: CSV file and the arguments of pandas.read_csv
+                airports_openflights:
+                    file: "01 Raw inputs/Maps/Openflights/airports.csv"
+                    read_csv:
+                        usecols: ["iso_country", "name", "latitude_deg", "longitude_deg", "type"]
+                faostat_crops:
+                    file: "01 Raw inputs/Maps/FAOSTAT/FAOSTAT_data_9-28-2021.csv"
+                    read_csv:
+                        usecols: ["Area", "Item", "Value"]
+                faostat_forestry:
+                    file: "01 Raw inputs/Maps/FAOSTAT/FAOSTAT_Forestry_data_6-2-2021.csv"
+                    read_csv:
+                        usecols: ["Area", "Item", "Value"]

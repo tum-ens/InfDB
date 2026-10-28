@@ -53,6 +53,7 @@ Available data sources include (for North Rhine-Westphalia and Bavaria):
 - Weather and time series data (Openmeteo)
 - Administrative areas (BKG)
 - Postcodes (OpenStreetMap)
+- Input data of pyGRETA (see below)
 
 Example configuration structure:
 
@@ -84,6 +85,16 @@ infdb-import:
                   year: 2022
                   url: https://www.destatis.de/static/DE/zensus/gitterdaten/Zensus2022_Bevoelkerungszahl.zip
 ```
+
+### pyGRETA input data
+The source `pygreta` loads the input data of [pyGRETA](https://github.com/tum-ens/pyGRETA) from a local copy of its database folder `0_database`. Set `PYGRETA_DATA_DIR` in `.env` to that folder; it is mounted read-only into the container.
+
+- The global datasets are cut to a box around the land area and the exclusive economic zone of `extent.countries`, rounded to MERRA-2 cells plus `extent.buffer_cells`.
+- Everything stays in EPSG:4326 on the grid of the source files, so that pyGRETA reads the same values as from the files.
+- Rasters become in-db raster tables, vectors are loaded with ogr2ogr (spatial filter, no clipping, original column names), CSV files with pandas.
+- MERRA-2 is stored as time series in `merra2_ts_metadata` (one row per cell and variable) and the hypertable `merra2_ts_data`; `merra2.years` selects the years.
+- The data is written to the schema `opendata_global`, which is not dropped at the start of a run. Only the active datasets are replaced; `opendata_global.pygreta_import` lists the source and the extent of each table, and for rasters the position of the cut in the source file (pyGRETA addresses pixels by their index in the source file).
+- Run pyGRETA with `PYGRETA_STORE=postgis` and the `SERVICES_POSTGRES_*` variables of `.env` to read its inputs from the database.
 
 ## Data Storage
 The downloaded and processed raw data files are stored in a dedicated volume within the Docker environment (`infdb-import-data`). This ensures persistence between runs while allowing easy removal without enhanced privileges.

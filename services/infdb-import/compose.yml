@@ -17,6 +17,8 @@ services:
             # OSM loader (src/osm.py) launches the pgosm-flex container as a sibling.
             # This mounts the host Docker daemon so the import process can run it.
             - /var/run/docker.sock:/var/run/docker.sock
+            # pyGRETA loader (src/pygreta.py) reads the local pyGRETA database folder (PYGRETA_DATA_DIR in .env)
+            - ${PYGRETA_DATA_DIR:-./pygreta-data}:/workspaces/pygreta-data:ro
         extra_hosts:
             - "host.docker.internal:host-gateway"
         env_file:

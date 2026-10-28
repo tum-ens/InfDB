@@ -15,6 +15,7 @@ develop-eggs/
 dist/
 downloads/
 data/*
+services/infdb-import/pygreta-data/
 eggs/
 .eggs/
 lib/

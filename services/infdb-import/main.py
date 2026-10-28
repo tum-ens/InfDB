@@ -19,6 +19,7 @@ from src import (
     openmeteo,
     osm,
     plz,
+    pygreta,
     tabula,
     utils,
     waermeatlas_hessen_bensheim,
@@ -141,6 +142,7 @@ def main() -> None:
     processes.append(mp.Process(target=_run_loader, args=(opendata_bavaria.load,), name="opendata_bavaria"))
     processes.append(mp.Process(target=_run_loader, args=(osm.load,), name="osm"))
     processes.append(mp.Process(target=_run_loader, args=(lod2.load,), name="lod2"))
+    processes.append(mp.Process(target=_run_loader, args=(pygreta.load,), name="pygreta"))
 
     for process in processes:
         process.start()
