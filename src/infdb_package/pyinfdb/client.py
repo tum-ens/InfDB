@@ -11,7 +11,8 @@ import pandas as pd
 from .config import InfdbConfig
 
 # ============================== Constants ==============================
-DB_URL_TEMPLATE: str = "postgresql://{user}:{password}@{host}:{port}/{db}"
+# The driver is named explicitly: SQLAlchemy 2.1 uses psycopg 3 for "postgresql://", but pyinfdb depends on psycopg2
+DB_URL_TEMPLATE: str = "postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
 
 
 # ============================== Types ==================================
