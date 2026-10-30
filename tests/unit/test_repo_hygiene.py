@@ -1,5 +1,6 @@
 """Tracked files must work on every checkout and must not leak local details."""
 
+import ipaddress
 import re
 import subprocess
 import unittest
@@ -12,6 +13,9 @@ SELF = Path(__file__).resolve().relative_to(ROOT).as_posix()
 USER_PATH = re.compile(rb"/Users/[^/\s]+|/home/[^/\s]+|\b[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\\/\s]+")
 # jovyan is the fixed user inside the Jupyter Docker images, not a person.
 ALLOWED_USER_PATHS = {b"/home/jovyan"}
+# Private IPv4 ranges (RFC 1918). Examples in docs use 192.0.2.0/24 (RFC 5737) instead.
+PRIVATE_NETWORKS = [ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+IPV4 = re.compile(rb"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])")
 
 
 def tracked_files():
@@ -40,6 +44,18 @@ def case_collisions(names):
     return sorted(sorted(group) for group in groups.values() if len(group) > 1)
 
 
+def private_addresses(content):
+    found = []
+    for match in IPV4.findall(content):
+        try:
+            address = ipaddress.ip_address(match.decode())
+        except ValueError:
+            continue
+        if any(address in network for network in PRIVATE_NETWORKS):
+            found.append(str(address))
+    return found
+
+
 class CaseCollisionTest(unittest.TestCase):
     # macOS and Windows check out case-insensitively, so one of two such paths would silently replace the other.
     def test_no_tracked_paths_differ_only_in_case(self):
@@ -59,6 +75,18 @@ class NoLocalUserPathsTest(unittest.TestCase):
         content = rb"file = {/Users/jdoe/Zotero/a.pdf} /home/jdoe/x C:\\Users\\jdoe\\x D:\Users\jdoe /home/jovyan/work"
         self.assertEqual(user_paths(content), [b"/Users/jdoe", b"/home/jdoe", rb"C:\\Users\\jdoe", rb"D:\Users\jdoe"])
         self.assertEqual(user_paths(b"~/Zotero/a.pdf /usr/home ./Users/"), [])
+
+
+class NoPrivateAddressesTest(unittest.TestCase):
+    # Addresses from an internal network say nothing to other users and reveal the internal layout.
+    def test_no_private_ipv4_addresses_in_tracked_files(self):
+        found = {name: private_addresses(content) for name, content in tracked_text_files()}
+        self.assertEqual({name: addresses for name, addresses in found.items() if addresses}, {})
+
+    def test_pattern_matches_private_addresses(self):
+        content = b"host 10.1.2.3, 172.20.0.5:5432 and 192.168.178.1; not 172.32.0.1, 192.0.2.10, 127.0.0.1"
+        self.assertEqual(private_addresses(content), ["10.1.2.3", "172.20.0.5", "192.168.178.1"])
+        self.assertEqual(private_addresses(b"version 1.10.0.1.2 and 999.10.0.0"), [])
 
 
 if __name__ == "__main__":

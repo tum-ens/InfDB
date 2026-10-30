@@ -92,7 +92,7 @@ SERVICES_API_PORT=8000  # (13)
 # Port for the PyGeoAPI service
 SERVICES_PYGEOAPI_PORT=8001 # (14)
 
-# Host IP to run PyGeoAPI on (e.g., localhost or 10.162.28.144)
+# Host IP to run PyGeoAPI on (e.g., localhost or 192.0.2.10)
 SERVICES_PYGEOAPI_BASE_HOST=localhost   # (15)
 
 
