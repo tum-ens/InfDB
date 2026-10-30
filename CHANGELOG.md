@@ -110,6 +110,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   systems (macOS, Windows), local Zotero `file` fields with home directory paths from `joss/paper.bib`, and an
   internal IP address from the environment variable docs. `tests/unit/test_repo_hygiene.py` rejects tracked paths
   that differ only in case, home directory paths and private IPv4 addresses in tracked text files.
+- The InfDB logo on the documentation start page is visible again (`width="00"` → `200`).
 
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684

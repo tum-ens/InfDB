@@ -1,7 +1,7 @@
 # InfDB - Energy and Infrastructure Database
 
 <p align="center">
-  <img src="../assets/img/logo_infdb_text.png" alt="InfDB logo" width="00"/>
+  <img src="../assets/img/logo_infdb_text.png" alt="InfDB logo" width="200"/>
 </p>
 
 InfDB is a modular and flexible data platform built on dockerized services that can be easily activated and configured for specific use cases. This architecture ensures portability across all platforms. By providing standardized interfaces and APIs, InfDB fosters an extensible ecosystem that empowers users to integrate custom tools and workflows seamlessly.
