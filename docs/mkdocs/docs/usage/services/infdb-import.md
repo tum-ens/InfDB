@@ -98,6 +98,9 @@ By default, all installations on the same host share this volume and therefore i
 !!! note "OpenStreetMap on ARM hosts (e.g. Apple Silicon)"
     The OSM source starts the [pgosm-flex](https://github.com/rustprooflabs/pgosm-flex) container via the host Docker daemon. pgosm-flex only publishes `linux/amd64` images, so on ARM hosts it runs under amd64 emulation, which is noticeably slower. Docker Desktop provides this emulation by default (enable "Use Rosetta for x86_64/amd64 emulation" for better speed); on native Linux ARM hosts, register it once with `docker run --privileged --rm tonistiigi/binfmt --install amd64`.
 
+## Import Status
+At the end of a run, the import logs which steps succeeded and which failed: the BKG boundaries, every loader process and the derived building tables (`building_view`, `building_surface`). If any of them failed, the container exits with code 1, so `./infdb.sh import` and CI report the failed import. A failed step does not stop the others: the loaders still run when BKG fails (they use the boundaries already in the database), and Open-Meteo loads all remaining variables before it reports the failed ones with their grid id. OSM fails when the pgosm-flex import leaves the staging schema unpopulated.
+
 ## Developer Guide: Registering New Data Sources
 
 ### Prepare Development Environment
@@ -115,7 +118,7 @@ By default, all installations on the same host share this volume and therefore i
 ### Registration Process
 
 1.  **Create Script**: Create a new script in `src/` (e.g., `src/mydata.py`).
-2.  **Implement Load Function**: Implement a `load(infdb: InfDB)` function.
+2.  **Implement Load Function**: Implement a `load(infdb: InfDB)` function. Log errors with the source and file or AGS, then let them propagate (or call `sys.exit(1)`), so the loader is reported as failed.
 3.  **Import**: In `main.py`, import your script:
     ```python
     from src import mydata

@@ -53,6 +53,19 @@ def _run_loader(load_fn: Callable[[InfDB], None]) -> None:
         gc.collect()
 
 
+def _run_step(name: str, step: Callable[[InfDB], None], infdb: InfDB) -> tuple[str, int]:
+    """Runs an import step in the main process and returns (name, exit code) for the summary.
+
+    A failed step is logged and reported as failed; the import continues with the remaining steps.
+    """
+    try:
+        step(infdb)
+    except Exception:
+        infdb.get_logger().error("Step %s failed (see error above); continuing with the remaining steps", name)
+        return name, 1
+    return name, 0
+
+
 def main() -> None:
     """Bootstraps loader and spawns data-loading processes.
 
@@ -113,8 +126,9 @@ def main() -> None:
     # Loaders write into these schemas; without bkg nothing else created "opendata" (#174).
     utils.ensure_source_schemas(infdb)
 
-    # Ensure that administrative areas are loaded for scope
-    bkg.load(infdb)
+    # Ensure that administrative areas are loaded for scope. A failure is reported in the
+    # summary; the loaders still run with the boundaries already in the database.
+    bkg_result = _run_step("bkg", bkg.load, infdb)
 
     # Launch data loading in parallel
     mp.freeze_support()
@@ -158,19 +172,20 @@ def main() -> None:
 
     # Create flat building tables (building_view + building_surface) directly
     # from citydb using the fortiss method.
-    utils.create_building_tables(infdb=infdb)
+    building_tables_result = _run_step("building_tables", utils.create_building_tables, infdb)
 
     # Summarize successes and failures using stored results
-    successful = [name for name, exitcode in process_results if exitcode == 0]
-    failed = [name for name, exitcode in process_results if exitcode != 0]
+    results = [bkg_result, *process_results, building_tables_result]
+    successful = [name for name, exitcode in results if exitcode == 0]
+    failed = [name for name, exitcode in results if exitcode != 0]
 
     if successful:
-        log.info("Successful processes (%d/%d): %s", len(successful), len(processes), ", ".join(successful))
+        log.info("Successful processes (%d/%d): %s", len(successful), len(results), ", ".join(successful))
     else:
         log.warning("No processes completed successfully.")
 
     if failed:
-        log.error("Failed processes (%d/%d): %s", len(failed), len(processes), ", ".join(failed))
+        log.error("Failed processes (%d/%d): %s", len(failed), len(results), ", ".join(failed))
     else:
         log.info("No processes failed.")
 

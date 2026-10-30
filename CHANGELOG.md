@@ -63,6 +63,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   PostgreSQL was still initialising. It now retries for about two minutes (`INFDB_DB_WAIT_ATTEMPTS`, default 60,
   2 s apart). The infdb-db healthcheck uses TCP (`pg_isready -h 127.0.0.1`), because the temporary initdb server
   answers only on the Unix socket, and has a 60 s start period.
+- The import reports failures of the BKG boundaries and the derived building tables (`building_view`,
+  `building_surface`) in its summary and exits with code 1; the other loaders still run after a BKG failure.
+  Open-Meteo fails when its metadata table cannot be recreated, and otherwise loads all remaining variables before
+  failing with the failed variables and grid ids. OSM fails, instead
+  of reporting success, when its staging schema stays empty after the pgosm-flex import or any error occurs
+  (#155, #173). `tests/unit/test_import_failure_reporting.py` covers each case.
 
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684

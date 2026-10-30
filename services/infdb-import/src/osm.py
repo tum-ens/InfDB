@@ -1,5 +1,6 @@
 import logging
 import subprocess
+import sys
 import time
 
 from pyinfdb import InfDB
@@ -245,8 +246,10 @@ def load(infdb: InfDB) -> bool:
             _run_pgosm_import(infdb, cfg)
             with engine.connect() as conn:
                 if not _staging_is_populated(conn, staging_schema):
-                    log.warning("OSM: staging schema '%s' still not populated after import; skipping.", staging_schema)
-                    return True
+                    raise RuntimeError(
+                        f"OSM: staging schema '{staging_schema}' is still not populated after the pgosm-flex "
+                        f"import of {cfg['region']}/{cfg['subregion']} (no {staging_schema}.pgosm_flex table)."
+                    )
         else:
             log.info("OSM: staging schema '%s' already present; skipping download.", staging_schema)
 
@@ -337,4 +340,4 @@ def load(infdb: InfDB) -> bool:
 
     except Exception as err:
         log.exception("An error occurred while processing OSM data: %s", str(err))
-        return False
+        sys.exit(1)
