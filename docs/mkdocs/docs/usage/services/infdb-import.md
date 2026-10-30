@@ -85,6 +85,8 @@ infdb-import:
                   url: https://www.destatis.de/static/DE/zensus/gitterdaten/Zensus2022_Bevoelkerungszahl.zip
 ```
 
+The Foreign Data Wrapper (FDW) to a central InfDB instance is configured in its own block `infdb-import.fdw`, beside `sources`. Set `fdw.status: active` to set it up before the import; see the template `configs/config-infdb-import.yml.template` for the connection settings.
+
 ## Data Storage
 The downloaded and processed raw data files are stored in a dedicated volume within the Docker environment (`infdb-import-data`). This ensures persistence between runs while allowing easy removal without enhanced privileges.
 

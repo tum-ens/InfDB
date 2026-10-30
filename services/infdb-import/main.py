@@ -96,8 +96,8 @@ def main() -> None:
     log.info("Checking database availability...")
     utils.wait_for_database(infdb)
 
-    # Set up Foreign Data Wrapper (FDW) if active
-    if utils.if_active("fdw", infdb):
+    # Set up Foreign Data Wrapper (FDW) if active; configured at infdb-import.fdw, beside the sources
+    if infdb.get_config_value([infdb.get_toolname(), "fdw", "status"]) == "active":
         log.info("Setting up Foreign Data Wrapper (FDW)...")
         try:
             infdb_fdw_setup.setup_fdw(infdb)
