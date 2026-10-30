@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for display and export; stored values keep full precision (#137).
 - Read-only building geometry checks for basedata-buildings (invalid or empty geometries, SRID mismatch, implausible
   shapes) in the data-quality check format (#136).
+- ro-heat: regression test for the TABULA specific heat conversion from kJ/(kg K) to J/(kg K) (#179).
 
 
 ### Fixed
