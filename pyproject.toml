@@ -43,7 +43,7 @@ security-lint = [
   "fastapi>=0.115,<1",
   "psycopg[binary]>=3.2,<4",
   "bandit>=1.9.2",
-  "safety>=3.7.0",
+  "pip-audit>=2.9",
 ]
 docs = [
 "mkdocs-material",

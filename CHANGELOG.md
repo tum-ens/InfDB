@@ -52,6 +52,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`set_key`/`unset_key` could overwrite a symlink target).
 - Postal-code downloads accept only HTTP(S) URLs and use a timeout; five `psql` and raster calls pass argument lists
   instead of using `shell=True`.
+- The LoD2 XML check parses with external entities explicitly disabled (bandit B317); a test covers it.
+- Dependency audit: `pip-audit` replaces `safety` in the `security` CI job (safety needs an account and failed in
+  every pipeline). It checks `uv.lock` and `services/infdb-import/uv.lock`. Updated because of known
+  vulnerabilities: certifi, filelock, pillow, virtualenv (root) and certifi, pillow (`services/infdb-import`).
+
+### Changed
+- CI: `pre-commit-hook`, `type-check` and `security` block the pipeline (they ran with `allow_failure` before).
 
 ## [4.1.4] - 2026-06-09
 
