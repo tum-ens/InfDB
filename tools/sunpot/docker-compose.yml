@@ -11,7 +11,7 @@ services:
     volumes:
       - citydb_data_v4:/var/lib/postgresql/data
     ports:
-      - "5435:5432"
+      - "${SERVICES_BIND_IP:+${SERVICES_BIND_IP}:}5435:5432"
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${CITYDBV4_USER:-citydb_user} -d ${CITYDBV4_DB:-citydb}" ]
       interval: 10s

@@ -204,6 +204,16 @@ BASE_NAME=infdb-demo
 
 If multiple InfDB instances run on the same machine, give each one a different value (for example `infdb-city-a`, `infdb-city-b`).
 
+#### Host address for published ports (`SERVICES_BIND_IP`)
+
+By default, the published ports of PostgreSQL, pgAdmin, FastAPI, PyGeoAPI, PostgREST, Jupyter, `infdb-http` and the Sunpot CityDB are reachable on all host interfaces (IPv4 and IPv6). To restrict them to one host address, set it in `.env` and restart the services with `./infdb.sh start`:
+
+```env
+SERVICES_BIND_IP=127.0.0.1
+```
+
+This is a single bind address, not a CIDR range or client allowlist. Write IPv6 addresses in brackets (for example `[::1]`). Leave the value empty to keep the default. Containers that reach the database via `host.docker.internal` (the default `SERVICES_POSTGRES_HOST`) may lose access when it is bound to `127.0.0.1`, in particular on Linux. QWC, Lizmap and OpenCloud are separate submodules and configure their ports themselves.
+
 ### 3) Configure PostgreSQL core settings
 
 These values are required for all setups:
