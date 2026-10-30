@@ -86,6 +86,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of reporting success (#19).
 - `tools/tools.py` exits with code 130 instead of 0 when cancelled with Ctrl+C, so scripts and CI no longer treat a
   cancelled run as successful (#181).
+- `tools/tools.sh` usage now shows the required AGS argument; the unused fourth `OPTIONS` argument was removed (it
+  could never be set because the script requires exactly three arguments).
 
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684
