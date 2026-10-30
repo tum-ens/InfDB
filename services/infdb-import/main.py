@@ -81,13 +81,7 @@ def main() -> None:
     # Check whether the database is available before continuing.
     log.info(f"Database parameters: {mask_db_params(infdb.get_db_parameters_dict())}")
     log.info("Checking database availability...")
-    try:
-        with infdb.connect() as db:
-            db.execute_query("SELECT 1;")
-        log.info("Database is available.")
-    except Exception as e:
-        log.error(f"Database is not available: {str(e)}")
-        raise
+    utils.wait_for_database(infdb)
 
     # Set up Foreign Data Wrapper (FDW) if active
     if utils.if_active("fdw", infdb):

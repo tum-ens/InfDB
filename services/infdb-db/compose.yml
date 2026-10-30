@@ -24,10 +24,12 @@ services:
         networks:
             - infdb_network
         healthcheck:
-            test: [ "CMD-SHELL", "pg_isready -U ${SERVICES_POSTGRES_USER} -d ${SERVICES_POSTGRES_DB}" ]
+            # TCP check: during initdb the temporary server answers only on the Unix socket (#163).
+            test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${SERVICES_POSTGRES_USER} -d ${SERVICES_POSTGRES_DB}" ]
             interval: 10s
             timeout: 5s
             retries: 5
+            start_period: 60s
 
 volumes:
   infdb-db-data:

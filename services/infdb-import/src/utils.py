@@ -143,6 +143,27 @@ def if_multiprocesing(infdb: InfDB) -> bool:
     return status == "active"
 
 
+def wait_for_database(infdb: InfDB, attempts: Optional[int] = None, delay_s: float = 2.0) -> None:
+    """Waits until the database answers (#163); infdb.sh starts the DB and the importer back to back.
+
+    Attempts default to INFDB_DB_WAIT_ATTEMPTS (60, i.e. about two minutes); the last error is re-raised.
+    """
+    log = infdb.get_worker_logger()
+    attempts = attempts if attempts is not None else int(os.getenv("INFDB_DB_WAIT_ATTEMPTS", "60"))
+    for attempt in range(1, max(attempts, 1) + 1):
+        try:
+            with infdb.connect() as db:
+                db.execute_query("SELECT 1;")
+            log.info("Database is available.")
+            return
+        except Exception as error:
+            if attempt >= attempts:
+                log.error("Database is not available after %d attempts: %s", attempt, error)
+                raise
+            log.info("Database not ready yet (attempt %d of %d): %s", attempt, attempts, error)
+            time.sleep(delay_s)
+
+
 SCOPE_BOUNDARY_TABLE = "opendata.bkg_vg5000_gem"
 # Unquoted PostgreSQL identifier (letters incl. non-ASCII, digits, _ and $); the SQL files use the names unquoted.
 _SCHEMA_NAME = re.compile(r"^[^\W\d][\w$]*$")
