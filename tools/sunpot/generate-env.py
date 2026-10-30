@@ -2,7 +2,6 @@ import os
 import subprocess
 
 import yaml
-from src.core.config import get_value
 
 base_dir = os.path.dirname(__file__)
 input_path = os.path.join(base_dir, "config-sunpot.yml")
@@ -11,18 +10,10 @@ file_path = os.path.join(base_dir, ".env")
 
 def generate_env(config):
     with open(file_path, "w") as f:
-        # Write all UPPERCASE top-level keys
+        # Write all UPPERCASE top-level keys, including GML_DIR and SUNSET_DIR
         for key, value in config.items():
             if key.isupper():
-                f.write(f"{key}={value}\n")
-
-        # Write loader dir
-        gml_dir = get_value(["loader", "lod2", "gml_dir"])
-        f.write(f"GML_DIR={gml_dir}\n")
-
-        # Write sunset dir
-        sunset_dir = get_value(["base", "base_sunset_dir"])
-        f.write(f"SUNSET_DIR={sunset_dir}\n")
+                f.write(f"{key}={'' if value is None else value}\n")
 
 
 def docker_login(config):
@@ -52,6 +43,11 @@ def docker_login(config):
 
 
 if __name__ == "__main__":
+    if not os.path.exists(input_path):
+        raise SystemExit(
+            f"Missing {input_path}.\n"
+            "Copy config-sunpot.yml.template to config-sunpot.yml and fill in your LRZ GitLab credentials."
+        )
     with open(input_path, "r") as f:
         config = yaml.safe_load(f)
 

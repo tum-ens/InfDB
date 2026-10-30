@@ -59,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `services/infdb-import` no longer depends on `wetterdienst==0.87.0`. Its loader is disabled in `main.py`, and the
   pin held aiohttp, fsspec, lxml, pyarrow, pypdf and scikit-learn at versions with known vulnerabilities.
 
+- Sunpot: `tools/sunpot/.env` and `tools/sunpot/config-sunpot.yml` are no longer tracked; the `.env` contained an LRZ
+  GitLab access token (revoked). Copy `config-sunpot.yml.template` to `config-sunpot.yml` and enter your own
+  credentials; `generate-env.py` writes `.env` from it. A unit test fails if a GitLab token or one of these files is
+  tracked again. After pulling, a locally modified `config-sunpot.yml` stays in place; an unmodified one is removed.
+  `generate-env.py` no longer imports the removed `src.core` module; `GML_DIR` and `SUNSET_DIR` come from the config.
+
 ### Changed
 - CI: `pre-commit-hook`, `type-check` and `security` block the pipeline (they ran with `allow_failure` before).
 
