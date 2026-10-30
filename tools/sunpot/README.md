@@ -9,6 +9,13 @@ token with `read_registry` scope. `config-sunpot.yml` and the generated `.env` a
 Known gap: `exporter.py`, `importer.py` and the `Dockerfile` still import `src/core`, which no longer exists in this
 repository, so the export-and-import step does not run yet.
 
+## Sunpot configuration
+`sunpot-core` reads `tools/sunpot/sunpotConfig.xml`, mounted read-only to `/sunpotConfig.xml`. Edit the parameters
+there. Database host, name, user and password come from the command line (`CITYDBV4_*` in `.env`), not from the XML.
+Earlier versions mounted `src/services/sunpot/sunpotConfig.xml`, which no longer exists; Docker then created an empty
+directory there and the core failed with "Premature end of file". You can delete that leftover directory. A failing
+core run now stops the Compose run before texturing.
+
 ```bash
 docker login gitlab.lrz.de:5005 --username <lrz-user> --password-stdin
 docker pull gitlab.lrz.de:5005/sunpot/sunpot-core
