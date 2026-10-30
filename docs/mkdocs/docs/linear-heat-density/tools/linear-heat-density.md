@@ -94,6 +94,8 @@ data:
 * `output.schema`: Schema to store the resulting linear heat density table
 * `output.table`: Name of the output table containing linear heat density per street segment
 
+Each run replaces all rows of its AGS in one transaction, so street segments that no longer exist after a new segmentation do not stay in the table. Parallel AGS workers wait for each other while the output table is created.
+
 The view `<output.table>_rounded` shows the same rows for display and export: total heat demand in whole kWh/a, street length to 0.1 m and linear heat density to 0.1 kWh/(m·a). The table keeps full precision.
 
 

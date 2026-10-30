@@ -6,6 +6,11 @@ BEGIN
 -- create a new changelog id and store it in a variable for later reference in the insert statements
 SELECT public.fn_begin_changelog('{tool_name}', 'no comment', session_user::TEXT, '{ags}', '{process_id}') INTO v_changelog_id;
 
+-- Replace this AGS's rows instead of only upserting them, so segments that no
+-- longer exist (e.g. re-segmented streets with new IDs) do not stay behind.
+-- The DO block is one transaction: readers see the old or the new rows.
+DELETE FROM {output_schema}.{output_table} WHERE gemeindeschluessel = '{ags}';
+
 -- Pre-calculate street lengths to avoid repeated ST_Length calls
 WITH street_lengths AS (
     -- Get all streets that intersect with the specified municipality (AGS)
