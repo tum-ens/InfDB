@@ -9,7 +9,7 @@ services:
 
     restart: unless-stopped
     ports:
-      - "${SERVICES_JUPYTER_EXPOSED_PORT:-8888}:8888"
+      - "${SERVICES_BIND_IP:+${SERVICES_BIND_IP}:}${SERVICES_JUPYTER_EXPOSED_PORT:-8888}:8888"
     environment:
       JUPYTER_TOKEN: ${SERVICES_JUPYTER_TOKEN:-infdb}
     env_file:

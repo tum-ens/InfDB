@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolve the same dependency versions. CI runs `uv sync --locked` and fails when the lock file is out of date.
 - `IMPORT_DATA_VOLUME` in `.env` sets the name of the import data volume (default `infdb-import-data`, shared by
   all installations on a host); the import, db and http services all use it
+- `SERVICES_BIND_IP` in `.env` sets the host address for all published service ports (PostgreSQL, pgAdmin,
+  Jupyter, FastAPI, PyGeoAPI, PostgREST, infdb-http, Sunpot CityDB); unset keeps binding to all interfaces, IPv4
+  and IPv6 (#101).
+
 
 ### Fixed
 - The import data volume is `external` again (reverts the quick fix in `662aab3`): `infdb.sh` creates it when it is

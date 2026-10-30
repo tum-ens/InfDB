@@ -3,7 +3,7 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "8080:80"
+      - "${SERVICES_BIND_IP:+${SERVICES_BIND_IP}:}8080:80"
     environment:
       - BASIC_AUTH_USER=${BASIC_AUTH_USER:-infdb_user}
       - BASIC_AUTH_PASSWORD=${BASIC_AUTH_PASSWORD:-password}
