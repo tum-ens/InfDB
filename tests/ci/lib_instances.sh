@@ -59,7 +59,11 @@ remove_instances() {  # Reload each instance .env; inherited CI variables must n
         # Select all containers by this disposable CI project's exact label.
         local project="ci-${RUN_ID}-${name}"
         local -a ids=()
-        mapfile -t ids < <(docker ps -aq --filter "label=com.docker.compose.project=$project")
+        local id
+        # read loop instead of mapfile: macOS ships bash 3.2, which has no mapfile.
+        while IFS= read -r id; do
+            [ -n "$id" ] && ids+=("$id")
+        done < <(docker ps -aq --filter "label=com.docker.compose.project=$project")
         if [ "${#ids[@]}" -gt 0 ]; then
             docker rm -f "${ids[@]}" >/dev/null 2>&1 || true
         fi
