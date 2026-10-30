@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scripts can detect failures. `infdb.sh import` no longer accepts `-d`, and extra `up` options (e.g.
   `--no-recreate`) apply only to the importer, not to the services it starts in the background.
 
+### Fixed
+- Leftovers of the package rename to `pyinfdb` (#121): the `pgrstwatch` and `pygeowatch` workspaces required a
+  package `infdb`, so `uv lock`/`uv sync` in their containers failed; the demo notebook imported `from infdb`;
+  `gen_api_docs.py` looked for a non-existent `infdb/` directory. The demo notebook is stored without outputs.
+  `tests/unit/test_pyinfdb_name.py` guards all three.
+
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684
   (`set_key`/`unset_key` could overwrite a symlink target).
