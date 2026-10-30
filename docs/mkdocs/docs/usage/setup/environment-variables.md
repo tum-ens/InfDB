@@ -81,7 +81,7 @@ SERVICES_PGADMIN_EXPOSED_PORT=82    # (12)
 # Profile: api
 
 # Port for the FastAPI service
-SERVICES_API_PORT=8000  # (13)
+SERVICES_API_PORT=6000  # (13)
 
 
 # ==============================================================================
@@ -90,10 +90,10 @@ SERVICES_API_PORT=8000  # (13)
 # Profile: api
 
 # Port for the PyGeoAPI service
-SERVICES_PYGEOAPI_PORT=8001 # (14)
+SERVICES_PYGEOAPI_PORT=6001 # (14)
 
-# Host IP to run PyGeoAPI on (e.g., localhost or 192.0.2.10)
-SERVICES_PYGEOAPI_BASE_HOST=localhost   # (15)
+# Public base URL of PyGeoAPI (scheme, host and port), used for the links in its responses
+SERVICES_PYGEOAPI_BASE_HOST=http://localhost:6001   # (15)
 
 
 # ==============================================================================
@@ -102,7 +102,7 @@ SERVICES_PYGEOAPI_BASE_HOST=localhost   # (15)
 # Profile: api
 
 # Port for the PostgREST service
-SERVICES_POSTGREST_PORT=8002    # (16)
+SERVICES_POSTGREST_PORT=6002    # (16)
 
 
 # ==============================================================================
@@ -155,7 +155,7 @@ JWT_SECRET_KEY=change-me-in-production # (24)
 12. **pgAdmin Port**: Port that exposes outside of docker and used to access via browser.
 13. **API Port**: Port that exposes outside of docker and used to communicate with other applications.
 14. **PyGeoAPI Port**: Port that exposes outside of docker and used to communicate with other applications.
-15. **PyGeoAPI Host**: Base URL for PyGeoAPI local: `localhost`, remote: `DOMAIN` or `IP-ADDRESS-OF-REMOTE-HOST`.
+15. **PyGeoAPI Host**: Public base URL of PyGeoAPI with scheme and port, e.g. `http://localhost:6001` locally or `https://DOMAIN` behind a reverse proxy. PyGeoAPI uses it for the links in its responses.
 16. **PostgREST Port**: Port that exposes outside of docker.
 17. **Jupyter Port**: Port that exposes Jupyter outside of Docker.
 18. **Jupyter Lab**: Enables JupyterLab interface (`yes`/`no`).
@@ -252,14 +252,14 @@ SERVICES_PGADMIN_EXPOSED_PORT=82
 #### API services (`api` profile)
 
 ```env
-SERVICES_API_PORT=8000
-SERVICES_PYGEOAPI_PORT=8001
-SERVICES_PYGEOAPI_BASE_HOST=localhost
-SERVICES_POSTGREST_PORT=8002
+SERVICES_API_PORT=6000
+SERVICES_PYGEOAPI_PORT=6001
+SERVICES_PYGEOAPI_BASE_HOST=http://localhost:6001
+SERVICES_POSTGREST_PORT=6002
 ```
 
 - Keep ports distinct.
-- For remote access, set `SERVICES_PYGEOAPI_BASE_HOST` to your host/domain.
+- For remote access, set `SERVICES_PYGEOAPI_BASE_HOST` to the public URL, e.g. `https://geo.example.org` or `http://192.0.2.10:6001`.
 
 #### Jupyter (`notebook` profile)
 
