@@ -72,6 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fdw.status: active` in `config-infdb-import.yml` now sets up the Foreign Data Wrapper: the import read the
   wrong config path (`sources.fdw.status`) and never ran the FDW setup. The template default is now `not-active`
   (was `not-inactive`).
+- Tool containers (ro-heat, linear-heat-density, infdb-basedata-buildings, infdb-basedata-ways, buildings-to-street
+  and the tool template) keep their uv virtual environment in `/opt/venv` instead of the bind-mounted tool
+  directory, so parallel AGS runs no longer share and rebuild one `.venv` (#180). Downloaded packages stay in
+  `tools/.uv-cache` (git-ignored, kept by `down --volumes`), so a new run does not download them again. The dev
+  containers use `/opt/venv/bin/python` as interpreter.
 
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684
