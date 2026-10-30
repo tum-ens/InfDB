@@ -104,6 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - linear-heat-density: rerunning an AGS no longer keeps street segments that vanished after re-segmentation (the
   rows of the AGS are deleted before the insert, in the same transaction), and parallel workers now wait for the
   output table (`pg_advisory_xact_lock`) instead of failing after a fixed 3 s sleep.
+- ro-heat: the EnTiSe methods (1R0C, 1R1C) now also write `annual_heating_demand` (kWh, peak W), so
+  linear-heat-density works with them; existing schemas gain the table on the next run (#172).
 
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684

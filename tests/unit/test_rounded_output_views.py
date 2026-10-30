@@ -99,7 +99,11 @@ class RoundedOutputViewTest(unittest.TestCase):
             query(self.conn, "SELECT * FROM ro_heat.entise_summary_rounded"),
             [("b1", Decimal("15000000"), Decimal("9001"), Decimal("13"), Decimal("0"))],
         )
-        self.assertEqual(query(self.conn, "SELECT to_regclass('ro_heat.annual_heating_demand_rounded')"), [(None,)])
+        # Since #172 the EnTiSe methods also write annual_heating_demand, so its rounded view exists as well.
+        self.assertEqual(
+            query(self.conn, "SELECT to_regclass('ro_heat.annual_heating_demand_rounded')"),
+            [("ro_heat.annual_heating_demand_rounded",)],
+        )
 
     def test_basedata_buildings_view_rounds_and_table_keeps_precision(self):
         execute(
