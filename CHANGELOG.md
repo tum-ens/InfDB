@@ -84,6 +84,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sunpot core mounts the tracked `tools/sunpot/sunpotConfig.xml` read-only instead of a removed path, which Docker
   had replaced with an empty directory ("Premature end of file"), and a failing core run now stops the Compose run
   instead of reporting success (#19).
+- `tools/tools.py` exits with code 130 instead of 0 when cancelled with Ctrl+C, so scripts and CI no longer treat a
+  cancelled run as successful (#181).
 
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684

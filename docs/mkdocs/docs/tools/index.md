@@ -47,6 +47,8 @@ By default, the script will run all available AGS in InfDB with 5 parallel worke
 - `-n NUM_WORKERS`: Number of parallel workers to use (default: 5)
 - `-c`: Clean database before running
 
+The script exits with code 0 when all AGS succeed, 1 when at least one AGS failed and 130 when you cancel it with Ctrl+C, so scripts and CI can tell a cancelled run from a complete one.
+
 AGS can be found on the website of the [Statistisches Bundesamt](https://www.statistikportal.de/de/gemeindeverzeichnis). A few examples for AGS:
 
 - 09780139 Sonthofen
