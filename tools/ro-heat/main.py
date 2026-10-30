@@ -264,6 +264,11 @@ def main():
         else:
             raise ValueError("Method must be 1R0C or 1R1C")
 
+        # Rounded views for display; the tables keep full precision (#137)
+        infdbclient_citydb.execute_sql_file(
+            os.path.join("sql", "04_output_views.sql"), {"output_schema": output_schema}
+        )
+
     except Exception as e:
         infdblog.exception("Error while running ro-heat tool")
         infdbhandler.stop_logger()

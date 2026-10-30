@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SERVICES_BIND_IP` in `.env` sets the host address for all published service ports (PostgreSQL, pgAdmin,
   Jupyter, FastAPI, PyGeoAPI, PostgREST, infdb-http, Sunpot CityDB); unset keeps binding to all interfaces, IPv4
   and IPv6 (#101).
+- Rounded output views (`basedata.buildings_rounded`, `ro_heat.*_rounded`, `linear_heat_density.<table>_rounded`)
+  for display and export; stored values keep full precision (#137).
 
 
 ### Fixed
