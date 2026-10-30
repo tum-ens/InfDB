@@ -22,3 +22,12 @@ The output datasets are stored in the `basedata` schema of the InfDB PostgreSQL 
 - buildings: Contains information for each specific building defined in the LOD2 database within the chosen AGS (height, floor area, number of floors, building use, building type, number of occupants, number of households, construction period, geographical information)
 - buildings_rounded: View on `buildings` for display and export; height and floor areas rounded to one decimal (0.1 m, 0.1 m²). The table keeps full precision for downstream tools.
 - bld2ts: Relates every building in the LOD2 database with its specific time series data within the chosen AGS (openmeteo hourly temperature)
+
+### Geometry Checks
+
+Read-only checks under `checks/sql` list buildings whose geometry needs a closer look (#136): missing, empty or invalid footprints and centroids (`building_geometry_invalid`), an SRID other than the configured EPSG (`building_geometry_srid`) and implausible shapes such as slivers or parts scattered far apart (`building_geometry_implausible_shape`, a heuristic). Each file starts with a `-- key: value` header (name, severity `warn`, threshold) and returns one row per flagged building of an AGS. The checks never change data. To run one by hand:
+
+```bash
+sed -e 's/{output_schema}/basedata/g' -e 's/{ags}/09185149/g' -e 's/{EPSG}/25832/g' \
+    tools/infdb-basedata-buildings/checks/sql/building_geometry_invalid.sql | psql "$DATABASE_URL"
+```
