@@ -33,6 +33,8 @@ ro-heat:
             random_seed: 42 # explain this value
             method: 1R0C_internal # 1R1C or 1R0C or 1R0C_internal
             Heated_Area_Ratio: 0.8 # ratio of heated area to total area (0-1)
+            air_change_rate: 0.5 # air changes per hour (1/h) for ventilation losses, TABULA; remove for no ventilation
+            internal_gains: 3.0 # internal gains in W/m² of reference floor area, TABULA; remove for no internal gains
         refurbishment:
             outer_wall:
                 quota: 0.33

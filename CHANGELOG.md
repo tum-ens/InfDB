@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Based on the original change by Martin Neumayer (!125). The shipped config enables the season 10-01 to 04-30 and
   a cooling setpoint of 26 °C, so results change compared to earlier runs. With 1R0C_internal a rerun now writes 0
   for buildings without heating hours instead of keeping their previous result.
+- ro-heat: ventilation losses and internal gains after TABULA/DIN EN 12831 for the EnTiSe methods (1R0C, 1R1C),
+  configurable via `air_change_rate` (shipped config 0.5 1/h, as decided in #158) and `internal_gains` (3 W/m²
+  reference floor area). Based on the original change by Martin Neumayer (!128), which used a fixed 0.25 1/h.
 
 
 ### Fixed
