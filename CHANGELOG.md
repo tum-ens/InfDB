@@ -81,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directory, so parallel AGS runs no longer share and rebuild one `.venv` (#180). Downloaded packages stay in
   `tools/.uv-cache` (git-ignored, kept by `down --volumes`), so a new run does not download them again. The dev
   containers use `/opt/venv/bin/python` as interpreter.
+- Sunpot core mounts the tracked `tools/sunpot/sunpotConfig.xml` read-only instead of a removed path, which Docker
+  had replaced with an empty directory ("Premature end of file"), and a failing core run now stops the Compose run
+  instead of reporting success (#19).
 
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684
