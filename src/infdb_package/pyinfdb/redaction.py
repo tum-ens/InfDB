@@ -1,0 +1,35 @@
+"""Helpers that keep passwords and tokens out of log messages."""
+
+import re
+import shlex
+from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Union
+
+MASK = "***"
+SECRET_KEYS = ("password", "access_token", "token")
+
+# user:password@ in connection URIs and password=... in libpq key/value strings.
+# The secret stops at "/", so host:port/path@... in plain URLs stays readable; URI passwords are percent-encoded.
+_URI_USERINFO = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)(?P<user>[^:/@\s]*):(?P<secret>[^/@\s]*)@", re.IGNORECASE)
+_KEY_VALUE = re.compile(r"\b(?P<key>password|PGPASSWORD)=(?P<secret>\S+)", re.IGNORECASE)
+
+
+def mask_db_params(params: Mapping[str, Any]) -> Dict[str, Any]:
+    """Returns a copy of the parameters with secret values replaced by a mask."""
+    return {key: (MASK if key.lower() in SECRET_KEYS and value else value) for key, value in params.items()}
+
+
+def redact_command(cmd: Union[str, Sequence[object]], secrets: Optional[Iterable[Optional[str]]] = None) -> str:
+    """Returns a loggable command line; list arguments are redacted before shell quoting can split a secret."""
+    if isinstance(cmd, str):
+        return redact(cmd, secrets)
+    secret_list = list(secrets or ())
+    return shlex.join(redact(arg, secret_list) for arg in cmd)
+
+
+def redact(text: object, secrets: Optional[Iterable[Optional[str]]] = None) -> str:
+    """Returns the text with known secret values and URI/key-value passwords masked."""
+    result = str(text)
+    for secret in sorted({s for s in secrets or () if s}, key=len, reverse=True):
+        result = result.replace(secret, MASK)
+    result = _URI_USERINFO.sub(lambda m: f"{m['scheme']}{m['user']}:{MASK}@", result)
+    return _KEY_VALUE.sub(lambda m: f"{m['key']}={MASK}", result)

@@ -64,6 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credentials; `generate-env.py` writes `.env` from it. A unit test fails if a GitLab token or one of these files is
   tracked again. After pulling, a locally modified `config-sunpot.yml` stays in place; an unmodified one is removed.
   `generate-env.py` no longer imports the removed `src.core` module; `GML_DIR` and `SUNSET_DIR` come from the config.
+- Logs no longer contain the database password or the WebDAV token: the import service masks them in the
+  "Database parameters" line, in executed commands (`citydb -p`, psql URIs, ogr2ogr `PG:` strings) and in their
+  output; pyinfdb masks them in `InfdbClient` messages and `str(client)`. New helpers `pyinfdb.mask_db_params` and
+  `pyinfdb.redact`.
+- Database passwords with special characters (`@ : / #`) work: the psql URI is percent-encoded and pyinfdb builds
+  its SQLAlchemy URL with `URL.create` (driver stays `postgresql+psycopg2`).
 
 ### Changed
 - CI: `pre-commit-hook`, `type-check` and `security` block the pipeline (they ran with `allow_failure` before).

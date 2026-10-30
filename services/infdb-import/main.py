@@ -2,7 +2,7 @@ import multiprocessing as mp
 import sys
 from typing import Callable, List
 
-from pyinfdb import InfDB
+from pyinfdb import InfDB, mask_db_params
 
 from src import (
     basemap,
@@ -79,7 +79,7 @@ def main() -> None:
     #     package.load(infdb)
 
     # Check whether the database is available before continuing.
-    log.info(f"Database parameters: {infdb.get_db_parameters_dict()}")
+    log.info(f"Database parameters: {mask_db_params(infdb.get_db_parameters_dict())}")
     log.info("Checking database availability...")
     try:
         with infdb.connect() as db:

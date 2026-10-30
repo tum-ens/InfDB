@@ -9,9 +9,10 @@ import sqlalchemy
 from psycopg2 import OperationalError
 
 from .config import InfdbConfig
+from .redaction import mask_db_params
 
 # ============================== Constants ==============================
-DB_URL_TEMPLATE: str = "postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
+DB_DRIVER: str = "postgresql+psycopg2"
 
 
 # ============================== Types ==================================
@@ -50,10 +51,10 @@ class InfdbClient:
         except OperationalError as err:
             self.log.warning(
                 "Connecting to %s was not successful. Ensure SSH/port mapping is established.",
-                self.db_params,
+                mask_db_params(self.db_params),
             )
             raise err
-        self.log.debug("InfdbClient connected to %s", self.db_params)
+        self.log.debug("InfdbClient connected to %s", mask_db_params(self.db_params))
 
     # -------------------------- Context Manager --------------------------
 
@@ -84,7 +85,7 @@ class InfdbClient:
 
     def __str__(self) -> str:  # pragma: no cover - human-readable aid
         """Returns a human-readable description of the client."""
-        return f"InfdbClient connected to {self.db_params}"
+        return f"InfdbClient connected to {mask_db_params(self.db_params)}"
 
     # --------------------------- Operations ------------------------------
 
@@ -178,12 +179,14 @@ class InfdbClient:
         Returns:
             A SQLAlchemy Engine connected to the configured database.
         """
-        db_url = DB_URL_TEMPLATE.format(
-            user=self.db_params.get("user"),
+        # URL.create escapes special characters in user and password (@, :, /, #).
+        db_url = sqlalchemy.URL.create(
+            DB_DRIVER,
+            username=self.db_params.get("user"),
             password=self.db_params.get("password"),
             host=self.db_params.get("host"),
             port=self.db_params.get("exposed_port"),
-            db=self.db_params.get("db"),
+            database=self.db_params.get("db"),
         )
         return sqlalchemy.create_engine(db_url)
 
