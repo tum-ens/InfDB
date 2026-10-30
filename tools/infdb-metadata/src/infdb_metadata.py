@@ -60,7 +60,7 @@ def get_conn(log) -> psycopg2.extensions.connection:
         "dbname": os.getenv("DB_NAME"),
         "connect_timeout": os.getenv("DB_CONNECT_TIMEOUT", "30"),
     }
-    log.info(params)
+    log.info({key: ("***" if key == "password" and value else value) for key, value in params.items()})
 
     if not params["user"] or not params["password"] or not params["dbname"]:
         raise RuntimeError(
@@ -204,8 +204,8 @@ def fetch_metadata(log, conn: psycopg2.extensions.connection) -> Dict[str, objec
     table_rows = cur.fetchall()
 
     tables_by_schema: Dict[str, List[tuple]] = {}
-    for table_catalog, table_schema, table_name, table_type in table_rows:
-        tables_by_schema.setdefault(table_schema, []).append((table_catalog, table_schema, table_name, table_type))
+    for _catalog, table_schema, table_name, table_type in table_rows:
+        tables_by_schema.setdefault(table_schema, []).append((table_schema, table_name, table_type))
 
     schemas: Dict[str, Dict[str, object]] = {}
     for catalog_name, schema_name in schema_rows:
@@ -276,7 +276,9 @@ def fetch_metadata_infdb(log, infdb_client) -> Dict[str, object]:
         Database metadata dictionary.
     """
     log.info("Fetching schema and table list...")
-    db_name = os.getenv("DB_NAME")
+    # main.py does not load .env, so fall back to the database the client is connected to.
+    client_db = infdb_client.get_db_params().get("db") if hasattr(infdb_client, "get_db_params") else None
+    db_name = os.getenv("DB_NAME") or client_db or "database"
 
     schema_rows = infdb_client.execute_query(
         """
@@ -301,8 +303,8 @@ def fetch_metadata_infdb(log, infdb_client) -> Dict[str, object]:
     # table_rows = cur.fetchall()
 
     tables_by_schema: Dict[str, List[tuple]] = {}
-    for table_catalog, table_schema, table_name, table_type in table_rows:
-        tables_by_schema.setdefault(table_schema, []).append((table_catalog, table_schema, table_name, table_type))
+    for _catalog, table_schema, table_name, table_type in table_rows:
+        tables_by_schema.setdefault(table_schema, []).append((table_schema, table_name, table_type))
 
     schemas: Dict[str, Dict[str, object]] = {}
     for catalog_name, schema_name in schema_rows:
@@ -678,4 +680,4 @@ def run_with_infdb(infdb_client, log) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(run())
+    sys.exit(run(log))
