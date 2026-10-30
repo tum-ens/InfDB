@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read-only building geometry checks for basedata-buildings (invalid or empty geometries, SRID mismatch, implausible
   shapes) in the data-quality check format (#136).
 - ro-heat: regression test for the TABULA specific heat conversion from kJ/(kg K) to J/(kg K) (#179).
+- ro-heat: configurable heating season (`heating_season_start`/`heating_season_end`, MM-DD) sets heating outside
+  the season to zero for all methods, and a configurable cooling setpoint (`cooling_setpoint`, default 24 °C) (#156).
+  Based on the original change by Martin Neumayer (!125). The shipped config enables the season 10-01 to 04-30 and
+  a cooling setpoint of 26 °C, so results change compared to earlier runs. With 1R0C_internal a rerun now writes 0
+  for buildings without heating hours instead of keeping their previous result.
 
 
 ### Fixed
