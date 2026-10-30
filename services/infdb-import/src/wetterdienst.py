@@ -1,3 +1,6 @@
+# Disabled loader (see main.py). The wetterdienst package is no longer a dependency of this service:
+# version 0.87.0 pinned aiohttp, pypdf, scikit-learn and others to versions with known vulnerabilities.
+# Re-enabling this loader needs a current wetterdienst release and an updated API call.
 import logging
 import multiprocessing as mp
 from datetime import datetime

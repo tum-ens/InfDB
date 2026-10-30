@@ -18,7 +18,6 @@ dependencies = [
     "requests-cache",
     "retry-requests",
     "numpy",
-    "wetterdienst==0.87.0",
     "duckdb>=1.0.0",
     "marshmallow>=3.13,<4",
     "charset-normalizer",

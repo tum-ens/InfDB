@@ -56,6 +56,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dependency audit: `pip-audit` replaces `safety` in the `security` CI job (safety needs an account and failed in
   every pipeline). It checks `uv.lock` and `services/infdb-import/uv.lock`. Updated because of known
   vulnerabilities: certifi, filelock, pillow, virtualenv (root) and certifi, pillow (`services/infdb-import`).
+- `services/infdb-import` no longer depends on `wetterdienst==0.87.0`. Its loader is disabled in `main.py`, and the
+  pin held aiohttp, fsspec, lxml, pyarrow, pypdf and scikit-learn at versions with known vulnerabilities.
 
 ### Changed
 - CI: `pre-commit-hook`, `type-check` and `security` block the pipeline (they ran with `allow_failure` before).
