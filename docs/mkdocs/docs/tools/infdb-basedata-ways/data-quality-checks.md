@@ -8,37 +8,35 @@ This page is generated from the check files under `checks/sql`; do not edit it b
 
 | Check | Severity | Threshold | Owner | Description |
 |-------|----------|-----------|-------|-------------|
-| `ways_without_connection` | warn | 0 | kadir | Every way should be connected to at least one building through a connection line. |
+| `buildings_without_connection_line` | warn | 0 | kadir | Every building should have a connection line to its assigned way. |
 
-## `ways_without_connection`
+## `buildings_without_connection_line`
 
 - **Tool:** `infdb-basedata-ways`
 - **Severity:** warn
 - **Threshold:** 0
 - **Owner:** kadir
-- **Source:** `checks/sql/ways_without_connection.sql`
+- **Source:** `checks/sql/buildings_without_connection_line.sql`
 
-Every way should be connected to at least one building through a connection line.
+Every building should have a connection line to its assigned way.
 
 ```sql
--- name: ways_without_connection
+-- name: buildings_without_connection_line
 -- tool: infdb-basedata-ways
 -- severity: warn
--- description: Every way should be connected to at least one building through a connection line.
+-- description: Every building should have a connection line to its assigned way.
 -- threshold: 0
 -- owner: kadir
 SELECT
-    w.id,
-    w.ags,
-    w.klasse,
-    w.objektart,
-    w.length_geo
-FROM {output_schema}.ways_per_junction w
-WHERE w.ags = '{ags}'
+    b.id,
+    b.gemeindeschluessel,
+    b.assigned_way_id
+FROM {output_schema}.buildings b
+WHERE b.gemeindeschluessel = '{ags}'
   AND NOT EXISTS (
       SELECT 1
       FROM {output_schema}.connection_lines cl
-      WHERE cl.ags = w.ags
-        AND cl.connected_way_id = w.id
+      WHERE cl.ags = b.gemeindeschluessel
+        AND cl.connected_way_id = b.assigned_way_id
   );
 ```
