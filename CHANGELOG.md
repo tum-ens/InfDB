@@ -56,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   names) as soon as a schema had tables; `python src/infdb_metadata.py` called `run()` without its logger; `main.py`
   ignored a failed export and exited with 0; IRIs contained `None` when `DB_NAME` was unset (now the connected
   database name); the connection log showed the password. `tests/unit/test_infdb_metadata.py` covers all five.
+- Import with `bkg` inactive (#174): the `opendata` schema was only created by the bkg loader, so e.g. a LoD2-only run
+  failed. The import now creates the schemas of all active sources before the loaders start. Resolving the scope
+  without `opendata.bkg_vg5000_gem` stops with a message that names the table and the `bkg` source.
 
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684

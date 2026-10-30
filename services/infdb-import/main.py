@@ -116,6 +116,9 @@ def main() -> None:
     with infdb.connect() as db:
         db.execute_sql_file("sql/changelog.sql")
 
+    # Loaders write into these schemas; without bkg nothing else created "opendata" (#174).
+    utils.ensure_source_schemas(infdb)
+
     # Ensure that administrative areas are loaded for scope
     bkg.load(infdb)
 
