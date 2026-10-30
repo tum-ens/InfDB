@@ -52,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   package `infdb`, so `uv lock`/`uv sync` in their containers failed; the demo notebook imported `from infdb`;
   `gen_api_docs.py` looked for a non-existent `infdb/` directory. The demo notebook is stored without outputs.
   `tests/unit/test_pyinfdb_name.py` guards all three.
+- `tools/infdb-metadata` runs again: both metadata exports crashed with a `ValueError` (4-tuples unpacked into 3
+  names) as soon as a schema had tables; `python src/infdb_metadata.py` called `run()` without its logger; `main.py`
+  ignored a failed export and exited with 0; IRIs contained `None` when `DB_NAME` was unset (now the connected
+  database name); the connection log showed the password. `tests/unit/test_infdb_metadata.py` covers all five.
 
 ### Security
 - `services/infdb-import` requires python-dotenv `>=1.2.2,<2` (was `1.0.1`) because of CVE-2026-28684
