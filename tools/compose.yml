@@ -16,6 +16,7 @@ include:
   - sunpot/docker-compose.yml
   - infdb-basedata-buildings/compose.yml
   - infdb-basedata-ways/compose.yml
+  - baublock/compose.yml
 
 networks:
   default:

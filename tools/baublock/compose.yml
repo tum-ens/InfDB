@@ -1,0 +1,21 @@
+services:
+    baublock:
+        profiles:
+            - baublock
+        image: infdb/baublock:latest
+        build:
+            context: .
+            dockerfile: Dockerfile
+        volumes:
+            # - ./configs:/workspaces/baublock/configs:ro  # for production
+            - .:/workspaces/baublock # for development only
+            - ../../src/infdb_package:/workspaces/infdb_package
+            # - /workspaces/baublock/.venv # Exclude .venv from volume mount
+            - .vscode:/workspaces/.vscode:ro
+        extra_hosts:
+            - "host.docker.internal:host-gateway"
+        env_file:
+            - ../../.env
+            - .env
+        environment:
+            - UV_LINK_MODE=copy
