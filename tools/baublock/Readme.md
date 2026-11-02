@@ -1,226 +1,159 @@
-# [Tool Name]
+# Baublock
 
-> **Template Notice**: This is a template README for infDB tools. Replace all placeholders in [brackets] with your tool-specific information.
+Creates Baublöcke for a municipality and aggregates building heat demand per block, as
+required for the block-based maps of the municipal heat plan (WPG Anlage 2).
 
 ## Table of Contents
 
 - [Overview](#overview)
 - [Features](#features)
 - [Prerequisites](#prerequisites)
-- [Installation](#installation)
 - [Configuration](#configuration)
 - [Usage](#usage)
 - [Output](#output)
+- [Limitations](#limitations)
 - [Troubleshooting](#troubleshooting)
 - [License and Citation](#license-and-citation)
 - [Contact](#contact)
 
 ## Overview
 
-[Provide a brief description of what your tool does and its purpose within the infDB ecosystem. Explain the problem it solves or the functionality it adds.]
+The WPG defines a Baublock in
+[§ 3 Abs. 1 Nr. 1](https://www.gesetze-im-internet.de/wpg/__3.html) as one or more
+buildings or properties enclosed by streets, rails or other natural or built boundaries.
+[WPG Anlage 2](https://www.gesetze-im-internet.de/wpg/anlage_2.html) requires several
+indicators "in Form einer baublockbezogenen Darstellung" (e.g. Wärmeverbrauchsdichte,
+predominant building type).
+
+Data providers do not delimit Baublöcke consistently: in NRW and Bavaria the block boundary follows the edge of the street (scenario 1), while in Hesse and Baden-Württemberg it follows the street centre line (scenario 2). The solution proposed below implements scenario 2.
+
+This tool derives Baublöcke from the road network that InfDB already imports, labels them
+with settlement land use and assigns the building heat demand of `ro-heat` to the blocks.
+Block boundaries follow the street centre line. It provides:
+- Block-based heat density maps (MWh/ha·a) for municipal heat planning
+- Predominant building type per block
 
 **Use Cases:**
-- [Use case 1]
-- [Use case 2]
-- [Use case 3]
+- KWP (Kommunale Wärmeplanung)
 
 ## Features
 
-- [Feature 1 - brief description]
-- [Feature 2 - brief description]
-- [Feature 3 - brief description]
-- [Feature 4 - brief description]
+- Block geometry from `basemap.de` road axes and the municipality boundary (`ST_Polygonize`),
+  with automatic closing of small gaps at open street ends
+- Land-use labelling with `basemap.de` settlement areas (Basis-DLM SIE02); blocks without
+  heated land use (forest, fields, traffic islands, …) are marked as removed
+- Heat demand, heat density and predominant building type (weighted by heat demand) per block
+- One run per AGS; results of other municipalities in the same tables are kept
+- Built-in checks: block area = municipality area, heat in blocks + outside blocks = total heat
 
 ## Prerequisites
 
-Before using this tool, ensure you have:
-
-- infDB instance running (see [infDB documentation](https://infdb.readthedocs.io/))
-- Docker and Docker Compose installed
-- [Any other specific requirements]
-
-## Installation
-
-### Clone the Repository
-
-If this tool is part of the infDB repository:
-```bash
-# Already included in infDB under tools/[tool-name]/
-cd infdb/tools/[tool-name]
-```
-
-If this is a standalone tool:
-```bash
-git clone [repository-url] [tool-name]
-cd [tool-name]
-```
+- InfDB instance running with imported open data (`bash infdb.sh import`) including
+  `bkg` (VG5000), `basemap` (`verkehrslinie`, `siedlungsflaeche`) and LoD2
+- Results of `infdb-basedata-buildings` (`basedata.buildings`) and `ro-heat`
+  (`ro_heat.annual_heating_demand`) for the same AGS
+- Docker and Docker Compose
 
 ## Configuration
 
-### Configuration File
+The tool is configured via `configs/config-baublock.yml`. Database connection parameters
+are taken from the InfDB root `.env`.
 
-The tool is configured via `configs/config-[tool-name].yml`. Copy the template first:
+**Inputs** (`baublock/inputs`): table and column names of the municipality boundary,
+streets, land use, buildings and heat demand. The defaults match the current InfDB import.
 
-```bash
-cp configs/config-[tool-name].yml.template configs/config-[tool-name].yml
-```
+**Parameters** (`baublock/parameters`):
 
-### Configuration Options
-
-Edit `configs/config-[tool-name].yml` with your settings:
-
-```yaml
-[tool-name]:
-  name: [instance-name]
-  config-infdb: "config-infdb.yml"
-  path:
-    base: "data"
-    output: "{[tool-name]/path/base}/{[tool-name]/name}"
-  logging:
-    path: "{[tool-name]/path/base}/[tool-name].log"
-    level: "INFO"  # ERROR, WARNING, INFO, DEBUG
-
-  # Tool-specific settings
-  [setting1]:
-    status: active
-    [parameter1]: [value1]
-    [parameter2]: [value2]
-
-  [setting2]:
-    [parameter1]: [value1]
-```
-
-**Configuration Parameters:**
-
-| Parameter | Description | Default | Required |
-|-----------|-------------|---------|----------|
-| `name` | Instance name | - | Yes |
-| `config-infdb` | Path to infDB config | `config-infdb.yml` | Yes |
-| `path/base` | Base data directory | `data` | Yes |
-| `logging/level` | Log verbosity | `INFO` | No |
-| [Add tool-specific parameters] | | | |
-
-### Environment Variables
-
-If needed, configure environment variables in `.env`:
-
-```bash
-CONFIG_INFDB_PATH=../infdb/configs  # Path to infDB config folder
-[TOOL]_DATA_PATH=./data             # Path to data folder
-```
+| Parameter | Description | Default |
+|-----------|-------------|---------|
+| `epsg` | Projected CRS; all tolerances are in metres | `25832` |
+| `gap_tol_m` | Open street ends closer than this to another street are connected | `3.0` |
+| `snap_grid_m` | Coordinate snapping before noding the network | `0.01` |
+| `min_area_m2` | Blocks below this area get `flag_small` | `500` |
+| `min_compactness` | Blocks below this value (4πA/P²) get `flag_sliver` | `0.15` |
+| `min_heated_area_m2` | Minimum heated land-use area for a block to be kept | `100` |
+| `road_klasse` | Street classes used as block boundaries | Gemeinde-, Kreis-, Landes-, Bundesstraße, Bundesautobahn |
+| `skip_objektart` | Street objects not used (carriageway axes of dual carriageways) | `Fahrbahnachse` |
+| `rail_objektart`, `use_rail` | Rail lines as block boundaries | `Bahnstrecke`, `false` |
+| `landuse_wohnen`, `landuse_gewerbe` | Land-use classes counted as heated area | Wohnbaufläche, gemischte Nutzung, besondere funktionale Prägung / Industrie und Gewerbe |
 
 ## Usage
 
-### Run the Tool
+> **Note:** The tool is currently being tested on Dortmund (AGS `05913000`) only.
+> This section will be updated.
 
-Execute the tool using Docker Compose:
-
-```bash
-docker compose -f tools/[tool-name]/compose.yml up
-```
-
-For standalone execution:
-```bash
-docker compose up
-```
-
-### Command-Line Options
-
-[If applicable, describe any command-line arguments or options]
+Run from the repository root:
 
 ```bash
-# Example with options
-docker compose -f tools/[tool-name]/compose.yml up --build
+bash tools/tools.sh -t baublock 05913000
 ```
 
-### Execution Modes
+The SQL scripts in `sql/` are executed in alphabetical order:
 
-[Describe different ways the tool can be run, if applicable]
+| Script | Step |
+|---|---|
+| `00_initialization.sql` | Create schema and tables, delete previous results of this AGS |
+| `01_create_blocks.sql` | Polygonize streets + municipality boundary into blocks, building checks |
+| `02_label_landuse.sql` | Land-use areas per block, keep/remove decision |
+| `03_heat_per_block.sql` | Heat demand, density and predominant building type per kept block |
 
-- **Standard Mode**: [Description]
-- **[Alternative Mode]**: [Description]
+At the end, the log shows a summary per AGS and the result of the built-in checks.
 
 ## Output
 
-### Output Location
+All tables are written to the schema `baublock` and are keyed by `gemeindeschluessel`.
 
-Results are stored in:
-```
-data/[instance-name]/
-├── [output-file-1]
-├── [output-folder]/
-│   ├── [file-1]
-│   └── [file-2]
-└── logs/
-  └── [tool-name].log
-```
+| Table | Description |
+|---|---|
+| `baublock.blocks` | All blocks: geometry, area, compactness, flags, land-use areas, `keep`, `removal_reason` |
+| `baublock.blocks_heat` | Kept blocks: heat demand (MWh/a), heat density (MWh/ha·a, based on the heated land-use area), number of heated buildings per type, predominant building type and its share |
+| `baublock.summary` | Key figures of each run |
+| `baublock.debug_*` | Street statistics, input lines, gap connectors, buildings outside or split by blocks, heated buildings outside kept blocks |
 
-### Output Format
+## Limitations
 
-[Describe the format and structure of output files]
-
-- **[Output Type 1]**: [Description and format]
-- **[Output Type 2]**: [Description and format]
-
-### Database Integration
-
-[If the tool writes to infDB, describe which tables/schemas are affected]
-
-Data is written to the following database tables:
-- `[schema].[table1]`: [Description]
-- `[schema].[table2]`: [Description]
+- Rail lines are not used as boundaries yet (parallel tracks and tram lines in the street
+  centre create sliver blocks); tunnels are not handled.
+- The VG5000 municipality boundary is generalised; some buildings near the boundary may
+  fall outside all blocks (see `debug_bld_unassigned`).
+- `ro-heat` covers residential and mixed-use buildings only; heat density in commercial and
+  industrial blocks is therefore underestimated.
+- Blocks with fewer than five buildings are not aggregated (data protection for publication).
 
 ## Troubleshooting
 
-### Common Issues
-
-**Issue**: [Common problem description]
-```
-Error message example
-```
-**Solution**: [How to fix it]
+**Issue**: `Environment variable 'SERVICES_POSTGRES_EXPOSED_PORT' is not set`
+**Solution**: `compose.yml` must load the root `.env` (`env_file: - ../../.env`).
 
 ---
 
-**Issue**: [Another common problem]
-**Solution**: [How to fix it]
+**Issue**: `relation "opendata.basemap_siedlungsflaeche" does not exist`
+**Solution**: enable the layer `siedlungsflaeche` for `basemap` in
+`configs/config-infdb-import.yml` and run the import again.
+
+---
+
+**Issue**: `blocks` is empty or `heat_total_gwh` is 0
+**Solution**: run `infdb-basedata-buildings` and `ro-heat` for the same AGS first.
 
 ### Logging
 
-Check logs for detailed error information:
 ```bash
-# View container logs
-docker compose logs [tool-name]
-
-# View application log file
-cat data/[instance-name]/logs/[tool-name].log
+docker compose -f tools/compose.yml logs baublock
+cat tools/baublock/baublock.log
 ```
-
-### Getting Help
-
-If you encounter issues:
-1. Check the logs for error messages
-2. Verify configuration settings
-3. Ensure infDB is running and accessible
-4. Review the [troubleshooting section in infDB docs](https://infdb.readthedocs.io/)
-5. Open an issue on the repository
 
 ## License and Citation
 
-This tool is licensed under the **MIT License** (MIT).
 See [LICENSE](LICENSE) for rights and obligations.
 See the *Cite this repository* function or [CITATION.cff](CITATION.cff) for citation.
 
-Copyright: [Your Institution/Organization] | [MIT](LICENSE)
-
 ## Contact
 
-[Your Name]
-[Your Position/Role]
-[Your Institution]
-Email: [your.email@domain.com]
-[Link to your profile or website]
+Nhat-Anh Pham
+TU Dortmund University
+Email: nhat-anh.pham@tu-dortmund.de
 
 ---
 
-**Part of the infDB ecosystem**: [https://infdb.readthedocs.io/](https://infdb.readthedocs.io/)
+**Part of the InfDB ecosystem**: [https://tum-ens.github.io/InfDB](https://tum-ens.github.io/InfDB)
