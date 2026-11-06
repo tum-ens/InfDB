@@ -139,48 +139,12 @@ def download_and_import_mastr_data(infdb: InfDB) -> None:
         log.error("starting now")
         log.error(f"Downloading: {data}")
 
-        # mas.download(
-        #     data=data,
-        #     mastr_table_to_db_table=custom_tables,
-        #     # alter_database_tables=False,
-        #     add_views_for_old_table_names=False,
-        # )
-
-        #    START
-        execution_times = []
-
-        for item in data:
-            start_time = time.perf_counter()
-
-            log.error("")
-            log.error("")
-            log.error("")
-            log.error(f"Downloading: {item}")
-            
-            mas.download(
-                data=[item],  
-                mastr_table_to_db_table=custom_tables,
-                # alter_database_tables=False,
-                add_views_for_old_table_names=False,
-            )
-            
-            end_time = time.perf_counter()
-            elapsed_time = end_time - start_time
-            
-            log.error(f"Processed {item} in {elapsed_time:.2f} seconds")
-            
-            # Store the result for the final summary
-            execution_times.append((item, elapsed_time))
-
-        # --- Final Summary ---
-        print("\n--- Execution Times Summary ---")
-        total_time = 0
-        for item, duration in execution_times:
-            print(f"{item}: {duration:.2f} seconds")
-            total_time += duration
-
-        print(f"Total time for all items: {total_time:.2f} seconds")
-        #    END
+        mas.download(
+            data=data,
+            mastr_table_to_db_table=custom_tables,
+            # alter_database_tables=False,
+            add_views_for_old_table_names=False,
+        )
 
         log.error("done")
 

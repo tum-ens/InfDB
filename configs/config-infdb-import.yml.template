@@ -817,22 +817,22 @@ infdb-import:
             jonas: was-here
             schema: open_mastr
             data:
-              - "wind"
-              # - "solar"
-              # - "biomass"
-              # - "hydro"
-              # - "gsgk"
-              # - "combustion"
-              # - "nuclear"
-              # - "gas"
-              # - "storage"
+              - "hydro"                   #  < 10s
+              - "balancing_area"          #  < 10s
+              - "electricity_consumer"    #  < 10s
+              - "permit"                  #  < 10s
+              - "deleted_units"           #  < 15s
+              - "deleted_market_actors"   #  < 15s
+              - "retrofit_units"          #  < 10s
+              - "nuclear"                 #  < 10s
+              - "gas"                     #  < 10s
+              - "gsgk"                    #  < 10s
+              - "biomass"                 #  < 30s
+              - "wind"                    #  < 30s
+              # - "combustion"              #  < 1m
+              # - "location"                #  < 5m
+              # - "market"                  #  < 5m
+              # - "grid"                    #  < 5m
+              # - "storage"                 #  < 15m
+              # - "solar"                   #  < 20m
               # - "storage_units"
-              # - "electricity_consumer"
-              # - "location"
-              # - "market"
-              # - "grid"
-              # - "balancing_area"
-              # - "permit"
-              # - "deleted_units"
-              # - "deleted_market_actors"
-              # - "retrofit_units"
