@@ -105,7 +105,6 @@ nav:
       - Architecture: tools/infdb-basedata-buildings/architecture.md
       - Data Pipeline: tools/infdb-basedata-buildings/data-pipeline.md
     - Synthetic Building Import: tools/synthetic-building-import.md
-    - Fresh Neuburg Setup: tools/neuburg-fresh-setup.md
     - pylovo-generation: tools/pylovo-generation.md
   - Linear Heat Density:
     - Introduction: linear-heat-density/index.md
