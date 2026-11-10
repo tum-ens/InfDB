@@ -14,8 +14,12 @@ def load (infdb: InfDB):
     if not utils.if_active("open_mastr", infdb):
         return
 
-    os.environ['USE_RECOMMENDED_NUMBER_OF_PROCESSES'] = "True"
-    os.environ['NUMBER_OF_PROCESSES'] = "6"
+    # set the number of Processes
+    number_of_processes = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "number_of_processes"])
+    if int(number_of_processes) == 0:
+        os.environ['USE_RECOMMENDED_NUMBER_OF_PROCESSES'] = "True"
+    else:
+        os.environ['NUMBER_OF_PROCESSES'] = number_of_processes
 
     download_and_import_mastr_data(infdb)
     add_geom_from_long_lat_schema(infdb)
@@ -103,6 +107,7 @@ def download_and_import_mastr_data(infdb: InfDB) -> None:
 
         schema = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "schema"])
         data = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "data"])
+        date = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "date"])
         download_path = infdb.get_config_path([infdb.get_toolname(), "sources", "open_mastr", "path"])
 
         # create schema if it doesn't exist
@@ -122,19 +127,18 @@ def download_and_import_mastr_data(infdb: InfDB) -> None:
             mastr_name: table.to_metadata(custom_metadata, schema=schema)
             for mastr_name, table in default_tables.items()
         }
-
-        # Print the tables so that you can see what was generated.
-        log.error("HERREEEE")
-        # log.error(type(mastr_table_to_db_table))
-        # log.error(type(format_mastr_table_to_db_table(mastr_table_to_db_table)))
-        # log.error(mastr_table_to_db_table)
-        # log.error(format_mastr_table_to_db_table(mastr_table_to_infdb_table))
-
         custom_metadata.create_all(infdb.get_db_engine())
 
-        # for (a, b) in custom_tables.items():
-        #     log.error(a)
-        #     log.error(repr(b))
+        # Print the avaliable Downloads
+        # mas.browse_available_downloads()
+
+        # Test whether user supplied a specific date
+        # log.error(f"this is date: {date}")
+        if date in ("latest", "current", "today"):
+            date = None
+        else:
+            log.info("Be carefull when downloading a specific date from open-mastr. Only these days are avaliable for Download:")
+            mas.browse_available_downloads()
 
         log.error("starting now")
         log.error(f"Downloading: {data}")
@@ -143,6 +147,7 @@ def download_and_import_mastr_data(infdb: InfDB) -> None:
             data=data,
             mastr_table_to_db_table=custom_tables,
             # alter_database_tables=False,
+            date=date,
             add_views_for_old_table_names=False,
         )
 

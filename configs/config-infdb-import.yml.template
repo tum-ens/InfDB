@@ -814,9 +814,12 @@ infdb-import:
         open_mastr:
             status: active
             path: "{infdb-import/path/opendata}/open_mastr/"
-            jonas: was-here
             schema: open_mastr
+            # date: "latest"
+            date: "20261001"              # <--- new snapshot every 3 Months (10. Sep 2026) (e.g. 20261001, 20260701, 20260401)
+            number_of_processes: 0        # 0 means use recommended amount
             data:
+              - "biomass"                 #  < 10s
               - "hydro"                   #  < 10s
               - "balancing_area"          #  < 10s
               - "electricity_consumer"    #  < 10s
@@ -827,7 +830,6 @@ infdb-import:
               - "nuclear"                 #  < 10s
               - "gas"                     #  < 10s
               - "gsgk"                    #  < 10s
-              - "biomass"                 #  < 30s
               - "wind"                    #  < 30s
               # - "combustion"              #  < 1m
               # - "location"                #  < 5m
