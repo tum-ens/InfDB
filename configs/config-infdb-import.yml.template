@@ -835,4 +835,3 @@ infdb-import:
               # - "grid"                    #  < 5m
               # - "storage"                 #  < 15m
               # - "solar"                   #  < 20m
-              # - "storage_units"
