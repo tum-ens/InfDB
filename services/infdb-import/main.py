@@ -88,7 +88,7 @@ def main() -> None:
         log.error(f"Database is not available: {str(e)}")
         raise
 
-    
+
 
     # Set up Foreign Data Wrapper (FDW) if active
     if utils.if_active("fdw", infdb):
@@ -191,6 +191,9 @@ def main() -> None:
     import time
 
     time.sleep(0.1)
+
+    if failed:
+        raise RuntimeError("Source import failed: " + ", ".join(failed))
 
 
 if __name__ == "__main__":

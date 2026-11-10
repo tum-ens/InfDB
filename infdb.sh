@@ -9,7 +9,7 @@
 #
 # Usage:
 #   ./infdb.sh start
-#   ./infdb.sh import
+#   ./infdb.sh import [--synthetic | --synthetic-only]
 #   ./infdb.sh stop
 #   ./infdb.sh remove [service_name] or "*" for all services
 #
@@ -27,7 +27,7 @@ print_usage() {
     cat <<'EOF'
 Usage:
   ./infdb.sh start
-  ./infdb.sh import
+  ./infdb.sh import [--synthetic | --synthetic-only]
   ./infdb.sh stop
   ./infdb.sh remove [service_name] or "*" for all services
 EOF
@@ -67,15 +67,43 @@ cmd_start() {
 }
 
 cmd_import() {
+    local synthetic=false
+    local synthetic_only=false
+    local compose_args=()
+    for arg in "$@"; do
+        case "$arg" in
+            --synthetic) synthetic=true ;;
+            --synthetic-only) synthetic=true; synthetic_only=true ;;
+            *) compose_args+=("$arg") ;;
+        esac
+    done
+    if [[ "$synthetic" == true && ${#compose_args[@]} -gt 0 ]]; then
+        echo "Synthetic import flags cannot be combined with Docker Compose arguments." >&2
+        return 1
+    fi
     ensure_from_template "configs/config-infdb-import.yml" "configs/config-infdb-import.yml.template"
-
     read -r -a selected_profiles <<< "$(read_profiles)"
-    generate_compose "${selected_profiles[@]}" "import"
+    if [[ "$synthetic" == false ]]; then
+        generate_compose "${selected_profiles[@]}" "import"
+        echo "=== Importing data ==="
+        local status=0
+        docker compose --profile import up --remove-orphans "${compose_args[@]}" || status=$?
+        generate_compose "${selected_profiles[@]}"
+        return "$status"
+    fi
 
-    echo "=== Importing data ==="
-    docker compose --profile "import" up --remove-orphans "$@" 
-
+    generate_compose "${selected_profiles[@]}" "import" "synthetic"
+    local status=0
+    if [[ "$synthetic_only" == false ]]; then
+        echo "=== Importing source data before synthetic predictions ==="
+        docker compose --profile import run --rm --build infdb-import || status=$?
+    fi
+    if [[ "$status" -eq 0 ]]; then
+        echo "=== Importing synthetic predictions for configured scope ==="
+        docker compose --profile synthetic run --rm --build synthetic-building-import || status=$?
+    fi
     generate_compose "${selected_profiles[@]}"
+    return "$status"
 }
 
 cmd_stop() {
@@ -141,6 +169,9 @@ EOF
         import)
             echo  "services/infdb-import/compose.yml"
             ;;
+        synthetic)
+            echo "tools/synthetic-building-import/compose.yml"
+            ;;
         opencloud)
             echo "services/infdb-opencloud/docker-compose.yml"
             ;;
@@ -154,7 +185,7 @@ EOF
 # Setup before initialization of services that require it.
 setup_services() {
     local profiles=("$@")
-    
+
     for profile in "${profiles[@]}"; do
         case "$profile" in
             lizmap)

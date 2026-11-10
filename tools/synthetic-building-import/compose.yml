@@ -1,0 +1,21 @@
+services:
+  synthetic-building-import:
+    profiles: [synthetic]
+    image: infdb/synthetic-building-import:latest
+    platform: ${DOCKER_DEFAULT_PLATFORM:-linux/amd64}
+    build:
+      context: .
+      dockerfile: Dockerfile
+      platforms:
+        - ${DOCKER_DEFAULT_PLATFORM:-linux/amd64}
+    env_file:
+      - ../../.env
+    environment:
+      AGS: ${AGS:-}
+      SYNTHETIC_IMPORT_CONFIG: /configs/config-infdb-import.yml
+      SYNTHETIC_DATA_DIR: /data/synthetic-building-import
+    volumes:
+      - ../../configs:/configs:ro
+      - ../../data:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

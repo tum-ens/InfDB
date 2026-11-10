@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Optional Zenodo synthetic building probability importer with municipality scope, verified caching,
+  transactional region updates, coverage reports, and draft/public record support.
 - `SECURITY.md` with private vulnerability reporting instructions
 - `CHANGELOG.md` (this file)
 - JOSS paper citation in `README.md`, `CITATION.cff` (`preferred-citation`), and the documentation

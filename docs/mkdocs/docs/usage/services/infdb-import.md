@@ -62,7 +62,7 @@ infdb-import:
     scope:
         - "09162000"  # Municipality Key (AGS)
     config-infdb: "config-infdb.yml"
-    
+
     # Database Connection (uses defaults if None)
     hosts:
         postgres:
@@ -71,8 +71,8 @@ infdb-import:
             db: None
             host: None
             exposed_port: None
-            epsg: None 
-            
+            epsg: None
+
     sources:
         zensus_2022:
             status: active
@@ -118,3 +118,12 @@ The downloaded and processed raw data files are stored in a dedicated volume wit
 
 ## License
 The infdb-import service is released under Apache License 2.0, a permissive Open Source license that allows for wide usage and distribution with minimal restrictions. See the [LICENSE](https://www.apache.org/licenses/LICENSE-2.0) file for more details.
+
+## Optional synthetic building probabilities
+
+After configuring the Zenodo source in the root `.env`, run
+`bash infdb.sh import --synthetic` to import normal source data and then load
+synthetic age/heating probabilities for the same YAML municipality scope.
+Use `bash infdb.sh import --synthetic-only` to reuse existing source data.
+See the [synthetic building import guide](../../tools/synthetic-building-import.md)
+for configuration, caching, validation, and output tables.
