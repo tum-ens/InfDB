@@ -1,7 +1,3 @@
----
-icon: material/database-import
----
-
 # Synthetic building probabilities
 
 Import building construction-period and heating-source probabilities from
@@ -80,8 +76,33 @@ docker compose exec postgres psql -U infdb_user -d infdb
 ```
 
 ```sql
-SELECT objectid, construction_year
-FROM basedata.buildings
-WHERE gemeindeschluessel = '09185149'
-LIMIT 20;
+SELECT
+    b.objectid,
+    a.age_class AS argmax_age_class,
+    ROUND(a.probability::numeric, 4) AS argmax_probability,
+    b.construction_year AS assigned_period,
+    b.construction_year = a.age_class AS matches_argmax
+FROM basedata.buildings b
+JOIN synthetic_building_energy.building_probabilities p
+    ON p.lod2_id = b.objectid
+   AND p.ags = b.gemeindeschluessel
+CROSS JOIN LATERAL (
+    SELECT age_class, probability
+    FROM (
+        VALUES
+            (1, '-1919',     p.p_age_pre1919),
+            (2, '1919-1948', p.p_age_1919_1948),
+            (3, '1949-1978', p.p_age_1949_1978),
+            (4, '1979-1990', p.p_age_1979_1990),
+            (5, '1991-2000', p.p_age_1991_2000),
+            (6, '2001-2010', p.p_age_2001_2010),
+            (7, '2011-2019', p.p_age_2011_2019),
+            (8, '2020-',     p.p_age_2020_plus)
+    ) AS ages(period_order, age_class, probability)
+    ORDER BY probability DESC, period_order
+    LIMIT 1
+) a
+WHERE b.gemeindeschluessel = '09185149'
+ORDER BY b.objectid
+LIMIT 100;
 ```
