@@ -127,7 +127,10 @@ bash infdb.sh import
 
 Configure a Zenodo dataset in `.env`, then run `bash infdb.sh import --synthetic`.
 To reuse existing BKG/LoD2 data, run `bash infdb.sh import --synthetic-only`.
-See the [synthetic import guide](docs/mkdocs/docs/tools/synthetic-building-import.md).
+Set `BUILDINGS_CONSTRUCTION_YEAR_SOURCE=synthetic` and run the existing
+`infdb-basedata-buildings` tool to assign construction periods from the imported
+probabilities, with census fallback. See the
+[complete integration guide](docs/mkdocs/docs/tools/synthetic-building-import.md).
 
 #### Stop InfDB
 ```bash

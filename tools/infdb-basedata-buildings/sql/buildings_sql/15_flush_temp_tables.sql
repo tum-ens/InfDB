@@ -3,7 +3,14 @@ DECLARE
     v_changelog_id BIGINT;
 BEGIN
 -- create a new changelog id and store it in a variable for later reference in the insert statements
-SELECT public.fn_begin_changelog('{tool_name}', 'no comment', session_user::TEXT, '{ags}', '{process_id}') INTO v_changelog_id;
+SELECT public.fn_begin_changelog(
+    '{tool_name}',
+    concat('construction_year_source={construction_year_source}',
+           '; prediction_schema={construction_year_schema}',
+           '; dataset_versions={construction_year_dataset_versions}',
+           '; seed={random_seed}'),
+    session_user::TEXT, '{ags}', '{process_id}'
+) INTO v_changelog_id;
 
 -- =========================================================
 -- buildings (global)

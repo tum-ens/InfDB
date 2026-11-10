@@ -8,8 +8,10 @@ Import building-level construction-period and heating-carrier probabilities from
 Zenodo GeoPackage into InfDB. The tool uses the municipality scope already selected
 for the source import and joins predictions by LoD2 identifier.
 
-The source model runs separately. This tool imports its outputs; it does not run
-prediction models or assign construction periods in `basedata.buildings`.
+The source model runs separately. This importer stores its outputs, and the existing
+`infdb-basedata-buildings` tool now optionally uses them to assign construction
+periods in `basedata.buildings`. Together these steps implement the complete flow:
+Zenodo → probability table → basedata-buildings → construction period.
 
 ## Pipeline
 
@@ -25,6 +27,8 @@ YAML scope -> BKG AGS codes -> eligible LoD2 objectids
 Indexed lookup by lod2_id -> validate -> stage -> commit selected regions
                      |
 Probability table + source provenance + JSON coverage report
+                     |
+basedata-buildings (synthetic mode) -> construction_year + census fallback
 ```
 
 ## Before you start
@@ -126,6 +130,69 @@ docker compose --env-file .env \
 The runner's `AGS` selects that municipality. The Python multi-municipality runner
 can also select this tool, but its existing connection-termination behavior makes
 the import entrypoint preferable when other database work is running.
+
+## Use predictions in basedata-buildings
+
+Downloading the probabilities and assigning construction periods are two explicit
+steps, consistent with InfDB's separation of source import and processing tools.
+
+**1. Enable building-level construction-period probabilities in the root `.env`:**
+
+```dotenv
+BUILDINGS_CONSTRUCTION_YEAR_SOURCE=synthetic
+SYNTHETIC_DB_SCHEMA=synthetic_building_energy
+```
+
+Use the same schema for import and assignment. If an earlier hand-loaded table
+occupies that schema, choose a new name for **both** steps as described below.
+
+**2. Import the configured Zenodo file for your YAML scope:**
+
+```bash
+bash infdb.sh import --synthetic
+# With BKG/LoD2 already loaded, use --synthetic-only instead.
+```
+
+**3. Run the existing building base-data tool:**
+
+```bash
+bash tools/tools.sh -t infdb-basedata-buildings 09185149
+```
+
+The full base-data pipeline still requires its usual census, geometry, and other
+input tables for occupants, households, building type, and time-series processing.
+Synthetic age predictions replace the age-probability source for matched buildings;
+they do not remove those other input requirements.
+
+Inside the base-data tool, `09_fill_construction_year.sql` now:
+
+1. Samples a period from each matched building's eight age probabilities using the
+   existing `assign_weighted_year` function and objectid/seed hash.
+2. Uses the existing census grid, nearest-grid, and state-level fallbacks only for
+   buildings that still have no construction period.
+3. Reports counts of synthetic, census, and unresolved assignments.
+
+Census fallback cannot overwrite a synthetic assignment. Sampling is reproducible
+for the same seed and probabilities; it does not select the largest probability
+or claim an observed exact year. Existing downstream labels are preserved:
+`-1919`, `1919-1948`, `1949-1978`, `1979-1990`, `1991-2000`, `2001-2010`,
+`2011-2019`, and `2020-`.
+
+The base-data run's existing `public.changelog` entry records the assignment mode,
+prediction schema, dataset-version IDs, and seed. Building rows already reference
+that changelog entry. The probability snapshot is copied into a session-local table
+before processing, so another import cannot change it halfway through a run.
+
+**Default behavior remains census-only.** Set
+`BUILDINGS_CONSTRUCTION_YEAR_SOURCE=census` to use it. Alternatively, configure
+`data.construction_year_source` and `data.synthetic_schema` in the building tool's
+YAML. Environment settings override those YAML values; remove the corresponding
+environment variables if you want the YAML values to control the run.
+
+Explicit synthetic mode fails before processing if the prediction table is missing,
+incompatible, invalid, ambiguous, or empty for the municipality. Individual
+unmatched buildings use census fallback. Heating-carrier probabilities remain
+available in the imported table; this change does not assign heating systems.
 
 ## Cache and reports
 
@@ -237,6 +304,12 @@ Install the tool dependencies first, or run the tests in its built container.
 source data. It creates a uniquely named test schema and removes it afterward.
 The test checks reruns, scope isolation, invalid-data rollback, and duplicate-ID
 rollback. It never replaces the configured output schema.
+
+The companion `tests/unit/test_basedata_construction_year.py` tests the actual
+construction-period SQL against isolated PostGIS/census fixtures. It verifies
+synthetic precedence, census-only compatibility, grid/nearest/state fallback,
+reproducibility, downstream labels, and invalid-source handling. Its PostgreSQL
+tests also use `SYNTHETIC_TEST_DB=1` and remove their fixture schemas afterward.
 
 A full live Zenodo draft download needs an owner-authorized token. Fixture tests do
 not establish access to a particular draft. No Zenodo credentials are bundled.

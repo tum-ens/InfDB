@@ -21,3 +21,12 @@ The output datasets are stored in the `basedata` schema of the InfDB PostgreSQL 
 - buildings_grid_1km: Contains Zensus 2022 building information for 1km x 1km grid cells (number of inhabitants, average household size, distribution of building types, distribution of construction years).
 - buildings: Contains information for each specific building defined in the LOD2 database within the chosen AGS (height, floor area, number of floors, building use, building type, number of occupants, number of households, construction period, geographical information)
 - bld2ts: Relates every building in the LOD2 database with its specific time series data within the chosen AGS (openmeteo hourly temperature)
+
+
+### Optional building-level construction periods
+
+With `BUILDINGS_CONSTRUCTION_YEAR_SOURCE=synthetic`, stage 09 first uses the
+building-specific age probabilities imported from Zenodo. The existing weighted
+sampler and seed determine the construction period. Census grid/nearest/state
+fallbacks fill only unmatched buildings. With the default `census` setting the
+original source selection is retained. See [configuration and usage](usage.md#construction-period-source).
