@@ -6,7 +6,7 @@ import json
 import shutil
 import zipfile
 from contextlib import contextmanager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Iterator
 from urllib.parse import urlsplit
 
@@ -102,7 +102,14 @@ def extract_geopackage(archive: Path, destination: Path) -> None:
     partial = destination.with_suffix(".partial")
     try:
         with zipfile.ZipFile(archive) as zipped:
-            members = [item for item in zipped.infolist() if not item.is_dir() and item.filename.endswith(".gpkg")]
+            members = [
+                item
+                for item in zipped.infolist()
+                if not item.is_dir()
+                and item.filename.endswith(".gpkg")
+                and "__MACOSX" not in PurePosixPath(item.filename).parts
+                and not PurePosixPath(item.filename).name.startswith("._")
+            ]
             if len(members) != 1:
                 raise ValueError("ZIP must contain exactly one .gpkg file")
             with zipped.open(members[0]) as source, partial.open("wb") as output:

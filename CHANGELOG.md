@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - JOSS paper citation in `README.md`, `CITATION.cff` (`preferred-citation`), and the documentation
 
 ### Fixed
+- Ignore macOS metadata entries when extracting the prediction GeoPackage from a ZIP.
 - Keep the shared database client on SQLAlchemy 2.0 for psycopg2 and bundled GeoAlchemy2 compatibility.
 
 ## [4.1.4] - 2026-06-09

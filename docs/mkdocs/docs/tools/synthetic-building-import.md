@@ -204,7 +204,8 @@ data/synthetic-building-import/
 Metadata is fetched each run. A cached archive is reused only after checksum
 verification. Set `SYNTHETIC_REFRESH=true` to force another download. Interrupted
 or incorrect downloads never replace a verified cached archive. ZIP extraction
-streams exactly one `.gpkg` member into a fixed destination; archive paths are not
+ignores macOS `__MACOSX`/`._` metadata and streams exactly one real `.gpkg`
+member into a fixed destination; archive paths are not
 used to create directories. No other ZIP contents are extracted.
 
 A shared filesystem lock prevents overlapping cache writes. Database imports use

@@ -154,6 +154,16 @@ class DownloadTests(unittest.TestCase):
                 zenodo.download(Mock(), replace(settings(Path(directory)), refresh=True), metadata, destination)
                 self.assertEqual(get.call_count, 2)
 
+    def test_macos_metadata_does_not_count_as_a_geopackage(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            archive, output = Path(directory) / "file.zip", Path(directory) / "file.gpkg"
+            with zipfile.ZipFile(archive, "w") as zipped:
+                zipped.writestr("folder/data.gpkg", b"real database")
+                zipped.writestr("__MACOSX/folder/._data.gpkg", b"metadata")
+                zipped.writestr("folder/._data.gpkg", b"metadata")
+            zenodo.extract_geopackage(archive, output)
+            self.assertEqual(output.read_bytes(), b"real database")
+
     def test_multiple_geopackages_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             archive = Path(directory) / "file.zip"
