@@ -8,13 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Public, token-free Zenodo downloading and a fresh Neuburg-only setup guide.
 - Optional synthetic construction-period assignment in `infdb-basedata-buildings`, using
   imported age probabilities with reproducible sampling, census fallback, and run provenance.
 - Optional Zenodo synthetic building probability importer with municipality scope, verified caching,
-  transactional region updates, coverage reports, and draft/public record support.
+  transactional region updates, coverage reports, and anonymous published-record downloads.
 - `SECURITY.md` with private vulnerability reporting instructions
 - `CHANGELOG.md` (this file)
 - JOSS paper citation in `README.md`, `CITATION.cff` (`preferred-citation`), and the documentation
+
+### Fixed
+- Keep the shared database client on SQLAlchemy 2.0 for psycopg2 and bundled GeoAlchemy2 compatibility.
 
 ## [4.1.4] - 2026-06-09
 

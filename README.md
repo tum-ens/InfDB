@@ -125,6 +125,8 @@ bash infdb.sh import
 
 #### Optional synthetic building probabilities
 
+For a new Neuburg-only instance, follow the [fresh setup guide](docs/mkdocs/docs/tools/neuburg-fresh-setup.md).
+
 Configure a Zenodo dataset in `.env`, then run `bash infdb.sh import --synthetic`.
 To reuse existing BKG/LoD2 data, run `bash infdb.sh import --synthetic-only`.
 Set `BUILDINGS_CONSTRUCTION_YEAR_SOURCE=synthetic` and run the existing

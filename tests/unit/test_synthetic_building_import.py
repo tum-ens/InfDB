@@ -26,10 +26,8 @@ COLUMNS = settings_module.COLUMNS
 def settings(directory: Path) -> Settings:
     """Return isolated settings without using credentials from the host."""
     return Settings(
-        "draft",
         "123",
         "predictions.gpkg.zip",
-        "test-token",
         "https://zenodo.org",
         "building_probabilities",
         directory,
@@ -53,29 +51,18 @@ def make_gpkg(path: Path, rows: list[tuple]) -> None:
 
 
 class DownloadTests(unittest.TestCase):
-    """Verify authenticated metadata, cache integrity, and safe archive handling."""
+    """Verify public metadata, cache integrity, and safe archive handling."""
 
-    def test_draft_metadata_uses_returned_download_link(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            config = settings(Path(directory))
-            response = Mock()
-            response.__enter__ = Mock(return_value=response)
-            response.__exit__ = Mock(return_value=False)
-            response.json.return_value = [
-                {
-                    "filename": config.filename,
-                    "checksum": "a" * 32,
-                    "filesize": 42,
-                    "links": {"download": "https://zenodo.org/content"},
-                }
-            ]
-            with patch.object(zenodo, "get_response", return_value=response) as get:
-                metadata = zenodo.file_metadata(Mock(), config)
-            self.assertEqual(metadata["url"], "https://zenodo.org/content")
-            self.assertIn("/deposit/depositions/123/files", get.call_args.args[1])
+    def test_missing_public_file_fails(self) -> None:
+        response = Mock()
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        response.json.return_value = {"files": []}
+        with patch.object(zenodo, "get_response", return_value=response), self.assertRaises(ValueError):
+            zenodo.file_metadata(Mock(), settings(Path(".")))
 
     def test_published_metadata(self) -> None:
-        config = replace(settings(Path(".")), mode="published")
+        config = settings(Path("."))
         response = Mock()
         response.__enter__ = Mock(return_value=response)
         response.__exit__ = Mock(return_value=False)
@@ -87,18 +74,27 @@ class DownloadTests(unittest.TestCase):
         with patch.object(zenodo, "get_response", return_value=response):
             self.assertEqual(zenodo.file_metadata(Mock(), config)["size"], 42)
 
-    def test_authentication_and_foreign_host_rejected(self) -> None:
+    def test_requests_are_anonymous_and_foreign_hosts_rejected(self) -> None:
         config = settings(Path("."))
         session = Mock()
         session.get.return_value.status_code = 200
-        zenodo.get_response(session, "https://zenodo.org/example", config)
-        self.assertEqual(session.get.call_args.kwargs["headers"]["Authorization"], "Bearer test-token")
+        with patch.dict(os.environ, {"SYNTHETIC_ZENODO_TOKEN": "unused-legacy-token"}):
+            zenodo.get_response(session, "https://zenodo.org/example", config)
+        self.assertNotIn("Authorization", session.get.call_args.kwargs["headers"])
+        self.assertIsInstance(session.get.call_args.kwargs["auth"], zenodo.AnonymousAuth)
         with self.assertRaises(ValueError):
             zenodo.get_response(session, "https://example.com/file", config)
         self.assertEqual(session.get.call_count, 1)
-        session.get.reset_mock()
-        zenodo.get_response(session, "https://zenodo.org/example", replace(config, mode="published"))
-        self.assertNotIn("Authorization", session.get.call_args.kwargs["headers"])
+
+    def test_netrc_authentication_is_not_used(self) -> None:
+        import requests
+
+        with requests.Session() as session:
+            session.auth = zenodo.AnonymousAuth()
+            with patch("requests.sessions.get_netrc_auth", side_effect=AssertionError("netrc must not be read")):
+                request = session.prepare_request(requests.Request("GET", "https://zenodo.org/api/records/123"))
+            self.assertNotIn("Authorization", request.headers)
+            self.assertTrue(session.trust_env)
 
     def test_failed_download_does_not_replace_good_cache(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -194,9 +190,8 @@ class ValidationTests(unittest.TestCase):
         with patch.dict(os.environ, environment, clear=True):
             self.assertEqual(Settings.from_env().patterns, ("09185149%", "09%"))
             os.environ["SYNTHETIC_ZENODO_MODE"] = "draft"
-            with self.assertRaises(ValueError):
-                Settings.from_env()
-            os.environ["SYNTHETIC_ZENODO_TOKEN"] = "test"
+            self.assertEqual(Settings.from_env().mode, "published")
+            os.environ["SYNTHETIC_ZENODO_TOKEN"] = "unused"
             os.environ["SYNTHETIC_ZENODO_FILENAME"] = "../escape.zip"
             with self.assertRaises(ValueError):
                 Settings.from_env()
@@ -300,7 +295,7 @@ class TransactionTests(unittest.TestCase):
             provenance = {
                 "base_url": config.base_url,
                 "record_id": "123",
-                "mode": "draft",
+                "mode": "published",
                 "filename": "fixture.gpkg",
                 "checksum": "md5:" + "a" * 32,
                 "gpkg_sha256": "b" * 64,

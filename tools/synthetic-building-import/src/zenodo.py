@@ -1,4 +1,4 @@
-"""Authenticated Zenodo downloads with checksums and an atomic local cache."""
+"""Public Zenodo downloads with checksums and an atomic local cache."""
 
 import fcntl
 import hashlib
@@ -12,9 +12,19 @@ from urllib.parse import urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
+from requests.auth import AuthBase
 from urllib3.util.retry import Retry
 
 from .settings import Settings
+
+
+class AnonymousAuth(AuthBase):
+    """Prevent requests from using machine-level Zenodo credentials."""
+
+    def __call__(self, request: requests.PreparedRequest) -> requests.PreparedRequest:
+        """Keep the request anonymous while retaining proxy/environment support."""
+        request.headers.pop("Authorization", None)
+        return request
 
 
 def digest(path: Path, algorithm: str) -> str:
@@ -35,32 +45,28 @@ def checksum_parts(checksum: str) -> tuple[str, str]:
 
 
 def get_response(session: requests.Session, url: str, settings: Settings, stream: bool = False) -> requests.Response:
-    """Issue an authenticated GET only to the configured Zenodo host."""
+    """Issue an anonymous GET only to the configured public Zenodo host."""
     if urlsplit(url).scheme != "https" or urlsplit(url).netloc != urlsplit(settings.base_url).netloc:
         raise ValueError("Zenodo returned a file URL outside the configured HTTPS host")
     headers = {"User-Agent": "InfDB-synthetic-building-import/0.1"}
-    if settings.mode == "draft":
-        headers["Authorization"] = f"Bearer {settings.token}"
-    response = session.get(url, headers=headers, timeout=(15, 120), stream=stream, allow_redirects=False)
-    # Refuse redirects so credentials cannot reach another host.
+    response = session.get(
+        url, headers=headers, auth=AnonymousAuth(), timeout=(15, 120), stream=stream, allow_redirects=False
+    )
+    # Use the API-provided content URL directly; do not follow unexpected redirects.
     if response.status_code != 200:
         response.close()
-        raise RuntimeError(f"Zenodo request failed (HTTP {response.status_code}); check record access and token")
+        raise RuntimeError(
+            f"Zenodo request failed (HTTP {response.status_code}); the record and file must be published and public"
+        )
     return response
 
 
 def file_metadata(session: requests.Session, settings: Settings) -> dict:
-    """Resolve the configured file through the published or draft metadata API."""
-    if settings.mode == "draft":
-        endpoint = f"{settings.base_url}/api/deposit/depositions/{settings.record_id}/files"
-        with get_response(session, endpoint, settings) as response:
-            files = response.json()
-        matches = [item for item in files if item["filename"] == settings.filename]
-    else:
-        endpoint = f"{settings.base_url}/api/records/{settings.record_id}"
-        with get_response(session, endpoint, settings) as response:
-            files = response.json()["files"]
-        matches = [item for item in files if item["key"] == settings.filename]
+    """Resolve a file and checksum through the anonymous published-record API."""
+    endpoint = f"{settings.base_url}/api/records/{settings.record_id}"
+    with get_response(session, endpoint, settings) as response:
+        files = response.json()["files"]
+    matches = [item for item in files if item["key"] == settings.filename]
     if len(matches) != 1:
         raise ValueError("Configured file was not uniquely found in the Zenodo record")
     item = matches[0]
@@ -125,7 +131,7 @@ def cached_dataset(settings: Settings) -> Iterator[tuple[Path, dict]]:
             ),
         )
         metadata = file_metadata(session, settings)
-        # Draft contents can change while the record ID stays the same.
+        # Cache by checksum as well as record ID to detect any changed file.
         _, checksum = checksum_parts(metadata["checksum"])
         directory = directory / checksum
         directory.mkdir(exist_ok=True)

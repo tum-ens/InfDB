@@ -16,7 +16,7 @@ Zenodo → probability table → basedata-buildings → construction period.
 ## Pipeline
 
 ```text
-.env: Zenodo record + filename + optional draft token
+.env: public Zenodo record + filename (no token)
                      |
 Download metadata -> verify cached file or download -> verify checksum
                      |
@@ -57,34 +57,24 @@ Copy the synthetic settings from `.env.template` into your ignored root `.env`.
 For a **published public record**, set:
 
 ```dotenv
-SYNTHETIC_ZENODO_MODE=published
 SYNTHETIC_ZENODO_BASE_URL=https://zenodo.org
 SYNTHETIC_ZENODO_RECORD_ID=<specific-version-record-id>
 SYNTHETIC_ZENODO_FILENAME=need_lod2_building_probabilities.gpkg.zip
-SYNTHETIC_ZENODO_TOKEN=
 SYNTHETIC_GPKG_LAYER=building_probabilities
 SYNTHETIC_REFRESH=false
 SYNTHETIC_DB_SCHEMA=synthetic_building_energy
 ```
 
-For an **unpublished draft**, use its upload/deposition ID and your account token:
+Only published, publicly downloadable files are supported. The tool reads
+`/api/records/{id}`, selects the configured file, and downloads it anonymously.
+No Zenodo account, token, or publication permissions are required. Legacy
+`SYNTHETIC_ZENODO_MODE` and `SYNTHETIC_ZENODO_TOKEN` settings are ignored.
 
-```dotenv
-SYNTHETIC_ZENODO_MODE=draft
-SYNTHETIC_ZENODO_RECORD_ID=<draft-id>
-SYNTHETIC_ZENODO_TOKEN=<your-token>
-```
+Use a specific published version's record ID for reproducible imports. A reserved
+draft DOI is not sufficient: the record and its file must actually be published
+and public. The previously used draft ID may differ from the final published ID.
 
-The draft API lists files at `/api/deposit/depositions/{id}/files`. The tool follows
-the returned `links.download`, including the authenticated draft-content endpoint.
-Public records use `/api/records/{id}` and the selected file's link. No publishing,
-uploading, or record edits occur. Use `https://sandbox.zenodo.org` and a Sandbox
-account token for Sandbox records. Keep tokens out of Git, command arguments, PRs,
-and logs. Public mode does not send the token.
-
-Pin a version's record ID for repeatable published imports. A draft can change
-under the same ID; its checksum distinguishes each downloaded revision. Authentication
-or missing-file errors stop the run instead of falling back to another dataset.
+See the [fresh Neuburg setup](neuburg-fresh-setup.md) for a complete starting point.
 
 The connection uses the existing `SERVICES_POSTGRES_HOST`,
 `SERVICES_POSTGRES_EXPOSED_PORT`, `SERVICES_POSTGRES_DB`,
@@ -200,7 +190,7 @@ The Compose service mounts the repository's ignored `data/` directory:
 
 ```text
 data/synthetic-building-import/
-├── draft/                       # or published/
+├── published/
 │   └── <record-id>/
 │       ├── .lock
 │       └── <checksum>/
@@ -292,7 +282,7 @@ stable source ID rather than a generated database ID.
 
 ## Validation and development
 
-Unit tests cover draft/public metadata, authentication boundaries, checksum/cache
+Unit tests cover public metadata, anonymous requests, checksum/cache
 failures, archive handling, probability validation, and environment settings:
 
 ```bash
@@ -311,8 +301,8 @@ synthetic precedence, census-only compatibility, grid/nearest/state fallback,
 reproducibility, downstream labels, and invalid-source handling. Its PostgreSQL
 tests also use `SYNTHETIC_TEST_DB=1` and remove their fixture schemas afterward.
 
-A full live Zenodo draft download needs an owner-authorized token. Fixture tests do
-not establish access to a particular draft. No Zenodo credentials are bundled.
+The dataset's published record ID must be supplied before a live dataset download
+can be tested. No Zenodo token is read or sent by the importer.
 
 ## References
 

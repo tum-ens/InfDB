@@ -25,10 +25,8 @@ COLUMNS = ("building_uid", "citygml_id", "lod2_id", "tile_id", *AGE_COLUMNS, *HE
 class Settings:
     """Configuration shared by the downloader and database importer."""
 
-    mode: str
     record_id: str
     filename: str
-    token: str = field(repr=False)
     base_url: str
     layer: str
     data_dir: Path
@@ -36,25 +34,22 @@ class Settings:
     schema: str
     patterns: tuple[str, ...]
     database: dict[str, str] = field(repr=False)
+    mode: str = field(default="published", init=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
         """Load configuration, rejecting missing or unsafe settings before I/O."""
-        mode = os.getenv("SYNTHETIC_ZENODO_MODE", "published")
         record_id = os.getenv("SYNTHETIC_ZENODO_RECORD_ID", "")
         filename = os.getenv("SYNTHETIC_ZENODO_FILENAME", "")
-        token = os.getenv("SYNTHETIC_ZENODO_TOKEN", "")
         base_url = os.getenv("SYNTHETIC_ZENODO_BASE_URL", "https://zenodo.org").rstrip("/")
-        if mode not in {"published", "draft"} or not re.fullmatch(r"[0-9]+", record_id):
-            raise ValueError("Set a numeric SYNTHETIC_ZENODO_RECORD_ID and mode published or draft")
+        if not re.fullmatch(r"[0-9]+", record_id):
+            raise ValueError("Set SYNTHETIC_ZENODO_RECORD_ID to a published public record ID")
         if not filename or Path(filename).name != filename or "\\" in filename:
             raise ValueError("SYNTHETIC_ZENODO_FILENAME must be a filename without directories")
         if not filename.endswith((".gpkg", ".gpkg.zip")):
             raise ValueError("Expected a .gpkg or .gpkg.zip Zenodo file")
         if base_url not in {"https://zenodo.org", "https://sandbox.zenodo.org"}:
             raise ValueError("Only the official Zenodo and Sandbox HTTPS hosts are supported")
-        if mode == "draft" and not token:
-            raise ValueError("Draft downloads require SYNTHETIC_ZENODO_TOKEN")
         config = Path(os.getenv("SYNTHETIC_IMPORT_CONFIG", "configs/config-infdb-import.yml"))
         raw = os.getenv("AGS", "").strip()
         if raw:
@@ -86,10 +81,8 @@ class Settings:
             }.items()
         }
         return cls(
-            mode,
             record_id,
             filename,
-            token,
             base_url,
             os.getenv("SYNTHETIC_GPKG_LAYER", "building_probabilities"),
             Path(os.getenv("SYNTHETIC_DATA_DIR", "data/synthetic-building-import")),
