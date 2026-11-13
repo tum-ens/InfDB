@@ -14,8 +14,8 @@ services:
             #POSTGRES_HOST: postgres
             #POSTGRES_PORT: 5432
             #POSTGRES_DB: ${SERVICES_POSTGRES_DB}
-            #POSTGRES_USER: ${SERVICES_POSTGRES_USER}
-            POSTGRES_PASSWORD: ${SERVICES_POSTGRES_PASSWORD}
+            POSTGRES_USER: ${ADMIN_POSTGRES_USER}
+            POSTGRES_PASSWORD: ${ADMIN_POSTGRES_PASSWORD}
         ports:
             - ${SERVICES_PGADMIN_EXPOSED_PORT}:80
         volumes:
