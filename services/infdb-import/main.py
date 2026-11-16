@@ -6,7 +6,7 @@ from pyinfdb import InfDB
 from src import (
     basemap,
     bkg,
-    census2022,
+    census2022_2011,
     dwd,
     gebaeude_neuburg,
     infdb_fdw_setup,
@@ -89,8 +89,6 @@ def main() -> None:
         log.error(f"Database is not available: {str(e)}")
         raise
 
-    
-
     # Set up Foreign Data Wrapper (FDW) if active
     if utils.if_active("fdw", infdb):
         log.info("Setting up Foreign Data Wrapper (FDW)...")
@@ -128,7 +126,7 @@ def main() -> None:
     processes.append(mp.Process(target=_run_loader, args=(tabula.load,), name="tabula"))
     processes.append(mp.Process(target=_run_loader, args=(plz.load,), name="plz"))
     processes.append(mp.Process(target=_run_loader, args=(basemap.load,), name="basemap"))
-    processes.append(mp.Process(target=_run_loader, args=(census2022.load,), name="census2022"))
+    processes.append(mp.Process(target=_run_loader, args=(census2022_2011.load,), name="census2022_2011"))
     processes.append(mp.Process(target=_run_loader, args=(openmeteo.load,), name="openmeteo"))
     processes.append(mp.Process(target=_run_loader, args=(kwp_nrw.load,), name="kwp_nrw"))
     processes.append(mp.Process(target=_run_loader, args=(kwp_nrw_oberhausen.load,), name="kwp_nrw_oberhausen"))
