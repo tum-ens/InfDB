@@ -816,7 +816,7 @@ infdb-import:
             path: "{infdb-import/path/opendata}/open_mastr/"
             schema: open_mastr
             # date: "latest"
-            date: "20261001"              # <--- new snapshot every 3 Months (10. Sep 2026) (e.g. 20261001, 20260701, 20260401)
+            date: "20261001"              # <--- new snapshot every 3 Months (10. Sep 2026) (e.g. 20260701, 20260401, 20260101)
             number_of_processes: 0        # 0 means use recommended amount
             data:
               - "biomass"                 #  < 10s

@@ -1,7 +1,6 @@
 import sys
 import os
 import logging
-import time
 from open_mastr import Mastr, format_mastr_table_to_db_table
 
 from . import utils
@@ -153,10 +152,12 @@ def download_and_import_mastr_data(infdb: InfDB) -> None:
 
         log.error("done")
 
-        # TODO: - Why are the table created in the citydb schema? (most tables are in correct schema, but not all)
-        #       - Move the tables to a opendata.open-mastr schema (what table were created exactly?)
+        # TODO: 
+        #       - nothing :)
 
         # Done:        
+        #       - Why are the table created in the citydb schema? (most tables are in correct schema, but not all)
+        #       - Move the tables to a opendata.open-mastr schema (what table were created exactly?)
         #       - place some thought into not redownloading the files and their locations(for some reason they seem to be persistant??)
         #       - make them have ags data???
         #       - open-mastr logging -> ingegrate into infdb_logger  
