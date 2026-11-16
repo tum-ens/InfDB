@@ -10,6 +10,7 @@ from pyinfdb import InfDB
 from sqlalchemy import text, MetaData
 
 def load (infdb: InfDB):
+
     if not utils.if_active("open_mastr", infdb):
         return
 
@@ -25,6 +26,10 @@ def load (infdb: InfDB):
 
 
 def add_geom_from_long_lat_schema(infdb: InfDB):
+    """
+    Scan the `open_mastr` schema for tables with longitude and latitude columns.
+    Parse the coordinates and add a populated `geom` column to each matching table.
+    """
     log = infdb.get_worker_logger()
     schema = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "schema"])
 
@@ -56,6 +61,7 @@ def add_geom_from_long_lat_schema(infdb: InfDB):
 
 
 def add_geom_from_long_lat_table(infdb: InfDB, table_name: str):
+    """Parse coordinates from the `long` and `lat` columns and add a `geom` column."""
     log = infdb.get_worker_logger()
     schema = infdb.get_config_value([infdb.get_toolname(), "sources", "open_mastr", "schema"])
 
@@ -83,7 +89,6 @@ def add_geom_from_long_lat_table(infdb: InfDB, table_name: str):
     """)
 
     # Execute within a transaction block
-    # engine.begin() automatically commits on success and rolls back on failure
     try:
         with engine.begin() as conn:
             conn.execute(add_col_sql)
