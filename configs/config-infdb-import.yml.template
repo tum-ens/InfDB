@@ -48,7 +48,10 @@ infdb-import:
             port: 54328  # Central InfDB instance port
             db: "infdb"  # Central InfDB database name
             user: "infdb_user"  # Central InfDB user
-            password: "infdb"  # Central InfDB password
+            password: "infdb"  # Central InfDB password; leave empty ("") to read FDW_CENTRAL_DB_PASSWORD from .env
+        server_options:  # postgres_fdw server options, see docs: development/fdw-performance.md
+            extensions: "postgis"  # evaluate PostGIS filters and joins on the central server
+            fetch_size: "10000"  # rows per round trip (postgres_fdw default: 100)
         foreign_schema: "opendata"  # Schema to import via FDW
         local_schema: "opendata_fdw"  # Local schema name for FDW mapping
         read_only: true # default is True - set to False to allow write access to foreign tables (not recommended for production)

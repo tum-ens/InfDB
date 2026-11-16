@@ -125,6 +125,7 @@ nav:
     - Documentation: development/documentation.md
     - Code of Conduct: development/code-of-conduct.md
     - Tips & Tricks: development/tips-and-tricks.md
+    - FDW Performance: development/fdw-performance.md
 
 
 markdown_extensions:
