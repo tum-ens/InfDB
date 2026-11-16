@@ -100,6 +100,7 @@ def add_geom_from_long_lat_table(infdb: InfDB, table_name: str):
 
 def download_and_import_mastr_data(infdb: InfDB) -> None:
     try:
+        # let open-MaSrR inherit the infdb logger
         log = infdb.get_worker_logger()
         logging.getLogger("open-MaStR").parent = log
         logging.getLogger("open-MaStR").setLevel(logging.DEBUG)
@@ -115,11 +116,12 @@ def download_and_import_mastr_data(infdb: InfDB) -> None:
             connection.execute(text(f"CREATE SCHEMA IF NOT EXISTS {schema}"))
             connection.commit()
 
+        # configure download path and create open-mastr object
         infdb_engine = infdb.get_db_engine()
         os.environ["OUTPUT_PATH"] = download_path
         mas = Mastr(engine=infdb_engine)
 
-        # Generate SQLAlchemy table definitions without creating the tables
+        # Insert postgresql schema into open-mastr datamodel
         default_tables = mas.generate_data_model()
         custom_metadata = MetaData(schema=schema)
         custom_tables = {
@@ -132,16 +134,15 @@ def download_and_import_mastr_data(infdb: InfDB) -> None:
         # mas.browse_available_downloads()
 
         # Test whether user supplied a specific date
-        # log.error(f"this is date: {date}")
         if date in ("latest", "current", "today"):
             date = None
         else:
             log.info("Be carefull when downloading a specific date from open-mastr. Only these days are avaliable for Download:")
             mas.browse_available_downloads()
 
-        log.error("starting now")
-        log.error(f"Downloading: {data}")
+        log.info(f"Downloading: {data}")
 
+        # Download and import into infdb
         mas.download(
             data=data,
             mastr_table_to_db_table=custom_tables,
@@ -149,25 +150,6 @@ def download_and_import_mastr_data(infdb: InfDB) -> None:
             date=date,
             add_views_for_old_table_names=False,
         )
-
-        log.error("done")
-
-        # TODO: 
-        #       - nothing :)
-
-        # Done:        
-        #       - Why are the table created in the citydb schema? (most tables are in correct schema, but not all)
-        #       - Move the tables to a opendata.open-mastr schema (what table were created exactly?)
-        #       - place some thought into not redownloading the files and their locations(for some reason they seem to be persistant??)
-        #       - make them have ags data???
-        #       - open-mastr logging -> ingegrate into infdb_logger  
-        #       - maybe actually download into sqlite and then transfer to postgres
-        #       - my wrapper makes it so that all tables are created in the correct schema, but they are empty. citydb still contains the filled ones
-        #        
-        #       - support the import active function
-        #       - make them have ags data???
-        #       - creates a lot of tables
-        #       - tables are empty??? creates empty tables for everything and fills them later??
     
     except Exception as err:
         log.exception("An error occurred while processing Census: %s", str(err))
