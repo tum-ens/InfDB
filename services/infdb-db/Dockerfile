@@ -1,18 +1,23 @@
-FROM timescale/timescaledb-ha:pg17
+# Multi-arch OCI index digest (linux/amd64 + linux/arm64) for PostgreSQL 18.7 + PostGIS 3.7.0 + pgRouting 4.0.2
+FROM timescale/timescaledb-ha:pg18@sha256:cfde258edee845c7ad0879e87a20c28600d4b9a7599ec22884a5aa65493716cf
 
-# Install pgRouting + GDAL
+# Install pgRouting + GDAL (postgresql-18-pgrouting is also bundled in pg18-ha;
+# keeping it explicit guarantees availability across upstream image updates).
 USER root
 RUN apt-get update && \
-    apt-get install -y postgresql-17-pgrouting gdal-bin && \
+    apt-get install -y --no-install-recommends postgresql-18-pgrouting gdal-bin && \
     rm -rf /var/lib/apt/lists/*
 
-# Copy 3DCityDB files and initialization script
-COPY 3dcitydb-5.1.0 /tmp/3dcitydb
+# Copy 3DCityDB 5.1.4 files, initialization script, and PG major-version guard
+COPY 3dcitydb-5.1.4 /tmp/3dcitydb
 COPY 020_init-3dcitydb.sh /docker-entrypoint-initdb.d/020_init-3dcitydb.sh
-RUN chmod +x /docker-entrypoint-initdb.d/020_init-3dcitydb.sh
+COPY infdb-entrypoint.sh /usr/local/bin/infdb-entrypoint.sh
+RUN chmod +x /docker-entrypoint-initdb.d/020_init-3dcitydb.sh /usr/local/bin/infdb-entrypoint.sh
 
 # Docker volumes are owned by root but DB requires to own it by postgres user.
-# Therefore, this init container sets the ownershop to postgres as root user before starting the real DB.
+# Therefore, this init container sets the ownership to postgres as root user before starting the real DB.
 RUN mkdir -p /infdb-data && chown -R postgres:postgres /infdb-data
 
 USER postgres
+ENTRYPOINT ["/usr/local/bin/infdb-entrypoint.sh"]
+CMD ["postgres"]

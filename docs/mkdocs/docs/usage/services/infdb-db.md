@@ -4,7 +4,7 @@ icon: material/database
 
 # infdb-db :material-database:
 
-The core service **infdb-db** hosts the PostgreSQL database with extensions for geospatial, time series and graph data, serving as the central database within the platform. It handles data storage, retrieval, and management, ensuring integrity and high availability for connected services and tools.
+The core service **infdb-db** hosts **PostgreSQL 18** (`timescale/timescaledb-ha:pg18`) with **PostGIS**, **TimescaleDB**, **pgRouting**, and **3DCityDB 5.1.4** (`citydb` schema), serving as the central database within the platform. It handles data storage, retrieval, and management for all connected services and tools.
 
 ## Configuration
 
@@ -44,6 +44,55 @@ SERVICES_POSTGRES_EPSG=25832    # (7)
 5.  **Host**: Internal parameter for Docker networking (usually `host.docker.internal`).
 6.  **Port**: The port exposed to the host machine for communicating with other applications.
 7.  **EPSG**: The default coordinate reference system (CRS) for the database.
+
+## Upgrading from PostgreSQL 17 to PostgreSQL 18
+
+PostgreSQL major versions are not binary-compatible on disk. Starting the PostgreSQL 18 container against an existing PostgreSQL 17 Docker volume (`${BASE_NAME}-db-data`) is blocked by the container startup guard (`infdb-entrypoint.sh`) with exit code `64` and a migration hint so existing data is never modified. Because `compose.yml` uses `restart: unless-stopped`, run `bash infdb.sh stop` if you hit the guard so Docker does not keep retrying.
+
+### Recommended Migration Steps (Side-by-Side, Keeping PG17 as Rollback)
+
+Do **not** delete your PostgreSQL 17 volume until you have restored and verified the new PostgreSQL 18 database.
+
+1. **Quiesce writers and back up while PostgreSQL 17 is still running** (executing inside the running `postgres` service container so `$POSTGRES_USER` and `$POSTGRES_DB` are already in scope):
+   ```bash
+   # Optional: back up custom roles/grants (if you created roles beyond the default user)
+   docker compose exec -T postgres bash -lc 'pg_dumpall --globals-only -U "$POSTGRES_USER"' > infdb_pg17_globals.sql
+
+   # Back up the database in custom format
+   docker compose exec -T postgres bash -lc 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -F c' > infdb_pg17_backup.dump
+
+   # Verify the archive is readable before proceeding
+   docker compose exec -T postgres pg_restore --list < infdb_pg17_backup.dump | head -n 20
+   ```
+2. **Stop PostgreSQL 17 and point `.env` to a fresh volume** (set a new `BASE_NAME`, e.g. `BASE_NAME=infdb-pg18`, which preserves the old `${OLD_BASE_NAME}-db-data` volume untouched as a rollback and initializes a fresh empty PostgreSQL 18 + 3DCityDB 5.1.4 database):
+   ```bash
+   bash infdb.sh stop
+   # Edit BASE_NAME in .env to a new name, e.g. BASE_NAME=infdb-pg18
+   ```
+3. **Rebuild the PostgreSQL 18 database and client images, then start InfDB** (note: `infdb.sh start` reuses an existing `infdb/db:latest` image unless rebuilt first, and `infdb-import` is only included when the `import` profile is enabled):
+   ```bash
+   docker compose -f services/infdb-db/compose.yml build postgres
+   docker compose -f services/infdb-import/compose.yml build infdb-import
+   bash infdb.sh start
+   ```
+   Wait until PostgreSQL 18 finishes initializing 3DCityDB 5.1.4 and accepts TCP connections (verify via `docker compose exec -T postgres bash -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT version(), (SELECT version FROM citydb_pkg.citydb_version())"'`).
+4. **Restore your data** — choose the path that matches your data:
+   - **Standard InfDB workflow (recommended for 3DCityDB + source tables):** Re-import `opendata` / `citydb` via `bash infdb.sh import` and rerun tools on the clean PostgreSQL 18 / 3DCityDB 5.1.4 instance.
+   - **Selective restore of non-hypertable schemas** (restore custom globals first if you backed them up, then restore selected schemas atomically; use `--no-acl` if you do not want old role grants replayed):
+     ```bash
+     # Optional: restore custom roles first
+     docker compose exec -T postgres bash -lc 'psql -U "$POSTGRES_USER" -d postgres' < infdb_pg17_globals.sql
+
+     # Restore non-hypertable schemas atomically
+     docker compose exec -T postgres bash -lc \
+       'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction --no-owner --no-acl -n basedata -n linear_heat_density' \
+       < infdb_pg17_backup.dump
+     ```
+   - **TimescaleDB hypertables (`openmeteo`, `ro_heat` time series):** Note that selective `-n <schema>` restores omit hypertable chunk data stored in `_timescaledb_internal`. To migrate existing hypertables rather than re-importing/regenerating them, follow the [TimescaleDB logical backup & restore procedure](https://www.tigerdata.com/docs/deploy/self-hosted/backup-and-restore/logical-backup) (`SELECT timescaledb_pre_restore();` before `pg_restore` and `SELECT timescaledb_post_restore();` afterwards on a matching TimescaleDB extension version).
+5. **Retire the old PostgreSQL 17 volume** only after verifying queries and tool runs on PostgreSQL 18:
+   ```bash
+   docker volume rm "<OLD_BASE_NAME>-db-data"
+   ```
 
 ## License
 PostgreSQL is released under the [PostgreSQL License](https://opensource.org/license/postgresql), a liberal Open Source license, similar to the BSD or MIT licenses.
