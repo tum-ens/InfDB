@@ -2,7 +2,7 @@ services:
     infdb-import:
         profiles:
             - import
-        image: infdb/infdb-import:latest
+        image: ${INFDB_IMPORT_IMAGE:-infdb/infdb-import:latest}
         build:
             context: .
             dockerfile: Dockerfile
@@ -25,5 +25,7 @@ services:
             - UV_LINK_MODE=copy
 
 volumes:
+    # Shared by all installations on this host; created by infdb.sh, never removed by `down -v`.
     infdb-import-data:
-        name: infdb-import-data
+        external: true
+        name: ${IMPORT_DATA_VOLUME:-infdb-import-data}

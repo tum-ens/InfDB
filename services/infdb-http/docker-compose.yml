@@ -13,6 +13,7 @@ services:
       - infdb-import-data:/usr/share/nginx/html/import:ro
 
 volumes:
-  # Same declaration as services/infdb-import/compose.yml, so both projects attach to the one volume named infdb-import-data.
+  # Same external declaration as services/infdb-import/compose.yml; create once via `docker volume create infdb-import-data` or `infdb.sh`.
   infdb-import-data:
-    name: infdb-import-data
+    external: true
+    name: ${IMPORT_DATA_VOLUME:-infdb-import-data}

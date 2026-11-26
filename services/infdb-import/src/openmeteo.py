@@ -236,6 +236,7 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                     except Exception:
                         pass
                     log.error("Failed to COPY hourly data for %s to Postgres: %s", variable_name, e)
+                    raise
 
 
 def load(infdb: InfDB) -> bool:

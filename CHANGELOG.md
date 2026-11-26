@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database, then restore or re-import your data before removing the old volume.
 
 ### Added
+- Blocking Proxmox CI end-to-end job (`readme-install-e2e`, `tests/ci/readme_install_e2e.sh`) that builds commit-specific
+  PostgreSQL 18 `infdb-db` and `infdb-import` images, verifies a fresh README install (`infdb.sh start`), runs live
+  PostgreSQL 18 / 3DCityDB 5.1.4 integration tests and the PG17 upgrade guard, imports multiple data packages against an
+  already-running DB (`bkg`, `tabula`, `openmeteo` TimescaleDB hypertable), verifies shared `IMPORT_DATA_VOLUME` survival
+  when another installation runs `infdb.sh remove db`, and verifies cold-start `infdb.sh import` against a stopped DB.
 - `SECURITY.md` with private vulnerability reporting instructions
 - `CHANGELOG.md` (this file)
 - JOSS paper citation in `README.md`, `CITATION.cff` (`preferred-citation`), and the documentation
@@ -25,6 +30,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolve the same dependency versions. CI runs `uv sync --locked` and fails when the lock file is out of date.
 
 ### Fixed
+- Shared import volume & `infdb.sh import` flow: declared `infdb-import-data` as an `external: true` volume named via
+  `IMPORT_DATA_VOLUME` (default `infdb-import-data`), created idempotently on demand by `infdb.sh start` and
+  `infdb.sh import`, so fresh installations work without a pre-existing volume while `infdb.sh remove` on one
+  installation cannot delete the shared download cache of others. Updated `infdb.sh import` to start/wait for
+  background services (`--wait`) using a TCP PostgreSQL healthcheck (`pg_isready -h 127.0.0.1`), run only
+  `infdb-import` in the foreground with `--exit-code-from infdb-import` (leaving an already-running DB untouched), and
+  exit non-zero in `services/infdb-import/main.py` when any loader fails.
 - Fresh installs: pin SQLAlchemy `<2.1` and use the explicit `postgresql+psycopg2` driver.
   SQLAlchemy 2.1 defaults to psycopg (v3) and breaks `pandas.to_sql` in the bkg, osm, tabula and openmeteo loaders.
 

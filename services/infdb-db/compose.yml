@@ -2,7 +2,7 @@ services:
     postgres:
         profiles:
             - db
-        image: infdb/db:latest
+        image: ${INFDB_DB_IMAGE:-infdb/db:latest}
         build:
             context: .
             dockerfile: Dockerfile
@@ -24,13 +24,16 @@ services:
         networks:
             - infdb_network
         healthcheck:
-            test: [ "CMD-SHELL", "pg_isready -U ${SERVICES_POSTGRES_USER} -d ${SERVICES_POSTGRES_DB}" ]
-            interval: 10s
+            test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\"" ]
+            interval: 5s
             timeout: 5s
-            retries: 5
+            retries: 20
+            start_period: 60s
 
 volumes:
   infdb-db-data:
     name: ${BASE_NAME}-db-data
+  # Shared by all installations on this host; created by infdb.sh, never removed by `down -v`.
   infdb-import-data:
-    name: infdb-import-data
+    external: true
+    name: ${IMPORT_DATA_VOLUME:-infdb-import-data}

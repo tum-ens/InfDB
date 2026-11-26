@@ -66,6 +66,25 @@ test:
       - htmlcov/
     expire_in: 1 week
 
+# End-to-end README installation, PostgreSQL 18 / 3DCityDB 5.1.4 stack verification,
+# multi-package imports against running/stopped DBs, and shared import volume survival.
+readme-install-e2e:
+  stage: test
+  timeout: 45m
+  variables:
+    RUNNER_SCRIPT_TIMEOUT: "35m"
+    RUNNER_AFTER_SCRIPT_TIMEOUT: "5m"
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+  script:
+    - source .venv/bin/activate
+    - bash tests/ci/readme_install_e2e.sh
+  after_script:
+    - bash tests/ci/readme_install_e2e.sh --cleanup-only || true
+
 pre-commit-hook:
   stage: lint
   script:
