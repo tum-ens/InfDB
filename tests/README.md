@@ -37,3 +37,14 @@ The HTML report is written to `htmlcov/index.html`.
 ## Automated CI
 
 Tests are executed automatically on every push via the GitLab CI pipeline (see `.gitlab-ci.yml`). The pipeline runs the full test suite and publishes a Cobertura coverage report alongside the build artifacts.
+
+### Nightly Per-Commit README + Linear Heat Density Demo (`readme-demo-e2e`)
+
+To catch README or demo breakages automatically on every new commit without slowing down daytime pushes, `.gitlab-ci.yml` defines:
+
+- **`readme-demo-e2e`** (`tests/ci/readme_demo_e2e.sh`): runs the full README Quick Start (`infdb.sh start --wait`, public `infdb.sh import` for Neuburg a. d. Donau `09185149`, `tools/tools.py -p linear`) against a fresh PostgreSQL 18 database and checks SQL row counts and physical plausibility invariants (`basedata`, `ro_heat`, `linear_heat_density`). Runs manually on any branch/MR (`when: manual`) or automatically when triggered with `RUN_README_DEMO_E2E=1`, serialized via `resource_group: readme-demo-e2e`.
+- **`nightly-readme-demo-dispatch`** (`tests/ci/nightly_readme_dispatch.py`): runs when triggered with `NIGHTLY_README_DISPATCH=1` and triggers `RUN_README_DEMO_E2E=1` once per unique untested commit SHA across `develop`, `main`, open non-draft MRs, and draft MRs updated within the last 7 days (`NIGHTLY_ACTIVE_DRAFT_DAYS=7`, capped at `NIGHTLY_MAX_RUNS=8` per night).
+
+**One-time GitLab setup (Maintainer):**
+1. **Settings → CI/CD → Variables:** add masked, protected variable `CI_README_DISPATCH_TOKEN` containing a Project Access Token (role *Developer*, scope `api`).
+2. **Build → Pipeline schedules:** create a daily schedule on `develop` (e.g. `0 1 * * *`, `Europe/Berlin`) with variable `NIGHTLY_README_DISPATCH=1`.

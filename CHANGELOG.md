@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database, then restore or re-import your data before removing the old volume.
 
 ### Added
+- Nightly per-commit README Quick Start + Linear Heat Density Demo CI (`readme-demo-e2e`, `tests/ci/readme_demo_e2e.sh`) and GitLab API dispatcher (`nightly-readme-demo-dispatch`, `tests/ci/nightly_readme_dispatch.py`): automatically tests `develop`, `main`, open non-draft MRs, and recently updated draft MRs once per unique untested commit SHA (serialized with `readme-install-e2e` via `resource_group: infdb-docker-e2e`, with SQL plausibility invariants on `basedata`, `ro_heat`, and `linear_heat_density`), plus CI DAG (`needs: [setup]`), `interruptible: true`, docs-only E2E skip, and default-branch-only `pages` deploy.
 - `SERVICES_BIND_IP` in `.env.template` and all service Compose files so published ports can bind to a specific interface (e.g. `127.0.0.1`) instead of all interfaces (#101).
 - Blocking CI end-to-end job (`readme-install-e2e`, `tests/ci/readme_install_e2e.sh`) that builds commit-specific
   PostgreSQL 18 `infdb-db` and `infdb-import` images, verifies a fresh README install (`infdb.sh start`), runs live
