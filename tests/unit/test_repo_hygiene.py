@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 SELF = Path(__file__).resolve().relative_to(ROOT).as_posix()
 # Home directories on macOS, Linux and Windows (also with escaped backslashes).
 USER_PATH = re.compile(rb"/Users/[^/\s'\"]+|/home/[^/\s'\"]+|\b[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\\/\s'\"]+")
-# jovyan is the fixed user inside the Jupyter Docker images, not a person.
-ALLOWED_USER_PATHS = {b"/home/jovyan"}
+# jovyan and postgres are fixed service users inside the Jupyter and TimescaleDB Docker images, not people.
+ALLOWED_USER_PATHS = {b"/home/jovyan", b"/home/postgres"}
 # Private IPv4 ranges (RFC 1918). Examples in docs use 192.0.2.0/24 (RFC 5737) instead.
 PRIVATE_NETWORKS = [ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 # A trailing sentence period ends the address; a fifth number group does not (version strings).
