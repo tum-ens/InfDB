@@ -116,16 +116,18 @@ readme-install-e2e:
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
       when: on_success
     - changes:
-        - "infdb.sh"
-        - ".env.template"
-        - ".gitlab-ci.yml"
-        - "pyproject.toml"
-        - "uv.lock"
-        - "configs/**/*"
-        - "services/**/*"
-        - "src/**/*"
-        - "tools/**/*"
-        - "tests/**/*"
+        paths:
+          - "infdb.sh"
+          - ".env.template"
+          - ".gitlab-ci.yml"
+          - "pyproject.toml"
+          - "uv.lock"
+          - "configs/**/*"
+          - "services/**/*"
+          - "src/**/*"
+          - "tools/**/*"
+          - "tests/**/*"
+        compare_to: "refs/heads/develop"
       when: on_success
     - when: never
   script:

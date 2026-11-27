@@ -275,13 +275,15 @@ def test_gitlab_ci_and_default_import_template_contracts() -> None:
     pages_rules = ci["pages"]["rules"]
     assert any("$CI_DEFAULT_BRANCH" in str(rule.get("if", "")) for rule in pages_rules)
 
-    # readme-install-e2e must use recursive dir/**/* patterns in a positive changes list.
+    # readme-install-e2e must use recursive dir/**/* patterns compared against develop.
     install_rules = ci["readme-install-e2e"]["rules"]
     change_rules = [rule for rule in install_rules if "changes" in rule]
     assert len(change_rules) == 1
     assert change_rules[0]["when"] == "on_success"
-    assert "services/**/*" in change_rules[0]["changes"]
-    assert "tools/**/*" in change_rules[0]["changes"]
+    changes_cfg = change_rules[0]["changes"]
+    assert changes_cfg["compare_to"] == "refs/heads/develop"
+    assert "services/**/*" in changes_cfg["paths"]
+    assert "tools/**/*" in changes_cfg["paths"]
 
     # Default import template must not enable internal NEED-cloud DWD source by default.
     tpl = yaml.safe_load((REPO_ROOT / "configs" / "config-infdb-import.yml.template").read_text(encoding="utf-8"))
