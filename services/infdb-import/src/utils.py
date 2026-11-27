@@ -438,6 +438,7 @@ def download_files(
         raise ValueError("A file destination requires exactly one URL")
     base = destination.parent if destination_is_file else destination
     base.mkdir(parents=True, exist_ok=True)
+    log = infdb.get_worker_logger()
     if protocol == "webdav":
         if not username:
             username = os.getenv("WEBDAV_NEED_INTERNAL_USERNAME")
