@@ -5,7 +5,6 @@ import os
 import random
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -440,8 +439,13 @@ def download_files(
     base = destination.parent if destination_is_file else destination
     base.mkdir(parents=True, exist_ok=True)
     if protocol == "webdav":
-        username = username or os.getenv("WEBDAV_NEED_INTERNAL_USERNAME")
-        access_token = access_token or os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN")
+        if not username:
+            username = os.getenv("WEBDAV_NEED_INTERNAL_USERNAME")
+            log.debug("Using username from environment: %s", username)
+        if not access_token:
+            access_token = os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN")
+            log.debug("Using access token from environment: %s", access_token)
+
         if not username or not access_token:
             raise ValueError("WebDAV requires username and access_token")
     names = [destination.name if destination_is_file else os.path.basename(urlparse(u).path) or "download" for u in url_list]
@@ -1105,9 +1109,7 @@ def fast_copy_points_csv(
             cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
 
         # Step 9: Index the grid coordinates, which is how downstream tools join these tables
-        cur.execute(
-            f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");'
-        )
+        cur.execute(f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");')
 
     finally:
         # Cleanup: Drop staging table
@@ -1258,9 +1260,7 @@ def fast_copy_pivoted_grid_csv(
             cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
 
         # Step 8: Index the grid coordinates, which is how downstream tools join these tables
-        cur.execute(
-            f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");'
-        )
+        cur.execute(f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");')
 
     finally:
         # Cleanup: Drop staging table
@@ -1398,6 +1398,7 @@ def create_building_tables(infdb: InfDB) -> None:
         infdb.get_logger().exception(f"{output_schema}.building_view / building_surface failed")
         raise
 
+
 # ============================== Shell helper ==============================
 
 def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool = False, env: dict | None = None) -> int:
@@ -1417,7 +1418,7 @@ def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool 
         ValueError: If `cmd` is empty.
         OSError: If the process cannot be started (e.g., command not found).
     """
-    
+
     log = infdb.get_worker_logger()
 
     if not cmd:

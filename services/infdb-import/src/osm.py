@@ -260,8 +260,11 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict[str, Any]) -> None:
             cfg["staging_schema"],
         )
         exec_cmd = [
-            "docker", "exec", PGOSM_CONTAINER,
-            "python3", "docker/pgosm_flex.py",
+            "docker",
+            "exec",
+            _PGOSM_CONTAINER,
+            "python3",
+            "docker/pgosm_flex.py",
             f"--ram={cfg['ram']}",
             f"--region={cfg['region']}",
             f"--subregion={cfg['subregion']}",

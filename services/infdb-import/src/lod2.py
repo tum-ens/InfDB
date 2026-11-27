@@ -14,6 +14,9 @@ from urllib.parse import unquote, urlparse
 from zipfile import BadZipFile, ZipFile
 import sys
 import xml.sax
+from datetime import datetime
+from urllib.parse import unquote
+from zipfile import BadZipFile, ZipFile
 
 from pyinfdb import InfDB
 from shapely import wkt as shapely_wkt
@@ -67,7 +70,9 @@ def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log) -> list[st
         local_path = os.path.join(gml_path, filename)
 
         if not os.path.isfile(local_path):
-            local_path = os.path.join(gml_path, unquote(filename)) # E.g. to interpret %20 in url as space when downloading from Geoportal Hessen
+            local_path = os.path.join(
+                gml_path, unquote(filename)
+            )  # E.g. to interpret %20 in url as space when downloading from Geoportal Hessen
 
         if not os.path.isfile(local_path):
             missing_files.append(local_path)
@@ -91,11 +96,7 @@ def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log) -> list[st
                 zip_mtime = int(os.path.getmtime(local_path))
 
                 with ZipFile(local_path, "r") as zf:
-                    gml_members = [
-                        member
-                        for member in zf.namelist()
-                        if member.lower().endswith(".gml")
-                    ]
+                    gml_members = [member for member in zf.namelist() if member.lower().endswith(".gml")]
 
                     if not gml_members:
                         log.warning("LoD2 ZIP contains no GML files: %s", local_path)
@@ -147,7 +148,7 @@ def _chunk_list(items: list[str], chunk_size: int) -> list[list[str]]:
     if chunk_size <= 0:
         raise ValueError("chunk_size must be > 0")
 
-    return [items[i:i + chunk_size] for i in range(0, len(items), chunk_size)]
+    return [items[i : i + chunk_size] for i in range(0, len(items), chunk_size)]
 
 
 def _import_lod2_batch(
@@ -287,19 +288,36 @@ def _invalidate_from(
     state: ImportState,
     stage: ImportStage,
     infdb: InfDB,
-    reason: str,
-) -> None:
-    """Invalidate a stage and all later stages that depend on it."""
-    stages = state.state.setdefault("stages", {})
-    changed = False
-    for candidate in STAGE_ORDER[STAGE_ORDER.index(stage) :]:
-        if stages.pop(str(candidate), None) is not None:
-            changed = True
-    if changed:
-        state.state["last_completed_stage"] = None
-        state.save()
-        infdb.get_worker_logger().warning(
-            "LoD2: invalidated state from '%s': %s", stage, reason
+    gml_files: list[str],
+    batch_size: int = 200,
+    processes: int | None = None,
+) -> bool:
+    """Import current-run GML files in parallel batches."""
+    log = infdb.get_worker_logger()
+
+    if not gml_files:
+        log.warning("LoD2: no GML files to import.")
+        return True
+
+    batches = _chunk_list(gml_files, batch_size)
+    total_batches = len(batches)
+
+    if processes is None:
+        processes = utils.get_number_processes(infdb)
+
+    processes = max(1, min(processes, total_batches))
+
+    log.info(
+        "LoD2: importing %d files in %d batches with %d worker(s).",
+        len(gml_files),
+        total_batches,
+        processes,
+    )
+
+    with mp.Pool(processes=processes) as pool:
+        results = pool.starmap(
+            _import_lod2_batch,
+            [(batch, infdb.get_toolname(), i + 1, total_batches) for i, batch in enumerate(batches)],
         )
     not_imported = [f for failed in results for f in failed]
     if not_imported:
@@ -345,58 +363,128 @@ def _iter_tile_origins_for_geom(
                 yield x, y
 
 
-def _build_urls_for_region(
-    region_name: str,
-    region_cfg: dict[str, Any],
-    infdb: InfDB,
-    logger,
-) -> list[str]:
-    """Resolve tile URLs for an active region, limited to the configured scope."""
+def _build_urls_for_region(region_name: str, region_cfg: dict, infdb: InfDB, log) -> list[str]:
+    """Build all tiled dataset URLs for one region based on the scoped geometry.
+
+    This helper is intentionally generic so it can be reused for multiple
+    tiled OpenData sources, for example:
+      - LoD2 NRW
+      - LoD2 Bavaria
+      - LoD2 Baden-Württemberg
+
+    Expected config keys in region_cfg:
+      - status: "active" / "not-active"
+      - state_prefix: AGS prefix used to resolve the clip geometry
+      - base_url: URL prefix of the tiled dataset
+      - tile_size_m: tile size in meters
+      - filename_template: filename pattern using:
+            {e_km} = easting in km
+            {n_km} = northing in km
+
+    Optional config keys:
+      - tile_origin_offset_x_m
+      - tile_origin_offset_y_m
+    """
     if region_cfg.get("status") != "active":
-        logger.info("%s: inactive, skipping.", region_name)
+        log.info("%s: inactive, skipping.", region_name)
         return []
 
     state_prefix = region_cfg.get("state_prefix")
-    configured_url = str(region_cfg.get("base_url") or "").rstrip("/")
+    base_url = str(region_cfg.get("base_url", "")).rstrip("/") + "/"
     tile_size_m = int(region_cfg.get("tile_size_m") or 0)
     offset_x_m = int(region_cfg.get("tile_origin_offset_x_m") or 0)
     offset_y_m = int(region_cfg.get("tile_origin_offset_y_m") or 0)
     template = region_cfg.get("filename_template")
-    if not state_prefix or not configured_url or not tile_size_m or not template:
-        raise ValueError(f"{region_name}: incomplete tiled dataset configuration")
 
+    if not state_prefix or not base_url or not tile_size_m or not template:
+        log.warning("%s: incomplete tiled dataset configuration, skipping.", region_name)
+        return []
+
+    # Resolve the scoped geometry once for the configured state/region.
+    # We use EPSG:25832 because these datasets use meter-based projected tiles.
     clip_wkt, _, _ = utils.get_clip_geometry(
         target_crs=25832,
         infdb=infdb,
         state_prefix=state_prefix,
     )
+
     if not clip_wkt:
-        logger.info(
-            "%s: no scope geometry for state prefix %s.",
-            region_name,
-            state_prefix,
-        )
+        log.info("%s: no scope geometry resolved for state prefix %s, skipping.", region_name, state_prefix)
         return []
 
     scope_geom = shapely_wkt.loads(clip_wkt)
-    base_url = configured_url + "/"
-    urls = {
-        base_url
-        + template.format(
+
+    urls = []
+    for x, y in _iter_tile_origins_for_geom(
+        scope_geom,
+        tile_size_m=tile_size_m,
+        offset_x_m=offset_x_m,
+        offset_y_m=offset_y_m,
+    ):
+        # Convert tile origin coordinates from meters to kilometer indices,
+        # because Bavaria/NRW/BW filenames are based on km grid references.
+        fname = template.format(
             e_km=x // 1000,
             n_km=y // 1000,
         )
-        for x, y in _iter_tile_origins_for_geom(
-            scope_geom,
-            tile_size_m,
-            offset_x_m,
-            offset_y_m,
-        )
-    }
-    result = sorted(urls)
-    logger.info("%s: %d intersecting tiles resolved.", region_name, len(result))
-    return result
+        urls.append(base_url + fname)
 
+    urls = sorted(set(urls))
+    log.info("%s: %d intersecting tiles resolved.", region_name, len(urls))
+    return urls
+
+
+
+def _build_url_for_hesse_bergstrasse(config: dict, log) -> list[str]:
+    """Build the URLs for the Hesse Bergstrasse LoD2 dataset.
+
+    Expected config keys in config:
+      - status: "active" / "not-active"
+      - base_url: URL with placeholders {date} and {city_name}
+    """
+    if config.get("status") != "active":
+        log.info("Hesse Bergstrasse: inactive, skipping.")
+        return []
+
+    base_url = config.get("base_url")
+    if not base_url:
+        log.warning("Hesse Bergstrasse: incomplete dataset configuration, skipping.")
+        return []
+
+    today_str = datetime.today().strftime("%Y%m%d")
+    base_url = base_url.replace("{date}", today_str)
+
+    cities = [
+        "Abtsteinach",
+        "Bensheim",
+        "Biblis",
+        "Birkenau",
+        "Buerstadt",
+        "Einhausen",
+        "Fuerth",
+        "Gorxheimertal",
+        "Grasellenbach",
+        "Gross-Rohrheim",
+        "Heppenheim%20(Bergstrasse)",
+        "Hirschhorn%20(Neckar)",
+        "Lampertheim",
+        "Lautertal%20(Odenwald)",
+        "Lindenfels",
+        "Lorsch",
+        "Moerlenbach",
+        "Neckarsteinach",
+        "Rimbach",
+        "Viernheim",
+        "Wald-Michelbach",
+        "Zwingenberg",
+    ]
+
+    download_urls = []
+    for city in cities:
+        download_url = base_url.replace("{city_name}", city)
+        download_urls.append(download_url)
+
+    return download_urls
 
 def _build_hesse_bergstrasse_urls(
     region_cfg: dict[str, Any],

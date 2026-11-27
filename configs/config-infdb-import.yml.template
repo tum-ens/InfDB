@@ -21,7 +21,7 @@ infdb-import:
         # - "09%" # Bavaria (BY)
         # - "05%" # North Rhine-Westphalia (NRW)
     import_mode: resume
-    multiproccesing: 
+    multiproccesing:
         status: active
         max_cores: 2    # max cores since of memory limitations to 2
     config-infdb: "config-infdb.yml" # only filename - change path in ".env" file "CONFIG_INFDB_PATH"
@@ -76,7 +76,7 @@ infdb-import:
             import_mode: "{infdb-import/import_mode}"
             schema: opendata
             prefix: bavaria
-            path: 
+            path:
                 base: "{infdb-import/path/opendata}/opendata_bavaria"
             datasets:
                 gelaendemodell_1m:
@@ -85,14 +85,14 @@ infdb-import:
                     table_name: gelaendemodell_1m
                     target_resolution: 10.0
                     srid: 25832
-                    
+
                     state_prefix: "09"
                     base_url: "https://download2.bayernwolke.de/a/dgm/dgm1/"
                     tile_size_m: 1000
                     filename_template: "{e_km}_{n_km}.tif"
                 tatsaechliche_nutzung:
                     status: not-active
-                    name: Tatsächliche Nutzung (TN) 
+                    name: Tatsächliche Nutzung (TN)
                     table_name: tatsaechliche_nutzung
                     url: "https://geodaten.bayern.de/odd/m/3/daten/tn/Nutzung_kreis.gpkg"
         osm:
@@ -144,7 +144,7 @@ infdb-import:
             hesse_bergstrasse:
               status: not-active
               base_url: "https://gds.hessen.de/downloadcenter/{date}/3D-Daten/3D-Geb%C3%A4udemodelle/3D-Geb%C3%A4udemodelle%20LoD2/Landkreis%20Bergstrasse/{city_name}-LoD2.zip"
-                
+
         bkg:
             status: active
             path:
@@ -225,16 +225,17 @@ infdb-import:
                 # - weitere_nutzung_flaeche
         plz:
             status: active
+            # Layer 0 (plz-5stellig) was retired in Sep 2026; layer 4 has no einwohner/qkm/note.
             import_mode: "{infdb-import/import_mode}"
-            url: "https://hub.arcgis.com/api/download/v1/items/5b203df4357844c8a6715d7d411a8341/geojson?layers=0"
-            filename: "plz-5stellig.geojson"
+            url: "https://hub.arcgis.com/api/download/v1/items/5b203df4357844c8a6715d7d411a8341/geojson?layers=4"
+            filename: "plz-gemeinde-kreis.geojson"
             path:
                 base: "{infdb-import/path/opendata}/plz/"
                 processed: "{infdb-import/path/processed}/plz/"
             schema: opendata
             prefix: postcodes
             layer:
-                - plz-5stellig
+                - plz-gemeinde-kreis
         tabula:
             status: active
             import_mode: "{infdb-import/import_mode}"
@@ -838,4 +839,3 @@ infdb-import:
                 - "Gebaeude_Fortschreibung_moderat"
                 - "Gebaeude_Fortschreibung_hoch"
                 - "Gebaeude_Fortschreibung_erhoeht"
-
