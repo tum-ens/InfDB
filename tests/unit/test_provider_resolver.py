@@ -96,6 +96,22 @@ def test_missing_coverage_returns_none():
     assert plan['per_ags']['9999'] is None
 
 
+def test_materialized_stage_precedes_local_and_fdw():
+    coverage = {
+        ("opendata_stage", "building_surface"): {"09185149"},
+        ("opendata", "building_surface"): {"09185149"},
+        ("opendata_fdw", "building_surface"): {"09185149"},
+    }
+    db = DummyDBClient(coverage)
+    plan = resolve_providers(
+        "building_surface",
+        {"ags": ["09185149"]},
+        ["opendata_fdw", "opendata", "opendata_stage"],
+        db,
+    )
+    assert plan["per_ags"]["09185149"] == "opendata_stage"
+
+
 class FakeDB:
     """Stand-in for InfdbClient that answers the probes the resolver issues.
 

@@ -218,7 +218,7 @@ infdb-import:
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$6693aeaa-a1c3-4b08-8969-33ea8b9c6cc7/plz-5stellig.geojson"
             protocol: webdav
             username: "need"
-            access_token: "quake taunt tricycle uncrown barista drilling"
+            access_token: None # inject WEBDAV_NEED_INTERNAL_ACCESS_TOKEN at runtime
             path:
                 base: "{infdb-import/path/opendata}/plz/"
                 processed: "{infdb-import/path/processed}/plz/"
@@ -784,8 +784,8 @@ infdb-import:
             status: not-active
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/Waermebedarf_NRW-allTables.gpkg"
             protocol: webdav
-            # username: "need-intern"
-            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN: "estimator coconut scalding division scrunch explode"
+            # Inject WEBDAV_NEED_INTERNAL_USERNAME and
+            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN from the deployment secret store.
             path:
                 base: "{infdb-import/path/opendata}/nrw-opencloud/"
                 processed: "{infdb-import/path/processed}/nrw-opencloud/"

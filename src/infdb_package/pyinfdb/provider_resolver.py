@@ -13,12 +13,19 @@ import datetime
 
 
 def _schema_provider(schema: str) -> str:
-    """Heuristic to name the provider type for a schema."""
+    """Classify a provider by an explicit schema convention.
+
+    Staged schemas are materialized local providers. Legacy local schemas remain
+    local providers, while foreign schemas are identified by the existing FDW
+    naming convention.
+    """
     if schema is None:
         return "unknown"
     s = schema.lower()
     if "_fdw" in s or s.endswith("fdw"):
         return "fdw"
+    if s.endswith("_stage") or s.endswith("_staging") or "_stage_" in s:
+        return "local_materialized"
     return "local"
 
 
@@ -39,8 +46,21 @@ def create_coverage_table(db_client) -> None:
         provider_schema TEXT NOT NULL,
         relation_name TEXT NOT NULL,
         ags TEXT NOT NULL,
-        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL
+        updated_at TIMESTAMP WITHOUT TIME ZONE NOT NULL,
+        provider_type TEXT NOT NULL DEFAULT 'local',
+        source_snapshot TEXT,
+        pipeline_version TEXT,
+        estimated_bytes BIGINT,
+        checksum TEXT,
+        expires_at TIMESTAMP WITHOUT TIME ZONE
     );
+    ALTER TABLE {METADATA_SCHEMA}.{METADATA_TABLE}
+        ADD COLUMN IF NOT EXISTS provider_type TEXT NOT NULL DEFAULT 'local',
+        ADD COLUMN IF NOT EXISTS source_snapshot TEXT,
+        ADD COLUMN IF NOT EXISTS pipeline_version TEXT,
+        ADD COLUMN IF NOT EXISTS estimated_bytes BIGINT,
+        ADD COLUMN IF NOT EXISTS checksum TEXT,
+        ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP WITHOUT TIME ZONE;
     CREATE INDEX IF NOT EXISTS idx_{METADATA_TABLE}_provider_relation ON {METADATA_SCHEMA}.{METADATA_TABLE} (provider_schema, relation_name);
     """
     db_client.execute_query(create_schema_sql)
@@ -372,6 +392,8 @@ def resolve_providers(
       3. unknown - the caller falls back to plain schema-priority resolution.
     """
     candidate_schemas = list(dict.fromkeys([s for s in (candidate_schemas or []) if s]))
+    provider_rank = {"local_materialized": 0, "local": 1, "fdw": 2, "unknown": 3}
+    candidate_schemas.sort(key=lambda schema: provider_rank.get(_schema_provider(schema), 3))
 
     # Legacy fallback: if no scope provided, resolve using existing schema-resolution
     if not scope or "ags" not in scope or not scope.get("ags"):

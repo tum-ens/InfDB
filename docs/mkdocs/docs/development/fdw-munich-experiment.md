@@ -421,3 +421,72 @@ must show equal positive counts for `source_direct`, `fdw_no_pushdown`, and
 `fdw_pushdown`. If pushdown is skipped, check that PostGIS is installed in the
 remote database and that the local PostgreSQL FDW server supports the
 `extensions` option.
+
+### Diagnose slow results on port 5060
+
+Before changing network or database configuration, run the read-only diagnostic
+script against the same remote endpoint:
+
+```bash
+python3 scripts/fdw_network_diagnostics.py \
+  --host need.energy \
+  --port 5060 \
+  --database infdb-bynrw \
+  --user infdb \
+  --relation basedata.buildings \
+  --ags 09185149
+```
+
+It prompts for the password. Run it from each network location you want to
+compare (for example, ordinary internet and EduVPN), preferably at similar
+times and several times. Compare TCP setup, repeated `SELECT 1`, direct source
+aggregate, geometry payload estimate, and the query plan. High TCP time points
+toward name resolution, routing, VPN, or proxy connection setup. A slow `SELECT
+1` despite a quick TCP handshake points to database/proxy round-trip latency or
+server load. Fast source aggregates combined with slow FDW runs suggest the
+extra path from local InfDB to the remote source and/or geometry transfer.
+
+The endpoint alone cannot prove PgBouncer is in the path. If its admin console
+is available, ask the service administrator to inspect `SHOW POOLS;` and `SHOW
+STATS;` while the diagnostic/benchmark runs. PostgreSQL `EXPLAIN ANALYZE` time
+does not include sending query result rows to the client, so compare the source
+plan with end-to-end client timings. PostgreSQL also documents
+`postgres_fdw`'s `fetch_size` option (default 100 rows), but for this benchmark
+the pushdown path returns a single aggregate row; changing fetch size is mainly
+relevant to row-returning queries and does not remove network round-trip latency.
+
+On macOS, you can also inspect the route to the source endpoint:
+
+```bash
+traceroute -P TCP -p 5060 need.energy
+```
+
+Hops may be hidden by firewalls, so an incomplete trace is not proof that the
+route is broken. Compare runs from the same laptop with VPN disconnected and
+connected, then compare with a host deployed near the database if available.
+Use the same AGS, relation, query, run count, and warm-up in every comparison.
+
+### Actions based on the measurements
+
+- High TCP connect latency: ask the network/database administrator to verify
+  DNS resolution, routing, firewall/NAT, and the path to `need.energy:5060`.
+  If the endpoint is behind PgBouncer, compare against the PostgreSQL backend
+  endpoint from an authorized host, or ask the administrator to check pool wait
+  time in `SHOW POOLS`/`SHOW STATS` during the run.
+- Low direct `SELECT 1` latency but high FDW pushdown latency: measure the route
+  from the InfDB host/container to `need.energy`, because the Python direct
+  baseline and the FDW request originate from different places. The durable fix
+  is to run InfDB in the same region/private network as the source or obtain a
+  lower-latency private route. A VPN change only helps if it changes that route.
+- High source aggregate execution time: inspect the source plan for sequential
+  scans, stale estimates, or expensive geometry work. Ask the source owner to
+  review AGS and spatial indexes and run `ANALYZE` if authorized; do not change
+  a shared/managed source database without its owner's approval.
+- Fast aggregate but slow no-pushdown FDW: this is expected when geometries
+  cross the network. Keep `--skip-no-pushdown` for routine runs and use pushdown
+  for the application workload.
+- High PgBouncer queue/wait time: the service administrator can review pool
+  sizing, saturation, and transaction/statement pooling mode. PgBouncer's
+  transaction pooling assigns a backend connection for a transaction and
+  returns it to the pool at transaction end; it does not shorten the physical
+  network path.

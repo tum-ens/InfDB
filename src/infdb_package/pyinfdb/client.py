@@ -14,7 +14,9 @@ from .provider_resolver import resolve_providers
 
 
 # ============================== Constants ==============================
-DB_URL_TEMPLATE: str = "postgresql://{user}:{password}@{host}:{port}/{db}"
+# Pin the driver explicitly: SQLAlchemy 2.x may otherwise select psycopg3,
+# while InfDB's COPY helpers use the psycopg2 cursor API.
+DB_URL_TEMPLATE: str = "postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
 
 
 # ============================== Types ==================================

@@ -10,6 +10,7 @@ from src import (
     dwd,
     gebaeude_neuburg,
     infdb_fdw_setup,
+    import_revision,
     kwp_nrw,
     kwp_nrw_oberhausen,
     lod2,
@@ -52,7 +53,7 @@ def _run_loader(load_fn: Callable[[InfDB], None]) -> None:
         gc.collect()
 
 
-def main() -> None:
+def _run_import(infdb: InfDB, log) -> None:
     """Bootstraps loader, drops dev schema, and spawns data-loading processes.
 
     Behavior preserved:
@@ -60,14 +61,8 @@ def main() -> None:
     - Optionally downloads the 'opendata' package when active.
     - Drops schema 'opendata' for clean development runs.
     - Launches the original set of processes; respects utils.if_multiprocesing() to serialize.
-    - Stops the queue listener at the end.
+    - Reports failure if any loader process fails.
     """
-
-    # Bootstrap InfDB (provides package config + central logging)
-    infdb = InfDB(tool_name="infdb-import", config_path="configs/config-infdb-import.yml")
-
-    # Root logger and the running QueueListener (started by InfdbLogger internally)
-    log = infdb.get_logger()
 
     log.info("Starting loader.............................................")
     log.info("-------------------------------------------------------------")
@@ -184,9 +179,10 @@ def main() -> None:
     else:
         log.info("No processes failed.")
 
-    # Stop the central listener explicitly
     log.info("Processes done")
-    infdb.stop_logger()
+
+    if failed:
+        raise RuntimeError("Import run had failed loader processes: " + ", ".join(failed))
 
     # Clean up remaining multiprocessing resources
     import gc
@@ -197,6 +193,29 @@ def main() -> None:
     import time
 
     time.sleep(0.1)
+
+
+def main() -> None:
+    """Run the importer and persist the resulting source revision status."""
+    infdb = InfDB(tool_name="infdb-import", config_path="configs/config-infdb-import.yml")
+    log = infdb.get_logger()
+    import_run_id = None
+    try:
+        import_run_id = import_revision.begin_import_run(infdb)
+        log.info("Starting source import revision %s", import_run_id)
+        _run_import(infdb, log)
+    except BaseException as exc:
+        if import_run_id is not None:
+            try:
+                import_revision.finish_import_run(infdb, import_run_id, "failed", str(exc)[:4000])
+            except Exception:
+                log.exception("Could not mark import revision %s as failed", import_run_id)
+        raise
+    else:
+        import_revision.finish_import_run(infdb, import_run_id, "succeeded")
+        log.info("Source import revision %s completed successfully", import_run_id)
+    finally:
+        infdb.stop_logger()
 
 
 if __name__ == "__main__":

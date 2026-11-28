@@ -10,7 +10,7 @@ services:
             - infdb-import-data:/workspaces/data
             #- ./configs:/workspaces/infdb-import/configs:ro  # for production
             - .:/workspaces/infdb-import # for development only
-            - ../../src/infdb_package:/workspaces/infdb_package
+            - ../../src/infdb_package:/src/infdb_package
             # - /workspaces/infdb-import/.venv # for development only: exclude .venv from volume mount
             - .vscode:/workspaces/.vscode:ro # for development only
             - ../../configs:/workspaces/infdb-import/configs:ro
@@ -22,7 +22,49 @@ services:
         env_file:
             - ../../.env
         environment:
-            - UV_LINK_MODE=copy
+            UV_LINK_MODE: copy
+            SERVICES_POSTGRES_HOST: ${SERVICES_POSTGRES_HOST:?Set the destination database endpoint}
+            SERVICES_POSTGRES_EXPOSED_PORT: ${SERVICES_POSTGRES_EXPOSED_PORT:?Set the destination database service port}
+            SERVICES_POSTGRES_DB: ${SERVICES_POSTGRES_DB:?Set the destination database name}
+            SERVICES_POSTGRES_USER: ${SERVICES_POSTGRES_USER:?Set the destination database user}
+            SERVICES_POSTGRES_PASSWORD: ${SERVICES_POSTGRES_PASSWORD:?Set the destination database password}
+            SERVICES_POSTGRES_EPSG: ${SERVICES_POSTGRES_EPSG:-25832}
+            INFDB_FDW_CENTRAL_HOST: ${INFDB_FDW_CENTRAL_HOST:-}
+            INFDB_FDW_CENTRAL_PORT: ${INFDB_FDW_CENTRAL_PORT:-}
+            INFDB_FDW_CENTRAL_DB: ${INFDB_FDW_CENTRAL_DB:-}
+            INFDB_FDW_CENTRAL_USER: ${INFDB_FDW_CENTRAL_USER:-}
+            INFDB_FDW_CENTRAL_PASSWORD: ${INFDB_FDW_CENTRAL_PASSWORD:-}
+            WEBDAV_NEED_INTERNAL_USERNAME: ${WEBDAV_NEED_INTERNAL_USERNAME:-}
+            WEBDAV_NEED_INTERNAL_ACCESS_TOKEN: ${WEBDAV_NEED_INTERNAL_ACCESS_TOKEN:-}
+
+    # Run this one-off service to set up FDW metadata without invoking the
+    # importer, which drops/reloads local data schemas as part of its workflow.
+    infdb-fdw-setup:
+        profiles: [ "fdw-setup" ]
+        image: infdb/infdb-import:latest
+        build:
+            context: .
+            dockerfile: Dockerfile
+        volumes:
+            - ../../configs:/workspaces/infdb-import/configs:ro
+        extra_hosts:
+            - "host.docker.internal:host-gateway" # local development only
+        env_file:
+            - ../../.env
+        environment:
+            UV_LINK_MODE: copy
+            SERVICES_POSTGRES_HOST: ${SERVICES_POSTGRES_HOST:?Set the destination database endpoint}
+            SERVICES_POSTGRES_EXPOSED_PORT: ${SERVICES_POSTGRES_EXPOSED_PORT:?Set the destination database service port}
+            SERVICES_POSTGRES_DB: ${SERVICES_POSTGRES_DB:?Set the destination database name}
+            SERVICES_POSTGRES_USER: ${SERVICES_POSTGRES_USER:?Set the destination database user}
+            SERVICES_POSTGRES_PASSWORD: ${SERVICES_POSTGRES_PASSWORD:?Set the destination database password}
+            SERVICES_POSTGRES_EPSG: ${SERVICES_POSTGRES_EPSG:-25832}
+            INFDB_FDW_CENTRAL_HOST: ${INFDB_FDW_CENTRAL_HOST:-}
+            INFDB_FDW_CENTRAL_PORT: ${INFDB_FDW_CENTRAL_PORT:-}
+            INFDB_FDW_CENTRAL_DB: ${INFDB_FDW_CENTRAL_DB:-}
+            INFDB_FDW_CENTRAL_USER: ${INFDB_FDW_CENTRAL_USER:-}
+            INFDB_FDW_CENTRAL_PASSWORD: ${INFDB_FDW_CENTRAL_PASSWORD:-}
+        command: ["uv", "run", "python", "setup_fdw.py"]
 
 volumes:
     infdb-import-data:

@@ -258,6 +258,7 @@ def main() -> None:
         help="Skip the FDW benchmark without PostGIS pushdown and run only direct plus pushdown modes",
     )
     parser.add_argument("--direct-host", default=None, help="Host used by this script for direct-source queries (defaults to localhost for host.docker.internal)")
+    parser.add_argument("--direct-port", type=int, default=None, help="Port used by direct-source queries (defaults to the FDW source port)")
     parser.add_argument("--list-ags", action="store_true", help="List available AGS codes and exit")
     args = parser.parse_args()
 
@@ -273,15 +274,16 @@ def main() -> None:
     # The FDW host is normally host.docker.internal because PostgreSQL runs in
     # Docker. The Python benchmark runs on the host, where localhost reaches it.
     direct_host = args.direct_host or ("localhost" if remote_host == "host.docker.internal" else remote_host)
+    direct_port = args.direct_port or remote_port
     schema_targets = _schema_targets_from_config(fdw_cfg, args.relation)
-    print(f"Direct source: {direct_host}:{remote_port}/{remote_db}")
+    print(f"Direct source: {direct_host}:{direct_port}/{remote_db}")
     print(f"FDW source configured as: {remote_host}:{remote_port}/{remote_db}")
 
     import psycopg2
     try:
         remote_conn = psycopg2.connect(
             host=direct_host,
-            port=remote_port,
+            port=direct_port,
             dbname=remote_db,
             user=remote_user,
             password=remote_password,
@@ -289,7 +291,7 @@ def main() -> None:
         )
     except Exception as exc:
         raise RuntimeError(
-            f"Cannot connect directly to the source at {direct_host}:{remote_port}/{remote_db}. "
+            f"Cannot connect directly to the source at {direct_host}:{direct_port}/{remote_db}. "
             "Set fdw.central_db to the source database and ensure it is reachable from the host."
         ) from exc
 

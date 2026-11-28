@@ -24,9 +24,10 @@ CREATE TABLE {helper_schema}.helper_gemeindeschluessel AS
 SELECT DISTINCT ON (feature_id)
     feature_id,
     val_string AS gemeindeschluessel
-FROM property
+FROM {citydb_schema}.property
 WHERE name = 'Gemeindeschluessel'
   AND val_string IS NOT NULL
+  AND ('{ags}' = '' OR val_string = '{ags}')
 ORDER BY feature_id, id;
 CREATE INDEX ON {helper_schema}.helper_gemeindeschluessel (feature_id);
 
@@ -36,9 +37,10 @@ CREATE TABLE {helper_schema}.helper_function AS
 SELECT DISTINCT ON (feature_id)
     feature_id,
     val_string AS building_function_code
-FROM property
+FROM {citydb_schema}.property
 WHERE name = 'function'
   AND val_string IS NOT NULL
+  AND feature_id IN (SELECT feature_id FROM {helper_schema}.helper_gemeindeschluessel)
 ORDER BY feature_id, id;
 CREATE INDEX ON {helper_schema}.helper_function (feature_id);
 
@@ -48,9 +50,10 @@ CREATE TABLE {helper_schema}.helper_rooftype AS
 SELECT DISTINCT ON (feature_id)
     feature_id,
     val_string::integer AS rooftype_code
-FROM property
+FROM {citydb_schema}.property
 WHERE name = 'roofType'
   AND val_string IS NOT NULL
+  AND feature_id IN (SELECT feature_id FROM {helper_schema}.helper_gemeindeschluessel)
 ORDER BY feature_id, id;
 CREATE INDEX ON {helper_schema}.helper_rooftype (feature_id);
 
@@ -60,9 +63,10 @@ CREATE TABLE {helper_schema}.helper_grundrissaktualitaet AS
 SELECT DISTINCT ON (feature_id)
     feature_id,
     val_string AS grundrissaktualitaet
-FROM property
+FROM {citydb_schema}.property
 WHERE name = 'Grundrissaktualitaet'
   AND val_string IS NOT NULL
+  AND feature_id IN (SELECT feature_id FROM {helper_schema}.helper_gemeindeschluessel)
 ORDER BY feature_id, id;
 CREATE INDEX ON {helper_schema}.helper_grundrissaktualitaet (feature_id);
 
@@ -72,7 +76,7 @@ CREATE TABLE {helper_schema}.helper_storeys AS
 SELECT DISTINCT ON (feature_id)
     feature_id,
     val_int AS storeysaboveground
-FROM property
+FROM {citydb_schema}.property
 WHERE name = ANY (ARRAY[
     'storeysAboveGround',
     'numberOfStoreysAboveGround',
@@ -81,6 +85,7 @@ WHERE name = ANY (ARRAY[
     'levelsAboveGround'
 ])
   AND val_int IS NOT NULL
+  AND feature_id IN (SELECT feature_id FROM {helper_schema}.helper_gemeindeschluessel)
 ORDER BY feature_id, id;
 CREATE INDEX ON {helper_schema}.helper_storeys (feature_id);
 
@@ -92,9 +97,10 @@ SELECT DISTINCT ON (feature_id)
     val_double,
     val_int,
     val_string
-FROM property
+FROM {citydb_schema}.property
 WHERE name = ANY (ARRAY['measuredHeight', 'height', 'value'])
   AND (val_double IS NOT NULL OR val_int IS NOT NULL OR val_string IS NOT NULL)
+  AND feature_id IN (SELECT feature_id FROM {helper_schema}.helper_gemeindeschluessel)
 ORDER BY
     feature_id,
     CASE name
@@ -124,8 +130,9 @@ SELECT
     (array_agg(a.city ORDER BY a.id))[1]     AS city,
     (array_agg(a.state ORDER BY a.id))[1]    AS state,
     (array_agg(a.zip_code ORDER BY a.id))[1] AS zip_code
-FROM property p
-JOIN citydb.address a ON a.id = p.val_address_id
+FROM {citydb_schema}.property p
+JOIN {citydb_schema}.address a ON a.id = p.val_address_id
+JOIN {helper_schema}.helper_gemeindeschluessel gs ON gs.feature_id = p.feature_id
 WHERE p.name = 'address'
   AND p.val_address_id IS NOT NULL
 GROUP BY p.feature_id;
@@ -137,9 +144,10 @@ CREATE TABLE {helper_schema}.helper_building_parts AS
 SELECT
     feature_id     AS parent_feature_id,
     val_feature_id AS part_feature_id
-FROM property
+FROM {citydb_schema}.property
 WHERE name = 'buildingPart'
-  AND val_feature_id IS NOT NULL;
+  AND val_feature_id IS NOT NULL
+  AND feature_id IN (SELECT feature_id FROM {helper_schema}.helper_gemeindeschluessel);
 CREATE INDEX ON {helper_schema}.helper_building_parts (parent_feature_id);
 CREATE INDEX ON {helper_schema}.helper_building_parts (part_feature_id);
 
@@ -149,10 +157,14 @@ CREATE TABLE {helper_schema}.helper_lod2solid_geom AS
 SELECT DISTINCT ON (p.feature_id)
     p.feature_id,
     ST_Multi(ST_CollectionExtract(gd.geometry, 3)) AS geometry
-FROM property p
-JOIN geometry_data gd ON gd.id = p.val_geometry_id
+FROM {citydb_schema}.property p
+JOIN {citydb_schema}.geometry_data gd ON gd.id = p.val_geometry_id
 WHERE p.name = 'lod2Solid'
   AND p.val_geometry_id IS NOT NULL
+  AND (
+      p.feature_id IN (SELECT feature_id FROM {helper_schema}.helper_gemeindeschluessel)
+      OR p.feature_id IN (SELECT part_feature_id FROM {helper_schema}.helper_building_parts)
+  )
   AND gd.geometry IS NOT NULL
   AND NOT ST_IsEmpty(gd.geometry)
   AND NOT ST_IsEmpty(ST_CollectionExtract(gd.geometry, 3))
@@ -171,7 +183,7 @@ CREATE INDEX ON {helper_schema}.helper_lod2solid_geom USING GIST (geometry);
 CREATE TABLE {helper_schema}.helper_bld_gemeindeschluessel AS
 SELECT f.objectid AS building_objectid,
        h.gemeindeschluessel
-FROM feature f
+FROM {citydb_schema}.feature f
 JOIN {helper_schema}.helper_gemeindeschluessel h ON h.feature_id = f.id
 WHERE f.objectclass_id = 901;
 CREATE INDEX ON {helper_schema}.helper_bld_gemeindeschluessel (building_objectid);

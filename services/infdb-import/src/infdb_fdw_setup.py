@@ -6,6 +6,7 @@ schemas from a remote InfDB instance without duplicating data.
 """
 
 from typing import Any, Dict, List, Tuple
+import os
 
 from pyinfdb import InfDB
 
@@ -20,11 +21,145 @@ except Exception:  # pragma: no cover - defensive fallback
 
 
 SERVER_NAME = "infdb_central_server"
+DEFAULT_REQUIRED_TABLES = {
+    "opendata": (
+        "building_surface",
+        "building_view",
+        "grid_cells",
+        "basemap_verkehrslinie",
+        "openmeteo_ts_data",
+        "openmeteo_ts_metadata",
+        "tabula_layers",
+        "tabula_materials",
+        "tabula_type_elements",
+    ),
+    "citydb": ("feature", "property", "address"),
+}
 
 
 def _quote_identifier(identifier: str) -> str:
     """Quote a PostgreSQL identifier."""
     return '"' + str(identifier).replace('"', '""') + '"'
+
+
+def _quote_literal(value: Any) -> str:
+    """Return a safely quoted SQL string literal."""
+    try:
+        from psycopg2.extensions import adapt
+
+        return adapt(value).getquoted().decode("utf-8")
+    except ImportError:  # pragma: no cover - psycopg2 is a runtime dependency
+        return "'" + str(value).replace("'", "''") + "'"
+
+
+def _fdw_setting(config_value: Any, environment_name: str) -> Any:
+    """Prefer deployment environment settings over the YAML fallback."""
+    environment_value = os.getenv(environment_name)
+    if environment_value is not None and environment_value.strip():
+        return environment_value.strip()
+    if config_value is None or str(config_value).strip().lower() in {"", "none", "null"}:
+        return None
+    return config_value
+
+
+def _option_value(options: List[str], name: str) -> str | None:
+    prefix = f"{name}="
+    for option in options:
+        if option.startswith(prefix):
+            return option[len(prefix):]
+    return None
+
+
+def _set_server_option(db: Any, server_name: str, name: str, value: str) -> None:
+    """Add or replace one foreign-server option without duplicate-option errors."""
+    rows = db.execute_query(
+        "SELECT srvoptions FROM pg_foreign_server WHERE srvname = %s;",
+        (server_name,),
+    )
+    if not rows:
+        raise RuntimeError(f"Foreign server {server_name!r} was not created.")
+    options = rows[0][0] or []
+    operation = "SET" if _option_value(options, name) is not None else "ADD"
+    db.execute_query(
+        f"ALTER SERVER {_quote_identifier(server_name)} OPTIONS "
+        f"({operation} {_quote_identifier(name)} {_quote_literal(value)});"
+    )
+
+
+def _set_mapping_option(db: Any, server_name: str, name: str, value: str) -> None:
+    """Add or replace one current-user mapping option."""
+    rows = db.execute_query(
+        """
+        SELECT umoptions
+        FROM pg_user_mapping
+        WHERE umserver = (SELECT oid FROM pg_foreign_server WHERE srvname = %s)
+          AND umuser = (SELECT usesysid FROM pg_user WHERE usename = CURRENT_USER);
+        """,
+        (server_name,),
+    )
+    if not rows:
+        raise RuntimeError(f"User mapping for CURRENT_USER on {server_name!r} was not created.")
+    options = rows[0][0] or []
+    operation = "SET" if _option_value(options, name) is not None else "ADD"
+    db.execute_query(
+        f"ALTER USER MAPPING FOR CURRENT_USER SERVER {_quote_identifier(server_name)} "
+        f"OPTIONS ({operation} {_quote_identifier(name)} {_quote_literal(value)});"
+    )
+
+
+def _schema_is_ready(db: Any, local_schema: str, server_name: str) -> bool:
+    """Return whether an existing schema contains foreign tables from server_name."""
+    rows = db.execute_query(
+        """
+        SELECT c.relkind, s.srvname
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_foreign_table ft ON ft.ftrelid = c.oid
+        LEFT JOIN pg_foreign_server s ON s.oid = ft.ftserver
+        WHERE n.nspname = %s;
+        """,
+        (local_schema,),
+    )
+    if not rows:
+        return False
+    non_foreign = [row for row in rows if row[0] != "f"]
+    if non_foreign:
+        raise RuntimeError(
+            f"Schema {local_schema!r} contains non-foreign relations; refusing to replace it."
+        )
+    servers = {row[1] for row in rows if row[1] is not None}
+    if servers != {server_name}:
+        raise RuntimeError(
+            f"Schema {local_schema!r} is mapped to {sorted(servers)!r}, expected {server_name!r}."
+        )
+    return True
+
+
+def _validate_required_tables(db: Any, schema_mappings: List[Tuple[str, str]]) -> None:
+    """Fail deployment when required imported relations are absent."""
+    for foreign_schema, local_schema in schema_mappings:
+        required = DEFAULT_REQUIRED_TABLES.get(foreign_schema, ())
+        if not required:
+            continue
+        missing = []
+        for relation in required:
+            rows = db.execute_query(
+                """
+                SELECT 1
+                FROM pg_class c
+                JOIN pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_foreign_table ft ON ft.ftrelid = c.oid
+                WHERE n.nspname = %s AND c.relname = %s;
+                """,
+                (local_schema, relation),
+            )
+            if not rows:
+                missing.append(relation)
+        if missing:
+            raise RuntimeError(
+                f"FDW schema {local_schema!r} is missing required foreign tables: "
+                + ", ".join(sorted(missing))
+            )
 
 
 def _get_fdw_schema_mappings(fdw_config: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -69,12 +204,29 @@ def setup_fdw(infdb: InfDB) -> None:
 
     # Get FDW configuration
     fdw_config = infdb.get_config_value([infdb.get_toolname(), "fdw"])
-    central_host = fdw_config["central_db"]["host"]
-    central_port = fdw_config["central_db"]["port"]
-    central_db = fdw_config["central_db"]["db"]
-    central_user = fdw_config["central_db"]["user"]
-    central_password = fdw_config["central_db"]["password"]
+    central = fdw_config.get("central_db") or {}
+    central_host = _fdw_setting(central.get("host"), "INFDB_FDW_CENTRAL_HOST")
+    central_port = _fdw_setting(central.get("port"), "INFDB_FDW_CENTRAL_PORT")
+    central_db = _fdw_setting(central.get("db"), "INFDB_FDW_CENTRAL_DB")
+    central_user = _fdw_setting(central.get("user"), "INFDB_FDW_CENTRAL_USER")
+    central_password = _fdw_setting(central.get("password"), "INFDB_FDW_CENTRAL_PASSWORD")
+    missing = [name for name, value in (
+        ("INFDB_FDW_CENTRAL_HOST", central_host),
+        ("INFDB_FDW_CENTRAL_PORT", central_port),
+        ("INFDB_FDW_CENTRAL_DB", central_db),
+        ("INFDB_FDW_CENTRAL_USER", central_user),
+        ("INFDB_FDW_CENTRAL_PASSWORD", central_password),
+    ) if value is None]
+    if missing:
+        raise RuntimeError("FDW is active but its central connection settings are missing: " + ", ".join(missing))
+    try:
+        central_port = int(central_port)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("INFDB_FDW_CENTRAL_PORT must be a valid PostgreSQL port number") from exc
+    if not 1 <= central_port <= 65535:
+        raise RuntimeError("INFDB_FDW_CENTRAL_PORT must be between 1 and 65535")
     read_only = fdw_config.get("read_only", True)
+    server_name = fdw_config.get("server_name", SERVER_NAME)
     schema_mappings = _get_fdw_schema_mappings(fdw_config)
 
     log.info("Setting up FDW to access remote InfDB schemas")
@@ -87,21 +239,31 @@ def setup_fdw(infdb: InfDB) -> None:
         try:
             # 1. Enable postgres_fdw extension
             log.info("Enabling postgres_fdw extension...")
+            db.execute_query("CREATE EXTENSION IF NOT EXISTS postgis;")
             db.execute_query("CREATE EXTENSION IF NOT EXISTS postgres_fdw;")
 
             # 2. Create foreign server
-            server_name = SERVER_NAME
             log.info(f"Creating foreign server '{server_name}'...")
-            create_server_sql = f"""
-                CREATE SERVER IF NOT EXISTS {server_name}
+            existing_server = db.execute_query(
+                "SELECT 1 FROM pg_foreign_server WHERE srvname = %s;",
+                (server_name,),
+            )
+            if not existing_server:
+                # postgres_fdw server options are string values; psycopg2
+                # adapts an integer to bare SQL numeric syntax, invalid here.
+                create_server_sql = f"""
+                CREATE SERVER {_quote_identifier(server_name)}
                 FOREIGN DATA WRAPPER postgres_fdw
                 OPTIONS (
-                    host '{central_host}',
-                    port '{central_port}',
-                    dbname '{central_db}'
+                    host {_quote_literal(central_host)},
+                    port {_quote_literal(str(central_port))},
+                    dbname {_quote_literal(central_db)}
                 );
-            """
-            db.execute_query(create_server_sql)
+                """
+                db.execute_query(create_server_sql)
+            _set_server_option(db, server_name, "host", str(central_host))
+            _set_server_option(db, server_name, "port", str(central_port))
+            _set_server_option(db, server_name, "dbname", str(central_db))
 
             # Enable remote PostGIS pushdown metadata so postgres_fdw can safely
             # send spatial work to the remote server instead of fetching all rows.
@@ -110,7 +272,7 @@ def setup_fdw(infdb: InfDB) -> None:
             # (Note: 'extensions' option requires PostgreSQL >= 14)
             log.info("Declaring remote PostGIS support for FDW pushdown...")
             try:
-                db.execute_query(f"ALTER SERVER {server_name} OPTIONS (ADD extensions 'postgis');")
+                _set_server_option(db, server_name, "extensions", "postgis")
             except Exception as e:
                 if "option" in str(e).lower() and "extensions" in str(e).lower():
                     log.warning("PostgreSQL version does not support FDW 'extensions' option (requires >= 14); PostGIS pushdown may not work optimally.")
@@ -119,21 +281,39 @@ def setup_fdw(infdb: InfDB) -> None:
 
             # 3. Create user mapping
             log.info("Creating user mapping for foreign server...")
-            create_mapping_sql = f"""
-                CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
-                SERVER {server_name}
+            mapping_exists = db.execute_query(
+                """
+                SELECT 1 FROM pg_user_mapping
+                WHERE umserver = (SELECT oid FROM pg_foreign_server WHERE srvname = %s)
+                  AND umuser = (SELECT usesysid FROM pg_user WHERE usename = CURRENT_USER);
+                """,
+                (server_name,),
+            )
+            if not mapping_exists:
+                create_mapping_sql = f"""
+                CREATE USER MAPPING FOR CURRENT_USER
+                SERVER {_quote_identifier(server_name)}
                 OPTIONS (
-                    user '{central_user}',
-                    password '{central_password}'
+                    user {_quote_literal(central_user)},
+                    password {_quote_literal(central_password)}
                 );
-            """
-            db.execute_query(create_mapping_sql)
+                """
+                db.execute_query(create_mapping_sql)
+            _set_mapping_option(db, server_name, "user", str(central_user))
+            _set_mapping_option(db, server_name, "password", str(central_password))
 
-            # 4. Drop and recreate each mapped local schema
+            # 4. Create each mapped local schema without destroying production objects
             for foreign_schema, local_schema in schema_mappings:
                 log.info(f"Preparing foreign schema '{local_schema}' mapping to remote '{foreign_schema}'...")
-                db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
-                db.execute_query(f"CREATE SCHEMA {_quote_identifier(local_schema)};")
+                db.execute_query(
+                    f"CREATE SCHEMA IF NOT EXISTS {_quote_identifier(local_schema)};"
+                )
+                if _schema_is_ready(db, local_schema, server_name):
+                    log.info(
+                        f"Foreign schema '{local_schema}' already exists and is mapped "
+                        f"to '{server_name}'; keeping it."
+                    )
+                    continue
 
                 # 5. Import the remote schema into the local FDW provider schema
                 log.info(f"Importing foreign schema '{foreign_schema}' into local schema '{local_schema}'...")
@@ -151,39 +331,30 @@ def setup_fdw(infdb: InfDB) -> None:
                     # in local-only setups. Re-raise other unexpected errors.
                     if isinstance(import_err, FdwSchemaNotFound) or import_err.__class__.__name__ == 'FdwSchemaNotFound':
                         log.warning(f"Remote schema '{foreign_schema}' not found on central server; skipping FDW import.")
-                        # Clean up what we created so far and return without raising
-                        try:
-                            db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
-                            db.execute_query(f"DROP USER MAPPING IF EXISTS FOR CURRENT_USER SERVER {server_name};")
-                            db.execute_query(f"DROP SERVER IF EXISTS {server_name};")
-                            log.info("Cleaned up partial FDW setup after missing remote schema")
-                        except Exception as cleanup_err:
-                            log.error(f"Cleanup after missing remote schema failed: {str(cleanup_err)}")
-                        return
+                        raise RuntimeError(
+                            f"Required remote schema {foreign_schema!r} does not exist."
+                        ) from import_err
                     raise import_err
                 # 6. Grant permissions on the provider schema
                 log.info("Granting permissions on foreign schema...")
                 privileges = "SELECT" if read_only else "ALL PRIVILEGES"
+                current_user = db.execute_query("SELECT CURRENT_USER;")[0][0]
                 grant_sql = f"""
-                    GRANT USAGE ON SCHEMA {_quote_identifier(local_schema)} TO PUBLIC;
-                    GRANT {privileges} ON ALL TABLES IN SCHEMA {_quote_identifier(local_schema)} TO PUBLIC;
+                    GRANT USAGE ON SCHEMA {_quote_identifier(local_schema)}
+                      TO {_quote_identifier(current_user)};
+                    GRANT {privileges} ON ALL TABLES IN SCHEMA {_quote_identifier(local_schema)}
+                      TO {_quote_identifier(current_user)};
                 """
                 db.execute_query(grant_sql)
 
                 log.info(f"You can now access the central {foreign_schema} schema via: {local_schema}.table_name")
 
+            _validate_required_tables(db, schema_mappings)
             log.info("FDW setup completed successfully!")
             log.info("Example: SELECT * FROM opendata_fdw.buildings;")
 
         except Exception as e:
             log.error(f"FDW setup failed: {str(e)}")
-            # Clean up on failure
-            try:
-                for _, local_schema in schema_mappings:
-                    db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(local_schema)} CASCADE;")
-                db.execute_query(f"DROP USER MAPPING IF EXISTS FOR CURRENT_USER SERVER {server_name};")
-                db.execute_query(f"DROP SERVER IF EXISTS {server_name};")
-                log.info("Cleaned up failed FDW setup")
-            except Exception as cleanup_error:
-                log.error(f"Cleanup failed: {str(cleanup_error)}")
-            raise e
+            # Do not destroy production schemas, mappings, or servers on failure.
+            log.error("FDW setup failed; existing production objects were left intact.")
+            raise

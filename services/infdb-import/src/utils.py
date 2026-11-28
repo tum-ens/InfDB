@@ -465,7 +465,11 @@ def fetch_scope_ags_from_db(infdb: InfDB) -> List[str]:
     log = infdb.get_worker_logger()
     params = infdb.get_db_parameters_dict() or {}
 
-    scope_raw = infdb.get_config_value([infdb.get_toolname(), "scope"])
+    # Benchmark preparation can narrow the importer to one AGS without editing
+    # the user's normal import configuration.
+    scope_override = os.getenv("INFDB_IMPORT_SCOPE")
+    scope_raw = ([item.strip() for item in scope_override.split(",") if item.strip()]
+                 if scope_override else infdb.get_config_value([infdb.get_toolname(), "scope"]))
     patterns = resolve_scope_patterns(scope_raw)
 
     if not patterns:
@@ -1010,7 +1014,11 @@ def get_clip_geometries_per_scope(target_crs: int, infdb: InfDB):
     return results
 
 
-def create_building_tables(infdb: InfDB) -> None:
+def create_building_tables(
+    infdb: InfDB,
+    ags: str | None = None,
+    citydb_schema: str = "citydb",
+) -> None:
     """Creates {schema}.building_view and {schema}.building_surface directly from
     citydb using the fortiss method.
 
@@ -1034,24 +1042,25 @@ def create_building_tables(infdb: InfDB) -> None:
             log.info(f"building tables: building helper tables in schema '{helper_schema}'...")
             db.execute_sql_file(
                 "sql/building_helpers.sql",
-                {"helper_schema": helper_schema},
+                {"helper_schema": helper_schema, "ags": ags or "", "citydb_schema": citydb_schema},
             )
 
             log.info(f"building tables: creating {output_schema}.building_view...")
             db.execute_sql_file(
                 "sql/building_view.sql",
-                {"output_schema": output_schema, "helper_schema": helper_schema},
+                {"output_schema": output_schema, "helper_schema": helper_schema, "ags": ags or "", "citydb_schema": citydb_schema},
             )
             log.info(f"{output_schema}.building_view completed")
 
             log.info(f"building tables: creating {output_schema}.building_surface...")
             db.execute_sql_file(
                 "sql/building_surface.sql",
-                {"output_schema": output_schema, "helper_schema": helper_schema},
+                {"output_schema": output_schema, "helper_schema": helper_schema, "ags": ags or "", "citydb_schema": citydb_schema},
             )
             log.info(f"{output_schema}.building_surface completed")
     except Exception:
         infdb.get_logger().exception(f"{output_schema}.building_view / building_surface failed")
+        raise
 
 # ============================== Shell helper ==============================
 

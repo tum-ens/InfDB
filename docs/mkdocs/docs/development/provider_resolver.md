@@ -25,6 +25,21 @@ Precedence and behavior
   - If coverage is split across providers, the resolver returns mode='combined' and a per-AGS mapping.
   - Missing AGS remain None in per_ags and should be handled by callers.
 
+  Provider precedence
+  -------------------
+  Candidate schemas are ranked before resolution:
+
+  1. `*_stage`, `*_stage_*`, and `*_staging` materialized local providers
+  2. ordinary local providers
+  3. FDW providers
+
+  Versioned stage schemas are classified as materialized providers. The
+  resolver does not choose an active build; callers must pass the schema names
+  from a selected ready build. Coverage metadata also records
+  `source_snapshot`, `pipeline_version`, `provider_type`, estimated bytes,
+  checksum, and expiry. The staging builder must register metadata only after
+  indexes and `ANALYZE` complete successfully.
+
 Implementation notes
 --------------------
 - The resolver prefers a metadata coverage table (infdb_metadata.provider_coverage) when present. If metadata is missing or incomplete, it falls back to runtime probes (SELECT DISTINCT ags).
