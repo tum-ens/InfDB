@@ -1,5 +1,98 @@
 # FDW pushdown benchmark
 
+## AGS-scoped staged cache
+
+Prepare one municipality's required linear-profile inputs locally:
+
+```bash
+uv run python scripts/prepare_ags_stage.py \
+  --ags 09185149 \
+  --source-snapshot 2026-11 \
+  --pipeline-version linear-v1 \
+  --source-host localhost --source-port 54328 --source-user infdb_user --source-database infdb \
+  --destination-host localhost --destination-port 54329 \
+  --destination-user infdb_dest --destination-database infdb_dest
+```
+
+Use `--dry-run` to print the relation plan without modifying the destination.
+The staged benchmark is:
+
+```bash
+uv run python scripts/linear_heat_density_benchmark.py \
+  --ags 09185149 \
+  --runs 5 \
+  --warmup 1 \
+  --prepare-stage \
+  --output-dir benchmark-results/staged-ags
+```
+
+The runner reads the build-specific schema names from the stage manifest.
+Use `--stage-force` to create an additional isolated build; otherwise it reuses
+a matching materialized or validated build when one exists.
+
+### Freshness and cleanup policy
+
+- A new successful source import is a new stage revision. The preparer reads the
+  latest import-run UUID and only reuses a build made from that same UUID. It
+  checks the UUID again after copying; if an import starts or changes during the
+  copy, the build is rejected. A failed or running latest import blocks staging.
+- A change to staged relation selection, transformation, required columns, or
+  indexes requires a new `--pipeline-version`. That version is part of the
+  build identity, so a new version cannot silently reuse an older stage. Keep
+  the version string stable for a given stage recipe and bump it when the recipe
+  changes. A downstream calculation change with the same stage inputs requires
+  workflow revalidation, but does not by itself require copying the source data
+  again.
+- `tools.py --use-active-stage` compares each pinned build's source revision to
+  the latest source import. A mismatch is logged as stale, but the last
+  validated active build remains available while its replacement is built,
+  validated, and promoted. A legacy baseline has unknown original source age;
+  the run logs that freshness limitation and detects successful imports made
+  after baseline registration.
+- Build and promotion are separate operations. A failed, partial, or merely
+  materialized build never changes the active pointer. Promotion requires a
+  passed validation record. If a stage process is interrupted, its `building`
+  record is left for cleanup to classify after the incomplete-build grace period.
+
+Cleanup defaults to a read-only report. It protects both the active and
+immediately previous build, retains other inactive validated/materialized
+builds for 30 days, and retains failed or abandoned partial builds for 24 hours.
+Retired build metadata stays for audit after its physical schemas are removed.
+
+```bash
+# Review the plan; this command makes no changes.
+python3 scripts/cleanup_linear_stages.py \
+  --host localhost --port 54329 --user infdb_dest --database infdb_dest
+
+# Apply the displayed policy after reviewing the plan.
+python3 scripts/cleanup_linear_stages.py \
+  --host localhost --port 54329 --user infdb_dest --database infdb_dest --apply
+```
+
+The apply operation prints the full plan first, then rechecks each candidate
+under the same per-AGS/year/pipeline lock used by promotion before dropping its
+UUID-named schemas. Retention values can be overridden with `--retention-days`
+and `--incomplete-hours`.
+
+## Source-side remote-compute extension
+
+The prototype is read-only and intentionally limited to compact source-side
+snapshot counts. It does not execute the full heat-demand profile yet.
+
+Install the capability on the source database:
+
+```bash
+uv run python scripts/remote_compute.py \
+  --install
+```
+
+Call it for one municipality:
+
+```bash
+uv run python scripts/remote_compute.py \
+  --ags 09185149
+```
+
 For a complete no-copy Munich experiment, including provider coverage metadata
 and metadata-routed queries, see
 [the Munich FDW experiment guide](../docs/mkdocs/docs/development/fdw-munich-experiment.md).
@@ -18,6 +111,28 @@ slow; direct and pushdown modes are still measured independently. Repeat
 It reports each mode's median runtime, individual samples, and row count. The
 query applies `ST_DWithin(geom, ST_Centroid(geom), 1)` and filters by AGS; it is
 a repeatable benchmark workload, not a general-purpose performance test.
+
+For slow remote sources, `fdw_network_diagnostics.py` measures TCP connection
+time, PostgreSQL round trips, source-side aggregate timings, estimated geometry
+payload size, the source query plan, and visible indexes. It is read-only and
+prompts for the password instead of accepting it as a command-line argument.
+Example for the `need.energy:5060` source:
+
+```bash
+python3 scripts/fdw_network_diagnostics.py \
+  --host need.energy \
+  --port 5060 \
+  --database infdb-bynrw \
+  --user infdb \
+  --relation basedata.buildings \
+  --ags 09185149
+```
+
+Run it on the same machine/network as the benchmark. For a comparison, repeat
+from the TUM EduVPN and a direct TUM network connection if available. The
+diagnostic cannot prove that a PgBouncer proxy is in the path; if you have
+PgBouncer admin access, connect to its `pgbouncer` admin database and inspect
+`SHOW POOLS;` and `SHOW STATS;` with the service administrator.
 
 ## Requirements
 
@@ -163,3 +278,38 @@ explicitly with `--host`, for example:
 ```bash
 uv run python scripts/provider_resolver_smoke.py --host localhost --ags 09162 09185
 ```
+### Promote and run a validated linear stage
+
+After the stage manifest and workflow output have both passed validation, promote
+that build in the same database that will serve the linear run:
+
+```bash
+python3 scripts/linear_stage_promotion.py promote \
+  --ags 09185149 --simulation-year 2023 --pipeline-version linear-v3 \
+  --build-id <stage-build-uuid> \
+  --host localhost --port 54329 --user infdb_dest --database infdb_dest
+```
+
+The pointer is keyed by AGS, simulation year, and pipeline version. Promotion
+checks the successful validation record and all manifest tables/indexes, then
+updates the pointer in one transaction. To switch back to the immediately
+previous build, use `rollback` with the same key. Promotion history retains each
+change.
+
+Run the linear profile with `--use-active-stage` to resolve each AGS pointer once
+before workers start and pin the resulting build ID and versioned schemas into
+all profile containers:
+
+```bash
+uv run python3 tools/tools.py -p linear -a 09185149 \
+  --db-host localhost --db-port 54329 --db-name infdb_dest --db-user infdb_dest \
+  --source-host localhost --source-port 54328 --source-user infdb_user --source-database infdb \
+  --simulation-year 2023 --pipeline-version linear-v3 --use-active-stage
+```
+
+The example endpoint values are for the local two-instance experiment. In
+production, provide the private DNS endpoints and service ports from the
+deployment environment as described in the production FDW configuration guide.
+The database must be the stage destination containing the active pointer and
+versioned stage schemas. Without `--use-active-stage`, the existing schema
+resolution behavior remains in effect.
