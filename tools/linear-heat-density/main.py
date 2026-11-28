@@ -45,11 +45,18 @@ def main():
         # Start your added sql scripts in folder "sql"
         # ===========================================================
         log.info("Running SQL scripts ...")
+        buildings_schema = os.getenv("INFDB_BUILDINGS_TO_STREETS_SCHEMA") or os.getenv("INFDB_BUILDINGS_SCHEMA") or infdb.get_config_value(
+            [infdb.get_toolname(), "data", "input", "buildings-to-streets", "schema"]
+        )
+        heat_schema = os.getenv("INFDB_HEAT_DEMAND_SCHEMA") or infdb.get_config_value(
+            [infdb.get_toolname(), "data", "input", "heat-demand", "schema"]
+        )
+        output_schema = os.getenv("INFDB_LINEAR_HEAT_SCHEMA") or infdb.get_config_value(
+            [infdb.get_toolname(), "data", "output", "schema"]
+        )
         format_params = {
             "ags": ags,
-            "buildings_to_streets_schema": infdb.get_config_value(
-                [infdb.get_toolname(), "data", "input", "buildings-to-streets", "schema"]
-            ),
+            "buildings_to_streets_schema": buildings_schema,
             "buildings_to_streets_table": infdb.get_config_value(
                 [infdb.get_toolname(), "data", "input", "buildings-to-streets", "table"]
             ),
@@ -64,9 +71,7 @@ def main():
             "streets_table": infdb.get_config_value([infdb.get_toolname(), "data", "input", "streets", "table"]),
             "streets_id_expr": streets_id_expr,
             "streets_geom": infdb.get_config_value([infdb.get_toolname(), "data", "input", "streets", "geom-column"]),
-            "heat_demand_schema": infdb.get_config_value(
-                [infdb.get_toolname(), "data", "input", "heat-demand", "schema"]
-            ),
+            "heat_demand_schema": heat_schema,
             "heat_demand_table": infdb.get_config_value(
                 [infdb.get_toolname(), "data", "input", "heat-demand", "table"]
             ),
@@ -77,7 +82,7 @@ def main():
             "heat_demand_column": f'"{
                 infdb.get_config_value([infdb.get_toolname(), "data", "input", "heat-demand", "heat-demand-column"])
             }"',
-            "output_schema": infdb.get_config_value([infdb.get_toolname(), "data", "output", "schema"]),
+            "output_schema": output_schema,
             "output_table": infdb.get_config_value([infdb.get_toolname(), "data", "output", "table"]), 
             "tool_name": infdb.get_toolname(),
             "process_id": os.getpid(),

@@ -32,9 +32,12 @@ def main():
     engine = infdbclient_citydb.get_db_engine()
 
     # Get configuration values
-    input_schema = infdbhandler.get_config_value(["ro-heat", "data", "input", "schema"])
-    output_schema = infdbhandler.get_config_value(["ro-heat", "data", "output", "schema"])
-    simulation_year = infdbhandler.get_config_value(["ro-heat", "data", "input", "simulation_year"])
+    input_schema = os.getenv("INFDB_BUILDINGS_SCHEMA") or infdbhandler.get_config_value(["ro-heat", "data", "input", "schema"])
+    opendata_schema = os.getenv("INFDB_OPENDATA_SCHEMA", "opendata")
+    output_schema = os.getenv("INFDB_RO_HEAT_SCHEMA") or infdbhandler.get_config_value(["ro-heat", "data", "output", "schema"])
+    simulation_year = int(os.getenv("INFDB_SIMULATION_YEAR") or infdbhandler.get_config_value(
+        ["ro-heat", "data", "input", "simulation_year"]
+    ))
     refurbishment_config = infdbhandler.get_config_value(["ro-heat", "data", "refurbishment"])
     method = infdbhandler.get_config_value(["ro-heat", "data", "input", "method"])
     random_seed = infdbhandler.get_config_value(["ro-heat", "data", "input", "random_seed"])
@@ -45,7 +48,8 @@ def main():
     try:
         # Create shared schema, tables and views (coordinated across parallel AGS workers)
         infdbclient_citydb.execute_sql_file(
-            os.path.join("sql", "00_initialization.sql"), {"output_schema": output_schema, "method": method}
+            os.path.join("sql", "00_initialization.sql"),
+            {"output_schema": output_schema, "method": method, "input_schema": input_schema},
         )
         infdblog.info(f"output schema: {output_schema} initialized successfully")
 
@@ -54,6 +58,7 @@ def main():
         format_params = {
             "ags": ags,
             "input_schema": input_schema,
+            "opendata_schema": opendata_schema,
         }
         buildings = infdbclient_citydb.get_pandas_sqlfile(full_path, format_params=format_params)
 
@@ -115,6 +120,7 @@ def main():
         )
         format_params_output_schema = {
             "output_schema": output_schema,
+            "opendata_schema": opendata_schema,
             "ags": ags,
             "tool_name": infdbhandler.get_toolname(),
             "process_id": os.getpid(),
@@ -166,7 +172,8 @@ def main():
                 "process_id": os.getpid(),
             }
             infdbclient_citydb.execute_sql_file(
-                os.path.join("sql", "03_heat-demand-r.sql"), format_params=format_params
+                os.path.join("sql", "03_heat-demand-r.sql"),
+                format_params={**format_params, "input_schema": input_schema, "opendata_schema": opendata_schema},
             )
 
             # Summary
@@ -175,13 +182,15 @@ def main():
             # infdbclient_citydb.execute_query(sql)
 
         elif method == "1R1C" or method == "1R0C":
-            bld2ts = timedata.get_bld2ts(database_connection=engine, ags=ags)
+            bld2ts = timedata.get_bld2ts(database_connection=engine, ags=ags, basedata_schema=input_schema)
 
             all_ts_df = timedata.get_all_timeseries_data(
                 database_connection=engine,
                 start=pd.Timestamp(start_time),
                 end=pd.Timestamp(end_time),
                 ags=ags,
+                basedata_schema=input_schema,
+                opendata_schema=opendata_schema,
             )
             all_ts_df.index.name = "datetime"
             all_ts_df.rename(columns={"value": "air_temperature[C]"}, inplace=True)

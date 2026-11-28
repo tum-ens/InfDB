@@ -6,6 +6,12 @@ BEGIN
 -- create a new changelog id and store it in a variable for later reference in the insert statements
 SELECT public.fn_begin_changelog('{tool_name}', 'no comment', session_user::TEXT, '{ags}', '{process_id}') INTO v_changelog_id;
 
+-- Replace this municipality's previous result within the same transaction.
+-- Without this, streets absent from the current inputs survive an upsert-only
+-- rerun and make comparisons with a clean local result appear to disagree.
+DELETE FROM {output_schema}.{output_table}
+WHERE gemeindeschluessel = '{ags}';
+
 -- Pre-calculate street lengths to avoid repeated ST_Length calls
 WITH street_lengths AS (
     -- Get all streets that intersect with the specified municipality (AGS)

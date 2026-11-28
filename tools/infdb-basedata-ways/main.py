@@ -64,9 +64,11 @@ def main():
         # ===========================================================
         log.info("Running SQL scripts ...")
 
-        input_schema = infdb.get_config_value([tool, "data", "input_schema"])
+        input_schema = os.getenv("INFDB_INPUT_SCHEMA") or infdb.get_config_value([tool, "data", "input_schema"])
         output_schema = infdb.get_config_value([tool, "data", "output_schema"])
-        input_schemas = infdb.get_config_value([tool, "data", "input_schemas"])
+        input_schemas_env = os.getenv("INFDB_INPUT_SCHEMAS")
+        input_schemas = ([item.strip() for item in input_schemas_env.split(",") if item.strip()]
+                         if input_schemas_env else infdb.get_config_value([tool, "data", "input_schemas"]))
         if not input_schemas:
             input_schemas = [input_schema]
         elif isinstance(input_schemas, str):
@@ -88,6 +90,7 @@ def main():
         format_params = {
             "ags": ags,
             "input_schema": input_schema,
+            "citydb_schema": os.getenv("INFDB_CITYDB_SCHEMA", "citydb"),
             "input_schemas": input_schemas,
             "scope": {"ags": [ags]} if ags else None,
             "output_schema": output_schema,
