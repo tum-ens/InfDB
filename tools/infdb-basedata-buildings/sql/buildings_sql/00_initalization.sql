@@ -1,7 +1,7 @@
 -- ============================================================
 -- 00_initalization.sql
 -- Creates shared functions and tables for parallel AGS processing
--- 
+--
 -- Purpose:
 --   - Creates shared functions used across all workers
 --   - Uses advisory lock to prevent race conditions
@@ -38,8 +38,8 @@ BEGIN
         -- predate newly added helper functions, so a buildings table alone is not
         -- sufficient evidence that initialization is complete.
         IF NOT EXISTS (
-            SELECT 1 FROM pg_tables 
-            WHERE schemaname = '{output_schema}' 
+            SELECT 1 FROM pg_tables
+            WHERE schemaname = '{output_schema}'
               AND tablename = 'buildings'
         ) OR NOT EXISTS (
             SELECT 1
@@ -343,7 +343,7 @@ BEGIN
                     WHEN '31001_3281' THEN RETURN 'Public'; -- Schutzhütte
                     WHEN '31001_3290' THEN RETURN 'Public'; -- Touristisches Informationszentrum
 
-                    WHEN '31001_9998' THEN RETURN 'Public'; -- Nach Quellenlage nicht zu spezifizieren
+                    WHEN '31001_9998' THEN RETURN 'Unknown'; -- Nach Quellenlage nicht zu spezifizieren
                     ELSE RAISE EXCEPTION 'Unknown building function code: %', funktion;
                     END CASE;
                 END;
@@ -500,9 +500,8 @@ BEGIN
                     building_type     text,
                     residential_floor_area    double precision,
                     nonresidential_floor_area double precision,
-                    mix_score         int,
-                    mix_rule          text,
-                    mix_confidence    text,
+                    mix_rule              text,
+                    mix_exclusion_reason  text,
                     occupants         int,
                     households        int,
                     construction_year text,
@@ -522,6 +521,7 @@ BEGIN
                 CREATE INDEX IF NOT EXISTS idx_buildings_building_use ON {output_schema}.buildings (building_use);
                 CREATE INDEX IF NOT EXISTS idx_buildings_building_type ON {output_schema}.buildings (building_type);
                 CREATE INDEX IF NOT EXISTS idx_buildings_gemeindeschluessel ON {output_schema}.buildings (gemeindeschluessel);
+                CREATE INDEX IF NOT EXISTS idx_buildings_postcode ON {output_schema}.buildings (postcode);
                 CREATE INDEX IF NOT EXISTS idx_buildings_feature_id ON {output_schema}.buildings (feature_id);
                 CREATE INDEX IF NOT EXISTS idx_buildings_height ON {output_schema}.buildings (height);
 
@@ -707,8 +707,8 @@ BEGIN
 
         -- Double-check if resources are ready
         IF NOT EXISTS (
-            SELECT 1 FROM pg_tables 
-            WHERE schemaname = '{output_schema}' 
+            SELECT 1 FROM pg_tables
+            WHERE schemaname = '{output_schema}'
               AND tablename = 'buildings'
         ) THEN
             RAISE NOTICE '[Init] Resources not ready yet, waiting 2 more seconds...';

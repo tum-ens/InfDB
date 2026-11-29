@@ -5,7 +5,6 @@ import os
 import random
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -270,7 +269,7 @@ def download_files(
         if not access_token:
             access_token = os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN")
             log.debug("Using access token from environment: %s", access_token)
-        
+
         if not username or not access_token:
             log.error("WebDAV protocol requires username and access_token for authentication.")
 
@@ -323,60 +322,6 @@ def unzip(zip_files, unzip_dir: str, infdb: InfDB) -> None:
             log.error("Error unzipping %s: %s", zip_file, e)
 
 
-def download_aria2c(
-    infdb: InfDB,
-    url: str,
-    output_dir: str | Path,
-    output_filename: str = None,
-    connections: int = 4,
-    max_connection_per_server: int = 4,
-    continue_download: bool = True,
-    allow_overwrite: bool = False,
-    auto_file_renaming: bool = False,
-    quiet: bool = True,
-) -> None:
-    """Downloads files using aria2c with configurable options."""
-
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # Build command
-    cmd_parts: list[str] = ["aria2c"]
-
-    # Connection settings
-    if continue_download:
-        cmd_parts.append("-c")
-
-    if connections > 1:
-        cmd_parts.extend(["-x", str(connections)])
-
-    if max_connection_per_server > 1:
-        cmd_parts.extend(["-s", str(max_connection_per_server)])
-
-    # Overwrite behavior
-    if not allow_overwrite:
-        cmd_parts.append("--allow-overwrite=false")
-
-    if not auto_file_renaming:
-        cmd_parts.append("--auto-file-renaming=false")
-
-    # Logging
-    if quiet:
-        cmd_parts.extend(["--summary-interval=60", "--console-log-level=warn"])
-
-    # Output location
-    cmd_parts.extend(["-d", str(output_dir)])
-
-    if output_filename:
-        cmd_parts.extend(["-o", output_filename])
-
-    # URL (last argument) – no quotes here, just a normal arg
-    cmd_parts.append(url)
-
-    # Execute: pass argv list so subprocess can find `aria2c`
-    do_cmd(infdb, cmd_parts)
-
-
 def download_aria2c_many(
     infdb: InfDB,
     urls: List[str],
@@ -385,10 +330,10 @@ def download_aria2c_many(
     max_connection_per_server: int = 8,
     continue_download: bool = True,
     quiet: bool = True,
-) -> None:
+) -> int:
     """Downloads many URLs using aria2c in one shot (-i input_file).
 
-    Much faster than calling aria2c once per file.
+    Much faster than calling aria2c once per file. Returns the aria2c exit code.
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -402,7 +347,20 @@ def download_aria2c_many(
     cmd_parts: list[str] = ["aria2c"]
 
     if continue_download:
-        cmd_parts.append("-c")
+        # Plain -c treats an older local file as a partial download and appends the
+        # server's tail to it (corrupted hybrid) or saves the new version as X.1.gml.
+        # Instead, re-download a file only when the server copy changed:
+        #   --remote-time     sets the local mtime to the server's Last-Modified
+        #   --conditional-get sends If-Modified-Since (304 -> skipped, 200 -> replaced)
+        # Interrupted downloads still resume through aria2's .aria2 control file.
+        cmd_parts.extend(
+            [
+                "--conditional-get=true",
+                "--remote-time=true",
+                "--allow-overwrite=true",
+                "--auto-file-renaming=false",
+            ]
+        )
     cmd_parts.extend(["-x", str(connections), "-s", str(max_connection_per_server)])
 
     if quiet:
@@ -410,7 +368,9 @@ def download_aria2c_many(
 
     cmd_parts.extend(["-d", str(output_dir), "-i", str(url_file)])
 
-    do_cmd(infdb, cmd_parts)
+    # Non-zero is expected when some tiles do not exist on the server (e.g. grid cells
+    # without data), so it is returned instead of raised. do_cmd already logs it.
+    return do_cmd(infdb, cmd_parts)
 
 
 def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False) -> int:
@@ -918,9 +878,158 @@ def fast_copy_points_csv(
             cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
 
         # Step 9: Index the grid coordinates, which is how downstream tools join these tables
-        cur.execute(
-            f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");'
+        cur.execute(f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");')
+
+    finally:
+        # Cleanup: Drop staging table
+        cur.execute(f'DROP TABLE IF EXISTS "{schema}"."{staging}" CASCADE;')
+        cur.close()
+        conn.close()
+
+
+def fast_copy_pivoted_grid_csv(
+    infdb: InfDB,
+    csv_path: str,
+    schema: str,
+    table_name: str,
+    x_col: str,
+    y_col: str,
+    id_col: str,
+    merkmal_col: str,
+    code_col: str,
+    value_col: str,
+    merkmal_filter: str,
+    pivot_codes: dict,
+    delimiter: str = ",",
+    srid_src: int = 3035,
+    epsg: int = None,
+    drop_existing: bool = True,
+    create_spatial_index: bool = True,
+    clip_to_scope: bool = True,
+):
+    """Loads a long-format Zensus grid CSV (one row per cell/attribute/code)
+    into a wide per-cell table, same staging-then-server-side-SELECT approach
+    as fast_copy_points_csv. Two differences from that source shape drive the
+    two extra steps below: there is no x/y column, only an INSPIRE grid id
+    (e.g. CRS3035RES100mN2686500E4335700) encoding the cell's lower-left
+    corner, and the value we want is spread across several rows instead of
+    several columns, so it has to be pivoted rather than cast.
+
+    pivot_codes maps output column name -> the Auspraegung_Code (as it
+    appears in the CSV) to sum into that column, restricted to rows where
+    merkmal_col equals merkmal_filter.
+    """
+    log = infdb.get_worker_logger()
+    params = infdb.get_db_parameters_dict()
+    epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")
+
+    # Read CSV header
+    with open(csv_path, "r", encoding="utf-8", errors="replace", newline="") as f:
+        reader = csv.reader(f, delimiter=delimiter)
+        header = [h.strip().lower() for h in next(reader)]
+
+    id_l, merkmal_l, code_l, value_l = (c.lower() for c in (id_col, merkmal_col, code_col, value_col))
+    for required in (id_l, merkmal_l, code_l, value_l):
+        if required not in header:
+            raise ValueError(f"Missing column: {required}")
+
+    # Connect to database
+    conn = psycopg2.connect(
+        dbname=params["db"],
+        user=params["user"],
+        password=params["password"],
+        host=params["host"],
+        port=params["exposed_port"],
+    )
+    conn.autocommit = True
+    cur = conn.cursor()
+
+    staging = f"{table_name}__staging"
+
+    try:
+        # Step 1: Drop existing tables
+        if drop_existing:
+            cur.execute(f'DROP TABLE IF EXISTS "{schema}"."{table_name}" CASCADE;')
+        cur.execute(f'DROP TABLE IF EXISTS "{schema}"."{staging}" CASCADE;')
+
+        # Step 2: Create UNLOGGED staging table (all TEXT columns), one row
+        # per cell/attribute/code triple exactly as the source CSV has it
+        cols_sql = ", ".join(f'"{c}" text' for c in header)
+        cur.execute(f'CREATE UNLOGGED TABLE "{schema}"."{staging}" ({cols_sql});')
+
+        # Step 3: COPY data from CSV
+        log.info(f"Importing {csv_path} → staging table...")
+        with open(csv_path, "r", encoding="utf-8", errors="replace") as f:
+            cur.copy_expert(
+                f'COPY "{schema}"."{staging}" ({", ".join(f"""\"{c}\"""" for c in header)}) '
+                f"FROM STDIN WITH (FORMAT csv, DELIMITER '{delimiter}', HEADER true);",
+                f,
+            )
+
+        # Step 4: Build the pivot columns, one SUM(...) FILTER per requested code
+        pivot_cols_sql = ",\n                ".join(
+            f"""sum(NULLIF(regexp_replace("{value_l}", '[^0-9-]', '', 'g'), '')::bigint)
+                    FILTER (WHERE "{code_l}" = '{code}') AS "{column}\""""
+            for column, code in pivot_codes.items()
         )
+
+        # Step 5: Get clipping WHERE clause
+        where_clause = ""
+        if clip_to_scope:
+            clip_wkt, clip_method, _ = get_clip_geometry(target_crs=epsg, infdb=infdb)
+
+            if clip_wkt:
+                where_clause = f"""
+                    WHERE ST_Intersects(
+                        ST_Transform(
+                            ST_SetSRID(
+                                ST_MakePoint("{x_col}", "{y_col}"),
+                                {srid_src}
+                            ),
+                            {epsg}
+                        ),
+                        ST_GeomFromText('{clip_wkt}', {epsg})
+                    )
+                """
+                log.info(f"Clipping enabled: {clip_method} method")
+
+        # Step 6: Pivot to one row per cell and create the final table with
+        # geometry + clipping in one SQL. The grid id's lower-left corner
+        # (…N<northing>E<easting>) plus 50m gives the cell centre, matching
+        # the +50 convention the wide Zensus tables already use for x_mp/y_mp,
+        # so the two line up in downstream joins.
+        log.info(f"Creating final table{' with clipping' if where_clause else ''}...")
+        cur.execute(f"""
+            CREATE TABLE "{schema}"."{table_name}" AS
+            WITH pivoted AS (
+                SELECT
+                    (substring("{id_l}" from 'E(\\d+)$')::double precision + 50) AS "{x_col}",
+                    (substring("{id_l}" from 'N(\\d+)E')::double precision + 50) AS "{y_col}",
+                    {pivot_cols_sql}
+                FROM "{schema}"."{staging}"
+                WHERE "{merkmal_l}" = '{merkmal_filter}'
+                GROUP BY "{id_l}"
+            )
+            SELECT
+                *,
+                ST_Transform(
+                    ST_SetSRID(
+                        ST_MakePoint("{x_col}", "{y_col}"),
+                        {srid_src}
+                    ),
+                    {epsg}
+                )::geometry(Point, {epsg}) AS geom
+            FROM pivoted
+            {where_clause};
+        """)
+
+        # Step 7: Create spatial index
+        if create_spatial_index:
+            log.info("Creating spatial index...")
+            cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
+
+        # Step 8: Index the grid coordinates, which is how downstream tools join these tables
+        cur.execute(f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");')
 
     finally:
         # Cleanup: Drop staging table
@@ -1062,6 +1171,7 @@ def create_building_tables(
         infdb.get_logger().exception(f"{output_schema}.building_view / building_surface failed")
         raise
 
+
 # ============================== Shell helper ==============================
 
 
@@ -1082,7 +1192,7 @@ def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool 
         ValueError: If `cmd` is empty.
         OSError: If the process cannot be started (e.g., command not found).
     """
-    
+
     log = infdb.get_worker_logger()
 
     if not cmd:
