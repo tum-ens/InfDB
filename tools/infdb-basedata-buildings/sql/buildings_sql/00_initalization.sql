@@ -540,6 +540,7 @@ BEGIN
                 ADD COLUMN IF NOT EXISTS mix_score int,
                 ADD COLUMN IF NOT EXISTS mix_rule text,
                 ADD COLUMN IF NOT EXISTS mix_confidence text,
+                ADD COLUMN IF NOT EXISTS mix_exclusion_reason text,
                 ADD COLUMN IF NOT EXISTS occupants int,
                 ADD COLUMN IF NOT EXISTS households int,
                 ADD COLUMN IF NOT EXISTS construction_year text,
@@ -691,6 +692,23 @@ BEGIN
             -- Resources already exist - skip creation
             RAISE NOTICE '[Init] Resources already exist, skipping creation';
         END IF;
+
+        -- CREATE TABLE IF NOT EXISTS does not evolve an existing table. Apply
+        -- pipeline-column migrations on every initialization so
+        -- temp_buildings (created with LIKE buildings) always has the columns
+        -- expected by the current SQL scripts.
+        ALTER TABLE {output_schema}.buildings
+            ADD COLUMN IF NOT EXISTS residential_floor_area double precision,
+            ADD COLUMN IF NOT EXISTS nonresidential_floor_area double precision,
+            ADD COLUMN IF NOT EXISTS mix_score int,
+            ADD COLUMN IF NOT EXISTS mix_rule text,
+            ADD COLUMN IF NOT EXISTS mix_confidence text,
+            ADD COLUMN IF NOT EXISTS mix_exclusion_reason text,
+            ADD COLUMN IF NOT EXISTS occupants int,
+            ADD COLUMN IF NOT EXISTS households int,
+            ADD COLUMN IF NOT EXISTS construction_year text,
+            ADD COLUMN IF NOT EXISTS postcode int,
+            ADD COLUMN IF NOT EXISTS address_street_id bigint;
 
         -- CRITICAL: Release lock AFTER all creation is complete
         PERFORM pg_advisory_unlock(lock_key);

@@ -40,6 +40,13 @@ BEGIN
             SELECT 1 FROM pg_tables
             WHERE schemaname = '{output_schema}'
               AND tablename = 'ways_per_junction'
+        ) OR NOT EXISTS (
+            SELECT 1
+            FROM pg_proc p
+            JOIN pg_namespace n ON n.oid = p.pronamespace
+            WHERE p.proname = 'update_assigned_way_id_after_segmentation'
+              AND n.nspname = '{output_schema}'
+              AND p.pronargs = 1
         ) THEN
             -- ========================================================
             -- Resources don't exist - create them now
