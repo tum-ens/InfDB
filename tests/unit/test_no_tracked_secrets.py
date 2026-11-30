@@ -11,6 +11,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 # GitLab personal, project and deploy tokens; prefix followed by at least 20 token characters.
 TOKEN = re.compile(rb"\b(?:glpat|gldt|glptt|glrt)-[A-Za-z0-9_-]{20,}")
+# Hardcoded WebDAV / OpenCloud access tokens in tracked configs or documentation.
+WEBDAV_TOKEN = re.compile(
+    r"^[ \t]*#?[ \t]*(?:access_token|WEBDAV_NEED_INTERNAL_ACCESS_TOKEN)[ \t]*[:=][ \t]*[\"']?([^\"'#\r\n]+)",
+    re.MULTILINE | re.IGNORECASE,
+)
+WEBDAV_SAFE_PLACEHOLDERS = {
+    "",
+    "none",
+    "null",
+    "your-token",
+    "your_token",
+    "<token>",
+    "<redacted>",
+    "change-me",
+    "changeme",
+    "replace-with-token",
+    "replace_with_token",
+    "replace_me_with_token",
+    "replace-me-with-token",
+}
 LOCAL_ONLY = {"tools/sunpot/.env", "tools/sunpot/config-sunpot.yml"}
 # Tracked .env files ship with the default stack credentials, so they may only point at a local database.
 DB_HOST = re.compile(r"^[ \t]*(?:export[ \t]+)?\w*(?:DB|POSTGRES)_HOST[ \t]*=[ \t]*['\"]?([^'\"\s#]+)", re.MULTILINE)
@@ -33,9 +53,49 @@ def test_local_credential_files_are_not_tracked() -> None:
     assert LOCAL_ONLY & set(_tracked_files()) == set()
 
 
+def hardcoded_webdav_tokens(text: str) -> list[str]:
+    found: list[str] = []
+    for match in WEBDAV_TOKEN.finditer(text):
+        raw = match.group(1).strip().strip("\"'")
+        lowered = raw.lower()
+        if (
+            not raw
+            or lowered in WEBDAV_SAFE_PLACEHOLDERS
+            or raw.startswith("${")
+            or raw.startswith("<")
+            or "os.getenv" in lowered
+            or "os.environ" in lowered
+            or "get_config_value" in lowered
+            or lowered.startswith("optional[")
+            or lowered.startswith("str")
+            or lowered in {"access_token", "token", "secret", "password", "***"}
+            or raw.endswith(")")
+            or raw.endswith(",")
+        ):
+            continue
+        found.append(match.group(0).strip())
+    return found
+
+
 def test_no_gitlab_token_in_tracked_files() -> None:
     found = [name for name in _tracked_files() if (ROOT / name).is_file() and TOKEN.search((ROOT / name).read_bytes())]
     assert found == []
+
+
+def test_no_hardcoded_webdav_token_in_tracked_files() -> None:
+    found: dict[str, int] = {}
+    for name in _tracked_files():
+        path = ROOT / name
+        if not path.is_file() or name.endswith(".py"):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        matches = hardcoded_webdav_tokens(text)
+        if matches:
+            found[name] = len(matches)
+    assert found == {}
 
 
 def test_tracked_env_files_use_a_local_database() -> None:
@@ -64,6 +124,21 @@ def test_db_url_pattern() -> None:
 def test_token_pattern_matches_and_ignores_redacted() -> None:
     assert TOKEN.search(b"PASSWORD=glpat-" + b"x" * 20) is not None
     assert TOKEN.search(b"PASSWORD=glpat-<REDACTED>") is None
+
+
+def test_webdav_token_pattern_matches_literals_and_allows_placeholders() -> None:
+    safe = (
+        "access_token: None\n"
+        '# WEBDAV_NEED_INTERNAL_ACCESS_TOKEN="<token>"\n'
+        "- WEBDAV_NEED_INTERNAL_ACCESS_TOKEN=${WEBDAV_NEED_INTERNAL_ACCESS_TOKEN:-}\n"
+        "WEBDAV_NEED_INTERNAL_ACCESS_TOKEN=replace-with-token\n"
+    )
+    assert hardcoded_webdav_tokens(safe) == []
+    leaked = (
+        'access_token: "alpha bravo charlie delta echo foxtrot"\n'
+        '# WEBDAV_NEED_INTERNAL_ACCESS_TOKEN: "hotel india juliet kilo lima mike"\n'
+    )
+    assert len(hardcoded_webdav_tokens(leaked)) == 2
 
 
 def test_sunpot_generate_env_excludes_registry_credentials() -> None:

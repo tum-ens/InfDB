@@ -11,7 +11,10 @@ SECRET_KEYS = ("password", "access_token", "token")
 # and PostgreSQL SQL password literals such as USER MAPPING OPTIONS (password '...') or ALTER ROLE ... PASSWORD '...'.
 # The secret stops at "/", so host:port/path@... in plain URLs stays readable; URI passwords are percent-encoded.
 _URI_USERINFO = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)(?P<user>[^:/@\s]*):(?P<secret>[^/@\s]*)@", re.IGNORECASE)
-_KEY_VALUE = re.compile(r"\b(?P<key>password|PGPASSWORD)=(?P<secret>\S+)", re.IGNORECASE)
+_KEY_VALUE = re.compile(
+    r"""\b(?P<key>password|PGPASSWORD)=(?P<secret>'(?:\\.|''|[^'\\])*'|"(?:\\.|""|[^"\\])*"|\S+)""",
+    re.IGNORECASE,
+)
 _SQL_PASSWORD_LITERAL = re.compile(
     r"""(?P<prefix>(?:\b(?:ADD|SET)\s+)?(?:"password"|\bpassword)(?:\s|--[^\n]*\n|/\*.*?\*/)+)"""
     r"""(?:E'(?:''|\\.|[^'\\])*'|'(?:''|[^'])*'|(?P<dq>\$[a-zA-Z_][a-zA-Z0-9_]*\$|\$\$).*?(?P=dq))""",

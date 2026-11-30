@@ -70,8 +70,8 @@ infdb-import:
             exposed_port: None
             epsg: None # 3035 (Europe)
         webdav:
-            username: need
-            access_token: "moal taunt tricycle uncrown barista testing"
+            username: None # inject via WEBDAV_NEED_INTERNAL_USERNAME in .env when needed
+            access_token: None # inject via WEBDAV_NEED_INTERNAL_ACCESS_TOKEN in .env when needed
     sources:
         package:
             status: not-active
@@ -784,7 +784,7 @@ infdb-import:
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/Waermebedarf_NRW-allTables.gpkg"
             protocol: webdav
             # username: "need-intern"
-            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN: "estimator coconut scalding division scrunch explode"
+            # Set WEBDAV_NEED_INTERNAL_ACCESS_TOKEN in .env (do not hardcode tokens in YAML)
             path:
                 base: "{infdb-import/path/opendata}/nrw-opencloud/"
                 processed: "{infdb-import/path/processed}/nrw-opencloud/"

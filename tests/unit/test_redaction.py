@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import unquote, urlparse
 
 import pyinfdb
@@ -202,6 +202,34 @@ class ImportLoggingTest(unittest.TestCase):
         self.assertEqual(unquote(parsed.password or ""), PASSWORD)
         self.assertEqual(parsed.hostname, "db")
         self.assertEqual(parsed.port, 5432)
+
+    def test_quoted_libpq_key_value_password_is_redacted(self):
+        text = "host=db port=5432 password='my spaced secret' dbname=infdb PGPASSWORD=\"another secret\""
+        cleaned = redact(text)
+        self.assertNotIn("my spaced secret", cleaned)
+        self.assertNotIn("another secret", cleaned)
+        self.assertIn("password=***", cleaned)
+        self.assertIn("PGPASSWORD=***", cleaned)
+
+    def test_client_execute_query_redacts_param_items_before_stringifying(self):
+        secret = r"pw\with'quotes"
+        records = []
+        logger = logging.getLogger("client-param-redaction-test")
+        logger.handlers = []
+        logger.propagate = False
+        logger.setLevel(logging.DEBUG)
+        handler = logging.Handler()
+        handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
+        logger.addHandler(handler)
+        client = object.__new__(InfdbClient)
+        client.log = logger
+        client.db_params = {"password": secret}
+        client.cur = MagicMock(description=None)
+        client.execute_query("SELECT %s", (secret,))
+        log = "\n".join(records)
+        self.assertNotIn(secret, log)
+        self.assertNotIn(repr(secret), log)
+        self.assertIn("***", log)
 
 
 if __name__ == "__main__":
