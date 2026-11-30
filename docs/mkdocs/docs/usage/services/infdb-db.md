@@ -53,19 +53,21 @@ By default the database has one login, the administrator `SERVICES_POSTGRES_USER
 SERVICES_POSTGRES_ROLES_ENABLED=true    # (1)
 SERVICES_POSTGRES_FDW_USER=central_reader   # (2)
 SERVICES_POSTGRES_FDW_PASSWORD=<secret>
-SERVICES_POSTGRES_TOOL_USER=tool_runner     # (3)
+SERVICES_POSTGRES_FDW_SCHEMAS=          # (3)
+SERVICES_POSTGRES_TOOL_USER=tool_runner     # (4)
 SERVICES_POSTGRES_TOOL_PASSWORD=<secret>
-SERVICES_POSTGRES_TOOL_SCHEMAS=basedata,ro_heat     # (4)
+SERVICES_POSTGRES_TOOL_SCHEMAS=basedata,ro_heat     # (5)
 ```
 
 1.  **Switch**: `false` (default) creates no logins and changes no rights.
-2.  **FDW login**: may read all tables in `opendata`, including tables created later by the administrator, and nothing else. Use it as `fdw.central_db.user`/`password` in `configs/config-infdb-import.yml` of instances that read this database as their central database.
-3.  **Tool login**: may read `opendata`, create schemas (tools create their output schemas themselves and own them) and add runs to `public.changelog`.
-4.  **Tool schemas**: comma-separated existing schemas, e.g. outputs that the administrator created before, which the tool login may read and write. `opendata`, `public` and the 3DCityDB schemas are not allowed.
+2.  **FDW login**: may read all tables in `opendata` and `citydb` (plus `citydb_pkg` functions), including tables created later by the administrator, and nothing else by default. Use it as `fdw.central_db.user`/`password` in `configs/config-infdb-import.yml` of instances that read this database as their central database.
+3.  **FDW extra schemas**: optional comma-separated additional schemas (e.g. `basedata`) that the FDW login may read (read-only). Set `SERVICES_POSTGRES_FDW_SCHEMAS=basedata` if your FDW consumer maps `basedata` in `fdw.schemas`, or leave `basedata` commented out in `fdw.schemas`. If `tool_user` also writes to that schema, list it in `SERVICES_POSTGRES_TOOL_SCHEMAS` as well so the tool login owns or can write the schema.
+4.  **Tool login**: may read `opendata` and `citydb` (plus `citydb_pkg` functions), create schemas (tools create their output schemas themselves and own them) and add runs to `public.changelog`. Both optional logins also have PostGIS out-of-DB rasters and GDAL drivers disabled at the role level.
+5.  **Tool schemas**: comma-separated schemas (existing or pre-created) which the tool login may read and write. `opendata`, `public` and the 3DCityDB schemas are not allowed.
 
-A login is created only if its user name is set; it then needs a password. The administrator cannot be used as one of these logins, and an existing role with elevated rights (superuser, create role, create database, replication) is refused. The setup runs in one transaction and can be repeated: it updates passwords and grants, but never removes logins or rights. Revoking rights stays a manual administrator task.
+A login is created only if its user name is set; it then needs a password. The administrator cannot be used as one of these logins, and an existing role with elevated rights (superuser, create role, create database, replication) is refused. The setup runs in one transaction, checks that protected schemas (`public`, `opendata`, `citydb`, `citydb_pkg`, configured FDW schemas, and `"$user"` schemas) do not retain effective `CREATE` privileges (for example from legacy `PUBLIC` grants on upgraded clusters), and can be repeated: it updates passwords and grants and revokes `CREATE` on protected schemas from the optional logins, while never removing logins. Revoking other legacy rights stays a manual administrator task (for example `REVOKE CREATE ON SCHEMA public FROM PUBLIC;`).
 
-The script `services/infdb-db/030_init-roles.sh` runs automatically only when a new database volume is initialized. For an existing database, and after every import that recreates `public.changelog`, run it again. An image built before this option existed does not contain the script yet, so rebuild it once and let `./infdb.sh start` recreate the container with the new `.env` values:
+On a fresh PostgreSQL 18 database volume, `020_init-3dcitydb.sh` enables `postgis` and `pgrouting`, `025_init-changelog.sh` creates `public.changelog` and `public.fn_begin_changelog()`, and `030_init-roles.sh` configures the optional logins automatically (subsequent imports keep `public.changelog` and its grants intact). For an existing database, rebuild the image once, recreate the container with the updated `.env` values, and run `030_init-roles.sh` once:
 
 ```bash
 docker compose build postgres
@@ -109,15 +111,35 @@ Do **not** delete your PostgreSQL 17 volume until you have restored and verified
    Wait until PostgreSQL 18 finishes initializing 3DCityDB 5.1.4 and accepts TCP connections (verify via `docker compose exec -T postgres bash -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT version(), (SELECT version FROM citydb_pkg.citydb_version())"'`).
 4. **Restore your data** — choose the path that matches your data:
    - **Standard InfDB workflow (recommended for 3DCityDB + source tables):** Re-import `opendata` / `citydb` via `bash infdb.sh import` and rerun tools on the clean PostgreSQL 18 / 3DCityDB 5.1.4 instance.
-   - **Selective restore of non-hypertable schemas** (restore custom globals first if you backed them up, then restore selected schemas atomically; use `--no-acl` if you do not want old role grants replayed):
+   - **Selective restore of non-hypertable schemas** (restore custom globals first if you backed them up; if your PG17 tool outputs reference `public.changelog(id)`, restore the `public.changelog` data **and** its `SEQUENCE SET` TOC entry before restoring dependent schemas so foreign-key checks and sequence state match the archive; use a TOC list excluding pre-created `SCHEMA` statements when `SERVICES_POSTGRES_ROLES_ENABLED=true` already initialized `basedata`, then re-run `030_init-roles.sh` so tool/FDW grants and ownership apply cleanly):
      ```bash
      # Optional: restore custom roles first
      docker compose exec -T postgres bash -lc 'psql -U "$POSTGRES_USER" -d postgres' < infdb_pg17_globals.sql
 
-     # Restore non-hypertable schemas atomically
+     # Copy the archive into the container once so pg_restore can read both TOC (-L /dev/stdin) and dump
+     docker compose cp infdb_pg17_backup.dump postgres:/var/tmp/infdb_pg17_backup.dump
+
+     # 1. Restore public.changelog rows + archived SEQUENCE SET entry first
+     docker compose exec -T postgres pg_restore --list /var/tmp/infdb_pg17_backup.dump \
+       | grep -E 'TABLE DATA public changelog|SEQUENCE SET public changelog_id_seq' > changelog.toc
      docker compose exec -T postgres bash -lc \
-       'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction --no-owner --no-acl -n basedata -n linear_heat_density' \
-       < infdb_pg17_backup.dump
+       'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction --no-owner --no-acl -L /dev/stdin /var/tmp/infdb_pg17_backup.dump' \
+       < changelog.toc
+
+     # 2. Restore non-hypertable schemas atomically (omit pre-existing SCHEMA entries if roles.sql pre-created them)
+     docker compose exec -T postgres pg_restore --list -n basedata -n linear_heat_density /var/tmp/infdb_pg17_backup.dump \
+       | grep -vE '^[0-9]+; [0-9]+ [0-9]+ SCHEMA - (basedata|linear_heat_density) ' > schemas.toc
+     docker compose exec -T postgres bash -lc \
+       'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "CREATE SCHEMA IF NOT EXISTS basedata; CREATE SCHEMA IF NOT EXISTS linear_heat_density;"'
+     docker compose exec -T postgres bash -lc \
+       'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction --no-owner --no-acl -L /dev/stdin /var/tmp/infdb_pg17_backup.dump' \
+       < schemas.toc
+     docker compose exec -T -u root postgres rm -f /var/tmp/infdb_pg17_backup.dump
+
+     # 3. Re-apply optional roles/grants if roles are enabled (note: --no-owner leaves restored
+     #    tables owned by $POSTGRES_USER; transfer ownership explicitly with ALTER TABLE ... OWNER TO
+     #    if a restricted SERVICES_POSTGRES_TOOL_USER needs DDL ownership on restored schemas)
+     docker compose exec -T postgres bash -lc 'bash /docker-entrypoint-initdb.d/030_init-roles.sh'
      ```
    - **TimescaleDB hypertables (`openmeteo`, `ro_heat` time series):** Note that selective `-n <schema>` restores omit hypertable chunk data stored in `_timescaledb_internal`. To migrate existing hypertables rather than re-importing/regenerating them, follow the [TimescaleDB logical backup & restore procedure](https://www.tigerdata.com/docs/deploy/self-hosted/backup-and-restore/logical-backup) (`SELECT timescaledb_pre_restore();` before `pg_restore` and `SELECT timescaledb_post_restore();` afterwards on a matching TimescaleDB extension version).
 5. **Retire the old PostgreSQL 17 volume** only after verifying queries and tool runs on PostgreSQL 18:

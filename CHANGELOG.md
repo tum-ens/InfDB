@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/mkdocs/docs/usage/services/infdb-db.md`. Existing PostgreSQL 17 volumes cannot be booted directly: set a
   new `BASE_NAME` in `.env` to keep the PG17 volume untouched as a rollback while initializing a fresh empty PG18
   database, then restore or re-import your data before removing the old volume.
+- **Upgrade order for FDW deployments:** Zensus 2022 tables were consolidated from separate `zensus_2022_{100m,1km}_*` tables into four unified `zensus_2022_*` tables (with `resolution_meters`). Upgrade and re-import the central database before upgrading FDW consumer instances so `infdb_fdw_setup` finds the unified required tables.
+- **`basedata-buildings` `assign_weighted_year` NULL-weight fix & `--clean` FDW note:** Fixed `assign_weighted_year` to return `NULL` instead of `'2020-'` when census period weights are `NULL`; existing `basedata` schemas pick up the updated function when recreated (e.g., via `tools.py --clean`). Because `--clean` drops `basedata`, re-run `services/infdb-db/030_init-roles.sh` afterwards if `SERVICES_POSTGRES_FDW_SCHEMAS=basedata` is enabled.
 
 ### Added
 - infdb-db: optional logins with restricted rights, switched on with `SERVICES_POSTGRES_ROLES_ENABLED` (default
@@ -88,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installation cannot delete the shared download cache of others. Versioned default service image tags to
   `infdb/db:pg18` and `infdb/infdb-import:pg18` (overridable via `INFDB_DB_IMAGE`/`INFDB_IMPORT_IMAGE`) so upgrades
   automatically build PG18 images instead of reusing cached PG17 `:latest` images. Updated `infdb.sh import` to
-  start/wait for background services (`--pull missing --no-recreate --wait`) with a quoted TCP healthcheck
+  start/wait for background services (`--pull never --no-recreate --wait`) with a quoted TCP healthcheck
   (`pg_isready -h 127.0.0.1`), run only `infdb-import` in the foreground with `--exit-code-from infdb-import`,
   redact DB passwords in `InfdbClient` and `services/infdb-import/main.py` logs, and propagate failures in `main.py`,
   `bkg.py`, `openmeteo.py`, and `create_building_tables`.

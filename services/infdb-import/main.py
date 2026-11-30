@@ -4,6 +4,7 @@ from typing import Callable, List
 
 from pyinfdb import InfDB, mask_db_params
 from pyinfdb.db_compatibility import verify_server_stack
+from pyinfdb.redaction import redact
 
 from src import (
     basemap,
@@ -124,7 +125,7 @@ def _run_import(infdb: InfDB, log) -> list[str]:
             infdb_fdw_setup.setup_fdw(infdb)
             log.info("FDW setup completed successfully")
         except Exception as e:
-            log.error(f"FDW setup failed: {str(e)}")
+            log.error(f"FDW setup failed: {redact(str(e))}")
             raise
 
         log.info(
@@ -132,11 +133,15 @@ def _run_import(infdb: InfDB, log) -> list[str]:
             "FDW relations remain available in configured FDW schemas for provider resolution."
         )
 
-    log.info("Terminating other connections to avoid deadlocks during table replacement...")
+    log.info(
+        "Terminating other client connections to the current database to avoid deadlocks during table replacement..."
+    )
     with infdb.connect() as db:
         db.execute_query("""SELECT pg_terminate_backend(pid)
                             FROM pg_stat_activity
-                            WHERE pid <> pg_backend_pid() ;""")
+                            WHERE datname = current_database()
+                              AND backend_type = 'client backend'
+                              AND pid <> pg_backend_pid() ;""")
 
     # "opendata" is not dropped up front: loaders replace their own tables, so a
     # failed download or loader keeps the previous data. "tmp_bld" is obsolete.
@@ -257,7 +262,7 @@ def main() -> None:
     except BaseException as exc:
         if import_run_id is not None:
             try:
-                import_revision.finish_import_run(infdb, import_run_id, "failed", str(exc)[:4000])
+                import_revision.finish_import_run(infdb, import_run_id, "failed", redact(str(exc))[:4000])
             except Exception:
                 log.exception("Could not mark import revision %s as failed", import_run_id)
         raise

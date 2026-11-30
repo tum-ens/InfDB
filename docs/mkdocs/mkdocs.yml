@@ -1,10 +1,9 @@
 site_name: "InfDB Documentation"
 site_description: "Documentation for InfDB - An Open-Source Data Ecosystem for Urban Energy Infrastructure Modelling and Planning"
-repo_name: "InfDB/InfDB"
+repo_name: "tum-ens/InfDB"
 copyright: "2026, Patrick Buchenberg"
 theme:
   name: material
-  site_url: https://example.com
   logo:  assets/img/logo_infdb.png
   favicon: assets/img/logo_infdb.png
   # repo_url: https://github.com/squidfunk/mkdocs-material

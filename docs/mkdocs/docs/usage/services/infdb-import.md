@@ -30,16 +30,16 @@ The configuration of the infdb-import service is controlled via environment vari
 # SERVICE ACTIVATION
 # ==============================================================================
 # Select profiles to activate
-COMPOSE_PROFILES=...,opendata,...  # (1)
+COMPOSE_PROFILES=...,import,...  # (1)
 
 # ==============================================================================
 # DATA IMPORTER AND LOADER (infdb-import)
 # ==============================================================================
-# Profile: opendata
+# Profile: import
 # Path to the yaml configuration file for the infdb-import "configs/config-infdb-import.yml"
 ```
 
-1.  **Activate service**: The `opendata` profile must be included in the list to activate the infdb-import service.
+1.  **Activate service**: The `import` profile must be included in the list to activate the infdb-import service (or run `bash infdb.sh import` directly).
 
 ### YAML Configuration
 

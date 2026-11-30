@@ -77,14 +77,15 @@ class ConstructionPeriodSQLTests(unittest.TestCase):
             cursor.execute(function.format(output_schema=self.schema))
             columns = sql.SQL(", ").join(sql.SQL("{} double precision").format(sql.Identifier(col)) for col in CENSUS)
             cursor.execute(
-                sql.SQL("CREATE TABLE {}.zensus_2022_100m_gebaeude_baujahr_mikrozensus (geom geometry, {})").format(
-                    self.identifier, columns
-                )
+                sql.SQL(
+                    "CREATE TABLE {}.zensus_2022_gebaeude_baujahr_mikrozensus "
+                    "(resolution_meters integer, geom geometry, {})"
+                ).format(self.identifier, columns)
             )
             cursor.execute(
                 sql.SQL(
-                    "INSERT INTO {}.zensus_2022_100m_gebaeude_baujahr_mikrozensus "
-                    "VALUES (ST_MakeEnvelope(0,0,10,10,25832),0,0,0,0,0,0,0,1)"
+                    "INSERT INTO {}.zensus_2022_gebaeude_baujahr_mikrozensus "
+                    "VALUES (100, ST_MakeEnvelope(0,0,10,10,25832),0,0,0,0,0,0,0,1)"
                 ).format(self.identifier)
             )
             cursor.execute(sql.SQL("CREATE TABLE {}.bkg_vg5000_gem (ags text, geom geometry)").format(self.identifier))
@@ -242,6 +243,17 @@ class ConstructionPeriodSQLTests(unittest.TestCase):
             cursor.execute(sql.SQL("TRUNCATE {}.building_probabilities").format(self.identifier))
         with self.assertRaisesRegex(ValueError, "No imported synthetic predictions"):
             construction.prepare_predictions(self.database, "synthetic", self.schema, "09185149")
+
+    def test_assign_weighted_year_returns_null_when_all_weights_are_null(self) -> None:
+        with self.database.cursor() as cursor:
+            cursor.execute(
+                sql.SQL("SELECT {}.assign_weighted_year(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0.5)").format(
+                    self.identifier
+                )
+            )
+            row = cursor.fetchone()
+            assert row is not None
+            self.assertIsNone(row[0])
 
 
 if __name__ == "__main__":

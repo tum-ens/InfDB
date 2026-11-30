@@ -49,4 +49,4 @@ Check out the **[Developer Guide](development/index.md)** to learn how to contri
 
 ## Feedback and contributions
 
-The content of this documentation is brand new! If you encounter a mistake, notice missing content, or have any other input, please get in touch on [GitHub discussions](https://github.com/InfDB/InfDB/discussions), or submit an issue.
+The content of this documentation is brand new! If you encounter a mistake, notice missing content, or have any other input, please get in touch on [GitHub discussions](https://github.com/tum-ens/InfDB/discussions), or submit an issue.

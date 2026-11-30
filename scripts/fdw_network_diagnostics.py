@@ -3,7 +3,7 @@
 
 Example:
     python scripts/fdw_network_diagnostics.py \
-      --host need.energy --port 5060 --database infdb-bynrw --user infdb \
+      --host central-db.example.invalid --port 5432 --database infdb_central --user infdb_fdw \
       --relation basedata.buildings --ags 09185149
 
 The password is requested interactively and is never included in argv or output.

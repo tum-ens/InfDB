@@ -311,20 +311,28 @@ if __name__ == "__main__":
     if source_db_password and not os.getenv("INFDB_SOURCE_PASSWORD"):
         os.environ["INFDB_SOURCE_PASSWORD"] = source_db_password
 
-    # Parse before constructing InfDB so an optional port override is used by
-    # both this process and the child Docker Compose workload.
+    # Parse before constructing InfDB so an optional port/db/user override is used by
+    # both this process and the child Docker Compose workload. Keep INFDB_BENCHMARK_DB_HOST
+    # scoped to the host-side client so a loopback value (e.g. localhost) never overrides
+    # the container-side SERVICES_POSTGRES_HOST (e.g. host.docker.internal).
     args = parse_arguments()
     if args.db_port is not None:
         os.environ["INFDB_BENCHMARK_DB_PORT"] = str(args.db_port)
         os.environ["SERVICES_POSTGRES_EXPOSED_PORT"] = str(args.db_port)
+    elif os.getenv("INFDB_BENCHMARK_DB_PORT"):
+        os.environ["SERVICES_POSTGRES_EXPOSED_PORT"] = os.environ["INFDB_BENCHMARK_DB_PORT"]
     if args.db_name is not None:
         os.environ["INFDB_BENCHMARK_DB_NAME"] = args.db_name
         os.environ["SERVICES_POSTGRES_DB"] = args.db_name
+    elif os.getenv("INFDB_BENCHMARK_DB_NAME"):
+        os.environ["SERVICES_POSTGRES_DB"] = os.environ["INFDB_BENCHMARK_DB_NAME"]
     if args.db_user is not None:
         os.environ["INFDB_BENCHMARK_DB_USER"] = args.db_user
         os.environ["SERVICES_POSTGRES_USER"] = args.db_user
+    elif os.getenv("INFDB_BENCHMARK_DB_USER"):
+        os.environ["SERVICES_POSTGRES_USER"] = os.environ["INFDB_BENCHMARK_DB_USER"]
     benchmark_password = os.getenv("INFDB_BENCHMARK_DB_PASSWORD")
-    if benchmark_password is not None:
+    if benchmark_password:
         os.environ["SERVICES_POSTGRES_PASSWORD"] = benchmark_password
 
     # Initialize InfDB handler
@@ -374,6 +382,10 @@ if __name__ == "__main__":
     if args.clean:
         with infdb.connect() as db:
             log.info("Dropping schemas for clean development run...")
+            log.warning(
+                "Dropping shared output schemas (including basedata) also removes schema-level FDW/tool grants; "
+                "re-run services/infdb-db/030_init-roles.sh afterwards if SERVICES_POSTGRES_FDW_SCHEMAS is enabled."
+            )
             db.execute_query("DROP SCHEMA IF EXISTS basedata CASCADE;")
             db.execute_query("DROP SCHEMA IF EXISTS buildings_to_street CASCADE;")
             db.execute_query("DROP SCHEMA IF EXISTS linear_heat_density CASCADE;")

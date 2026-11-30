@@ -63,18 +63,20 @@ The configuration can be done via the configuration YAML file.
 data:
     input:
         buildings-to-streets:
-            schema: buildings_to_street
-            table: buildings_to_streets
+            schema: basedata
+            table: buildings
+            id-building-column: objectid
+            id-ways-column: assigned_way_id
         streets:
-            schema: process_streets
-            table: segments
+            schema: basedata
+            table: ways_per_junction
             id-column: id
             geom-column: geom
         heat-demand:
             schema: ro_heat
-            table: buildings
-            id-column: '"building_objectid"'
-            heat-demand-column: '"heating:demand[Wh]"'
+            table: annual_heating_demand
+            id-column: building_objectid
+            heat-demand-column: heating:demand[kWh]
     output:
         schema: linear_heat_density
         table: linear_heat_density

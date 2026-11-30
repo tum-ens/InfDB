@@ -52,7 +52,7 @@ You should have CityDB v5 already running on your machine via `loader`.
 
 Then you can run:
 ```bash
-  docker-compose -f./dockers/sunpot/docker-compose.yml up --build
+  docker compose -f tools/sunpot/docker-compose.yml --profile sunpot up --build
 ```
 
 Services would run sequentially once CityDB v4 is ready.

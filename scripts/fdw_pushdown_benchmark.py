@@ -19,16 +19,23 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import inspect
+import os
 import statistics
 import time
 import uuid
 from typing import Iterable, Tuple
 
 from pyinfdb import InfDB
+from pyinfdb.redaction import redact
 
 
 def _quote_identifier(identifier: str) -> str:
     return '"' + str(identifier).replace('"', '""') + '"'
+
+
+def _quote_literal(value: object) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
 
 
 def _parse_relation_name(value: str) -> Tuple[str, str]:
@@ -105,14 +112,58 @@ def _find_spatial_table(
 def _ensure_fdw_server(
     db, server_name: str, host: str, port: int, dbname: str, username: str, password: str, enable_pushdown: bool
 ) -> bool:
+    quoted_server = _quote_identifier(server_name)
     db.execute_query(
-        f"CREATE SERVER IF NOT EXISTS {server_name} FOREIGN DATA WRAPPER postgres_fdw "
-        f"OPTIONS (host '{host}', port '{port}', dbname '{dbname}');"
+        f"CREATE SERVER IF NOT EXISTS {quoted_server} FOREIGN DATA WRAPPER postgres_fdw "
+        f"OPTIONS (host {_quote_literal(host)}, port {_quote_literal(port)}, dbname {_quote_literal(dbname)});"
     )
-    db.execute_query(
-        f"CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER SERVER {server_name} "
-        f"OPTIONS (user '{username}', password '{password}');"
+    mapping_sql = (
+        f"CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER SERVER {quoted_server} "
+        f"OPTIONS (user {_quote_literal(username)}, password {_quote_literal(password)});"
     )
+    conn = getattr(db, "conn", None)
+    params = inspect.signature(db.execute_query).parameters
+    has_log_query = "log_query" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if conn is not None and hasattr(conn, "autocommit") and hasattr(conn, "commit"):
+        prev_autocommit = conn.autocommit
+        sampling_disabled = False
+        try:
+            if not prev_autocommit:
+                conn.autocommit = True
+            db.execute_query("SET log_transaction_sample_rate = 0;")
+            sampling_disabled = True
+            conn.autocommit = False
+            try:
+                db.execute_query("SAVEPOINT bench_log_suppress;")
+                db.execute_query("SET LOCAL log_statement = 'none';")
+                db.execute_query("SET LOCAL log_min_error_statement = 'panic';")
+                db.execute_query("SET LOCAL log_min_duration_statement = -1;")
+                db.execute_query("SET LOCAL log_min_duration_sample = -1;")
+                db.execute_query("SET LOCAL log_transaction_sample_rate = 0;")
+                db.execute_query("RELEASE SAVEPOINT bench_log_suppress;")
+            except Exception as exc:
+                db.execute_query("ROLLBACK TO SAVEPOINT bench_log_suppress;")
+                db.execute_query("RELEASE SAVEPOINT bench_log_suppress;")
+                raise RuntimeError(f"Could not suppress PostgreSQL credential logging: {exc}") from None
+            if has_log_query:
+                db.execute_query(mapping_sql, log_query=False)
+            else:
+                db.execute_query(mapping_sql)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.autocommit = prev_autocommit
+            if sampling_disabled:
+                try:
+                    db.execute_query("RESET log_transaction_sample_rate;")
+                except Exception:
+                    pass
+    elif has_log_query:
+        db.execute_query(mapping_sql, log_query=False)
+    else:
+        db.execute_query(mapping_sql)
     if enable_pushdown:
         try:
             rows = db.execute_query(
@@ -131,7 +182,7 @@ def _ensure_fdw_server(
                             print(f"✓ FDW server '{server_name}' already has PostGIS pushdown enabled.")
                             return True
             operation = "SET" if extensions_option_exists else "ADD"
-            db.execute_query(f"ALTER SERVER {server_name} OPTIONS ({operation} extensions 'postgis');")
+            db.execute_query(f"ALTER SERVER {quoted_server} OPTIONS ({operation} extensions 'postgis');")
             print(f"✓ {operation.title()} PostGIS pushdown option for FDW server '{server_name}'")
             return True
         except Exception as exc:
@@ -151,7 +202,7 @@ def _import_fdw_schema(db, server_name: str, remote_schema: str, local_schema: s
     db.execute_query(f"CREATE SCHEMA {_quote_identifier(local_schema)};")
     db.execute_query(
         f"IMPORT FOREIGN SCHEMA {_quote_identifier(remote_schema)} "
-        f"FROM SERVER {server_name} INTO {_quote_identifier(local_schema)};"
+        f"FROM SERVER {_quote_identifier(server_name)} INTO {_quote_identifier(local_schema)};"
     )
 
 
@@ -298,12 +349,27 @@ def main() -> None:
 
     infdb = InfDB(tool_name="infdb-import", config_path="configs/config-infdb-import.yml")
 
-    fdw_cfg = infdb.get_config_value([infdb.get_toolname(), "fdw"])
-    remote_host = fdw_cfg["central_db"]["host"]
-    remote_port = int(fdw_cfg["central_db"]["port"])
-    remote_db = fdw_cfg["central_db"]["db"]
-    remote_user = fdw_cfg["central_db"]["user"]
-    remote_password = fdw_cfg["central_db"]["password"]
+    fdw_cfg = infdb.get_config_value([infdb.get_toolname(), "fdw"]) or {}
+    central_cfg = fdw_cfg.get("central_db") or {}
+
+    def _resolve_fdw(key: str, env_name: str, *, strip_whitespace: bool = True) -> str:
+        env_val = os.getenv(env_name)
+        if env_val is not None:
+            if strip_whitespace:
+                if env_val.strip():
+                    return env_val.strip()
+            elif env_val != "":
+                return env_val
+        raw = central_cfg.get(key)
+        if raw is None or str(raw).strip().lower() in {"", "none", "null"}:
+            raise RuntimeError(f"Missing FDW central DB setting: set {env_name} or fdw.central_db.{key}")
+        return str(raw).strip() if strip_whitespace else str(raw)
+
+    remote_host = _resolve_fdw("host", "INFDB_FDW_CENTRAL_HOST")
+    remote_port = int(_resolve_fdw("port", "INFDB_FDW_CENTRAL_PORT"))
+    remote_db = _resolve_fdw("db", "INFDB_FDW_CENTRAL_DB")
+    remote_user = _resolve_fdw("user", "INFDB_FDW_CENTRAL_USER")
+    remote_password = _resolve_fdw("password", "INFDB_FDW_CENTRAL_PASSWORD", strip_whitespace=False)
 
     # The FDW host is normally host.docker.internal because PostgreSQL runs in
     # Docker. The Python benchmark runs on the host, where localhost reaches it.
@@ -423,96 +489,120 @@ def main() -> None:
                 )
                 schema_results.append(source_result)
 
-                # Unique server names also ensure a previous run's stale host/port
-                # options cannot silently route this run to a different database.
-                no_pushdown_server = f"fdw_no_{remote_schema}_{run_id}"
-                pushdown_server = f"fdw_yes_{remote_schema}_{run_id}"
+                # Short ASCII per-run identifiers stay well below PostgreSQL's 63-byte limit
+                # and cannot collide across concurrent runs or non-ASCII schema names.
+                no_pushdown_server = f"fdw_no_{run_id}"
+                pushdown_server = f"fdw_yes_{run_id}"
                 # Keep benchmark imports isolated from configured application schemas.
-                no_pushdown_schema = f"bench_no_{remote_schema}_{run_id}"
-                pushdown_schema = f"bench_yes_{remote_schema}_{run_id}"
-                if args.skip_no_pushdown:
-                    print("ℹ Skipping FDW without pushdown (--skip-no-pushdown).")
-                else:
+                no_pushdown_schema = f"bench_no_{run_id}"
+                pushdown_schema = f"bench_yes_{run_id}"
+                created_schemas: list[str] = []
+                created_servers: list[str] = []
+                try:
+                    if args.skip_no_pushdown:
+                        print("ℹ Skipping FDW without pushdown (--skip-no-pushdown).")
+                    else:
+                        try:
+                            created_servers.append(no_pushdown_server)
+                            _ensure_fdw_server(
+                                db,
+                                no_pushdown_server,
+                                remote_host,
+                                remote_port,
+                                remote_db,
+                                remote_user,
+                                remote_password,
+                                enable_pushdown=False,
+                            )
+                            created_schemas.append(no_pushdown_schema)
+                            _import_fdw_schema(db, no_pushdown_server, remote_schema, no_pushdown_schema)
+                            no_pushdown_table = f"{_quote_identifier(no_pushdown_schema)}.{_quote_identifier(relation)}"
+                            remote_scope_col, remote_geom_col = _get_table_info(db, no_pushdown_schema, relation)
+                            _print_remote_plan(
+                                db,
+                                f"fdw_no_pushdown::{relation_label}",
+                                no_pushdown_table,
+                                remote_scope_col,
+                                remote_geom_col,
+                                ags_to_benchmark,
+                            )
+                            no_pushdown_result = benchmark_case(
+                                db,
+                                f"fdw_no_pushdown::{relation_label}",
+                                no_pushdown_table,
+                                remote_scope_col,
+                                remote_geom_col,
+                                ags_to_benchmark,
+                                args.runs,
+                                args.warmup,
+                            )
+                            schema_results.append(no_pushdown_result)
+                        except Exception as e:
+                            safe_err = redact(str(e), [remote_password])
+                            print(
+                                f"⚠ FDW without pushdown not available for schema '{remote_schema}' "
+                                f"({safe_err}); skipping."
+                            )
+
+                    # Pushdown is independent of the no-pushdown case. This allows
+                    # a pushdown-only run when geometry transfer is prohibitively slow.
                     try:
-                        _ensure_fdw_server(
+                        created_servers.append(pushdown_server)
+                        pushdown_supported = _ensure_fdw_server(
                             db,
-                            no_pushdown_server,
+                            pushdown_server,
                             remote_host,
                             remote_port,
                             remote_db,
                             remote_user,
                             remote_password,
-                            enable_pushdown=False,
+                            enable_pushdown=True,
                         )
-                        _import_fdw_schema(db, no_pushdown_server, remote_schema, no_pushdown_schema)
-                        no_pushdown_table = f"{_quote_identifier(no_pushdown_schema)}.{_quote_identifier(relation)}"
-                        remote_scope_col, remote_geom_col = _get_table_info(db, no_pushdown_schema, relation)
-                        _print_remote_plan(
-                            db,
-                            f"fdw_no_pushdown::{relation_label}",
-                            no_pushdown_table,
-                            remote_scope_col,
-                            remote_geom_col,
-                            ags_to_benchmark,
-                        )
-                        no_pushdown_result = benchmark_case(
-                            db,
-                            f"fdw_no_pushdown::{relation_label}",
-                            no_pushdown_table,
-                            remote_scope_col,
-                            remote_geom_col,
-                            ags_to_benchmark,
-                            args.runs,
-                            args.warmup,
-                        )
-                        schema_results.append(no_pushdown_result)
+                        if not pushdown_supported:
+                            print(
+                                "ℹ FDW pushdown is unsupported on this server; "
+                                f"skipping pushdown benchmark for schema '{remote_schema}'."
+                            )
+                        else:
+                            # Import through this server so its extensions option is tested.
+                            created_schemas.append(pushdown_schema)
+                            _import_fdw_schema(db, pushdown_server, remote_schema, pushdown_schema)
+                            pushdown_table = f"{_quote_identifier(pushdown_schema)}.{_quote_identifier(relation)}"
+                            pushdown_scope_col, pushdown_geom_col = _get_table_info(db, pushdown_schema, relation)
+                            _print_remote_plan(
+                                db,
+                                f"fdw_pushdown::{relation_label}",
+                                pushdown_table,
+                                pushdown_scope_col,
+                                pushdown_geom_col,
+                                ags_to_benchmark,
+                            )
+                            pushdown_result = benchmark_case(
+                                db,
+                                f"fdw_pushdown::{relation_label}",
+                                pushdown_table,
+                                pushdown_scope_col,
+                                pushdown_geom_col,
+                                ags_to_benchmark,
+                                args.runs,
+                                args.warmup,
+                            )
+                            schema_results.append(pushdown_result)
                     except Exception as e:
-                        print(f"⚠ FDW without pushdown not available for schema '{remote_schema}' ({e}); skipping.")
-
-                # Pushdown is independent of the no-pushdown case. This allows
-                # a pushdown-only run when geometry transfer is prohibitively slow.
-                pushdown_supported = _ensure_fdw_server(
-                    db,
-                    pushdown_server,
-                    remote_host,
-                    remote_port,
-                    remote_db,
-                    remote_user,
-                    remote_password,
-                    enable_pushdown=True,
-                )
-                if not pushdown_supported:
-                    print(
-                        "ℹ FDW pushdown is unsupported on this server; "
-                        f"skipping pushdown benchmark for schema '{remote_schema}'."
-                    )
-                else:
-                    try:
-                        # Import through this server so its extensions option is tested.
-                        _import_fdw_schema(db, pushdown_server, remote_schema, pushdown_schema)
-                        pushdown_table = f"{_quote_identifier(pushdown_schema)}.{_quote_identifier(relation)}"
-                        pushdown_scope_col, pushdown_geom_col = _get_table_info(db, pushdown_schema, relation)
-                        _print_remote_plan(
-                            db,
-                            f"fdw_pushdown::{relation_label}",
-                            pushdown_table,
-                            pushdown_scope_col,
-                            pushdown_geom_col,
-                            ags_to_benchmark,
-                        )
-                        pushdown_result = benchmark_case(
-                            db,
-                            f"fdw_pushdown::{relation_label}",
-                            pushdown_table,
-                            pushdown_scope_col,
-                            pushdown_geom_col,
-                            ags_to_benchmark,
-                            args.runs,
-                            args.warmup,
-                        )
-                        schema_results.append(pushdown_result)
-                    except Exception as e:
-                        print(f"⚠ FDW with pushdown not available for schema '{remote_schema}' ({e}); skipping.")
+                        safe_err = redact(str(e), [remote_password])
+                        print(f"⚠ FDW with pushdown not available for schema '{remote_schema}' ({safe_err}); skipping.")
+                finally:
+                    # Clean up only disposable schemas and servers created by this run.
+                    for tmp_schema in created_schemas:
+                        try:
+                            db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(tmp_schema)} CASCADE;")
+                        except Exception:
+                            pass
+                    for tmp_server in created_servers:
+                        try:
+                            db.execute_query(f"DROP SERVER IF EXISTS {_quote_identifier(tmp_server)} CASCADE;")
+                        except Exception:
+                            pass
 
                 print(f"\nSchema: {remote_schema}; relation: {relation}; AGS: {ags_to_benchmark}; runs={args.runs}")
                 for item in schema_results:
@@ -549,13 +639,28 @@ def main() -> None:
                 print("\nFDW / direct source runtime (same data, includes an extra database hop):")
                 for relation_label in comparable:
                     baseline = source_by_relation[relation_label]["median_seconds"]
+                    baseline_count = source_by_relation[relation_label]["count"]
                     print(f"{relation_label}:")
                     if relation_label in no_by_relation:
-                        ratio = no_by_relation[relation_label]["median_seconds"] / baseline
-                        print(f"- FDW without pushdown: {ratio:.2f}x direct-source runtime")
+                        no_count = no_by_relation[relation_label]["count"]
+                        if no_count != baseline_count:
+                            print(
+                                f"- ⚠ FDW without pushdown row count mismatch "
+                                f"(fdw={no_count}, direct={baseline_count}); skipping ratio"
+                            )
+                        else:
+                            ratio = no_by_relation[relation_label]["median_seconds"] / baseline
+                            print(f"- FDW without pushdown: {ratio:.2f}x direct-source runtime")
                     if relation_label in push_by_relation:
-                        ratio = push_by_relation[relation_label]["median_seconds"] / baseline
-                        print(f"- FDW with pushdown: {ratio:.2f}x direct-source runtime")
+                        push_count = push_by_relation[relation_label]["count"]
+                        if push_count != baseline_count:
+                            print(
+                                f"- ⚠ FDW with pushdown row count mismatch "
+                                f"(fdw={push_count}, direct={baseline_count}); skipping ratio"
+                            )
+                        else:
+                            ratio = push_by_relation[relation_label]["median_seconds"] / baseline
+                            print(f"- FDW with pushdown: {ratio:.2f}x direct-source runtime")
     finally:
         remote_conn.close()
 

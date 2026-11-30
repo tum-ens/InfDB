@@ -13,24 +13,20 @@ ro-heat:
         path: "ro-heat.log"
         level: "INFO" # ERROR, WARNING, INFO, DEBUG
     hosts:
-        infdb:
+        postgres:
             user: None
             password: None
             db: None
             host: None
             exposed_port: None
             epsg: None # 3035 (Europe)
-        timescaledb:
-            user: None
-            password: None
-            db: None
-            host: None
-            exposed_port: None
     data:
-        input_schema: opendata
-        output_schema: ro_heat
+        input:
+            schema: basedata
+        output:
+            schema: ro_heat
 ```
-**Hint:** In case you move the infdb-import source folder outside of the folder tools in repo or want to change the location where the downloaded data is stored, the paths to data and to configs folder need to be defined in [.env](.env)
+**Hint:** In case you move the infdb-import source folder outside of the folder tools in repo or want to change the location where the downloaded data is stored, the paths to data and to configs folder need to be defined in [`.env`](../../.env.template):
 ```bash
     CONFIG_INFDB_PATH=../infdb/configs  # Change if you moved the "configs" folder
 ```
@@ -40,8 +36,10 @@ Once you adjusted the configuration files with the command above, you need to fi
 ## Calculcate RC and heat
 From the root project folder you can start the processor by executing these commands via bash:
 ```bash
-    # on linux and macos
-    docker compose -f tools/ro-heat/compose.yml up
+    # on linux and macos (via tools/compose.yml with basedata-buildings dependency enabled)
+    docker compose --env-file .env -f tools/compose.yml --profile basedata-buildings --profile heat up
+    # or for a single municipality (AGS):
+    bash tools/tools.sh -t ro-heat 09780139
 
     # on windows
 ```

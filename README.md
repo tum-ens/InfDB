@@ -125,7 +125,7 @@ bash infdb.sh import
 
 #### Optional synthetic building probabilities
 
-Configure a Zenodo dataset in `.env`, then run `bash infdb.sh import --synthetic`.
+Configure a Zenodo dataset in `.env` (the default Zenodo record `24080012` covers Bavaria `09*`, e.g. `09185149` — keep only covered AGS in `configs/config-infdb-import.yml` or pass `AGS=09185149`), then run `bash infdb.sh import --synthetic`.
 To reuse existing BKG/LoD2 data, run `bash infdb.sh import --synthetic-only`.
 Set `BUILDINGS_CONSTRUCTION_YEAR_SOURCE=synthetic` and run the existing
 `infdb-basedata-buildings` tool to assign construction periods from the imported

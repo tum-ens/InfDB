@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.parse import unquote, urlparse
 
 import pyinfdb
@@ -68,6 +68,90 @@ class RedactionTest(unittest.TestCase):
         self.assertIn("'file name.gml'", line)
         self.assertIn(MASK, line)
 
+    def test_sql_user_mapping_password_literals_are_redacted(self):
+        sql_create = (
+            "CREATE USER MAPPING FOR CURRENT_USER SERVER infdb_central_server "
+            "OPTIONS (user 'central_reader', password 's3cr@t''pw');"
+        )
+        sql_alter = (
+            'ALTER USER MAPPING FOR CURRENT_USER SERVER "infdb_central_server" '
+            "OPTIONS (SET \"password\" 's3cr@t''pw');"
+        )
+        sql_escape = (
+            "CREATE USER MAPPING FOR CURRENT_USER SERVER infdb_central_server "
+            r"OPTIONS (user 'u', password E's3cr\\et\'pw');"
+        )
+        sql_dollar = "ALTER ROLE infdb_fdw PASSWORD $tag$s3cr@t_dollar$tag$;"
+        sql_comment = "ALTER ROLE infdb_fdw PASSWORD /* note */ 's3cr@t_comment';"
+        for statement in (sql_create, sql_alter, sql_escape, sql_dollar, sql_comment):
+            masked = redact(statement, ["pass"])
+            self.assertNotIn("s3cr", masked)
+            self.assertIn(f"'{MASK}'", masked)
+
+    def test_execute_query_debug_logs_redact_or_suppress_passwords(self):
+        records: list[str] = []
+        logger = logging.getLogger("client-redaction-test")
+        logger.handlers = []
+        logger.propagate = False
+        logger.setLevel(logging.DEBUG)
+        handler = logging.Handler()
+        handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
+        logger.addHandler(handler)
+
+        class FakeCursor:
+            description = None
+
+            def execute(self, query, params=None):
+                pass
+
+        client = InfdbClient.__new__(InfdbClient)
+        client.cur = FakeCursor()  # type: ignore[assignment]
+        client.log = logger
+        client.db_params = {"password": "pass"}
+
+        client.execute_query("ALTER USER MAPPING FOR CURRENT_USER SERVER s OPTIONS (SET \"password\" 'fdw''secret');")
+        client.execute_query(
+            "CREATE USER MAPPING FOR CURRENT_USER SERVER s OPTIONS (user 'u', password 'fdw''secret');",
+            log_query=False,
+        )
+        joined = "\n".join(records)
+        self.assertNotIn("fdw''secret", joined)
+        self.assertIn("Executed sensitive SQL statement", joined)
+
+    def test_fdw_setup_suppresses_password_logs_and_probes_remote_readability(self):
+        spec = importlib.util.spec_from_file_location("infdb_fdw_setup_test", SOURCE / "infdb_fdw_setup.py")
+        assert spec is not None and spec.loader is not None
+        fdw_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fdw_mod)
+
+        calls: list[tuple[str, bool]] = []
+
+        class FakeDB:
+            def __init__(self, fail_probe: bool = False):
+                self.fail_probe = fail_probe
+
+            def execute_query(self, query, params=None, *, log_query=True):
+                calls.append((query, log_query))
+                if "FROM pg_user_mapping" in query:
+                    return [(["user=u", "password=old"],)]
+                if "FROM pg_class" in query:
+                    return [(1,)]
+                if "LIMIT 1" in query and self.fail_probe:
+                    raise PermissionError("permission denied for schema citydb")
+                return []
+
+        fdw_mod._set_mapping_option(FakeDB(), "infdb_central_server", "password", "top-secret-pw")
+        self.assertTrue(any("ALTER USER MAPPING" in q and log_q is False for q, log_q in calls))
+        # Numeric YAML passwords must still adapt as SQL string literals.
+        self.assertEqual(fdw_mod._quote_literal(123456), "'123456'")
+
+        calls.clear()
+        fdw_mod._validate_required_tables(FakeDB(fail_probe=False), [("citydb", "citydb_fdw")])
+        self.assertTrue(any('SELECT 1 FROM "citydb_fdw"."feature" LIMIT 1;' in q for q, _ in calls))
+
+        with self.assertRaisesRegex(RuntimeError, "not readable from the remote server"):
+            fdw_mod._validate_required_tables(FakeDB(fail_probe=True), [("citydb", "citydb_fdw")])
+
     def test_engine_url_keeps_driver_and_special_characters(self):
         client = InfdbClient.__new__(InfdbClient)
         client.db_params = {"user": "infdb", "password": PASSWORD, "host": "db", "exposed_port": 5432, "db": "infdb"}
@@ -118,6 +202,64 @@ class ImportLoggingTest(unittest.TestCase):
         self.assertEqual(unquote(parsed.password or ""), PASSWORD)
         self.assertEqual(parsed.hostname, "db")
         self.assertEqual(parsed.port, 5432)
+
+    def test_quoted_libpq_key_value_password_is_redacted(self):
+        text = "host=db port=5432 password = 'my spaced secret' dbname=infdb PGPASSWORD = \"another secret\""
+        cleaned = redact(text)
+        self.assertNotIn("my spaced secret", cleaned)
+        self.assertNotIn("another secret", cleaned)
+        self.assertIn("password=***", cleaned)
+        self.assertIn("PGPASSWORD=***", cleaned)
+
+    def test_unquoted_passphrase_continued_sql_literal_and_gdal_quoting(self):
+        passphrase = "alpha bravo charlie"
+        cmd_line = redact_command(["ogr2ogr", f"PG:host=db password={passphrase}"], [passphrase])
+        self.assertNotIn("alpha", cmd_line)
+        self.assertNotIn("bravo", cmd_line)
+        self.assertNotIn("charlie", cmd_line)
+
+        continued_sql = "ALTER ROLE infdb_fdw PASSWORD 'first_part'\n  'second_part';"
+        masked_sql = redact(continued_sql, ["pass"])
+        self.assertNotIn("first_part", masked_sql)
+        self.assertNotIn("second_part", masked_sql)
+
+        spaced_infdb = SimpleNamespace(
+            get_db_parameters_dict=lambda: {
+                "user": "infdb",
+                "password": "alpha 'bravo' \\charlie",
+                "host": "db",
+                "exposed_port": 5432,
+                "db": "infdb",
+            }
+        )
+        gdal_dsn = self.utils._pg_connstring_for_gdal(spaced_infdb)
+        self.assertIn(r"password='alpha \'bravo\' \\charlie'", gdal_dsn)
+        masked_gdal = redact(gdal_dsn)
+        self.assertNotIn("alpha", masked_gdal)
+        self.assertNotIn("bravo", masked_gdal)
+        self.assertNotIn("charlie", masked_gdal)
+
+    def test_client_execute_query_suppresses_bound_param_values_at_debug(self):
+        secret = r"pw\with'quotes"
+        other_secret = "bound-api-token-999"
+        records = []
+        logger = logging.getLogger("client-param-redaction-test")
+        logger.handlers = []
+        logger.propagate = False
+        logger.setLevel(logging.DEBUG)
+        handler = logging.Handler()
+        handler.emit = lambda record: records.append(record.getMessage())  # type: ignore[method-assign]
+        logger.addHandler(handler)
+        client = object.__new__(InfdbClient)
+        client.log = logger
+        client.db_params = {"password": secret}
+        client.cur = MagicMock(description=None)
+        client.execute_query("SELECT %s, %s", (secret, other_secret))
+        log = "\n".join(records)
+        self.assertNotIn(secret, log)
+        self.assertNotIn(repr(secret), log)
+        self.assertNotIn(other_secret, log)
+        self.assertIn("***", log)
 
 
 if __name__ == "__main__":

@@ -68,14 +68,10 @@ def _build_linear_relations(ags: str, simulation_year: int = 2023) -> list[Stage
     weather_start = f"{simulation_year}-01-01"
     weather_end = f"{simulation_year + 1}-01-01"
     census = (
-        "zensus_2022_100m_bevoelkerungszahl",
-        "zensus_2022_100m_durchschn_haushaltsgroesse",
-        "zensus_2022_100m_gebaeude_baujahr_mikrozensus",
-        "zensus_2022_100m_gebaeude_typ_groesse",
-        "zensus_2022_1km_bevoelkerungszahl",
-        "zensus_2022_1km_durchschn_haushaltsgroesse",
-        "zensus_2022_1km_gebaeude_baujahr_mikrozensus",
-        "zensus_2022_1km_gebaeude_typ_groesse",
+        "zensus_2022_bevoelkerungszahl",
+        "zensus_2022_durchschn_haushaltsgroesse",
+        "zensus_2022_gebaeude_baujahr_mikrozensus",
+        "zensus_2022_gebaeude_typ_groesse",
     )
     relations = [
         StageRelation(
@@ -151,7 +147,15 @@ def _build_linear_relations(ags: str, simulation_year: int = 2023) -> list[Stage
         ),
     ]
     for relation in census:
-        relations.append(StageRelation("opendata_fdw", relation, relation, "opendata_stage"))
+        relations.append(
+            StageRelation(
+                "opendata_fdw",
+                relation,
+                relation,
+                "opendata_stage",
+                indexes=("(x_mp, y_mp, resolution_meters)", "USING GIST (geom)"),
+            )
+        )
 
     relations.append(
         StageRelation(
@@ -453,6 +457,95 @@ def _resolve_source_revision(args: argparse.Namespace) -> tuple[str, str]:
     return "import_run", _latest_source_import(args)
 
 
+def _verify_destination_fdw_sources(
+    prefix: list[str],
+    env: dict[str, str],
+    args: argparse.Namespace,
+    relations: list[StageRelation],
+) -> None:
+    """Verify destination FDW relations exist, are readable, and target the expected source database."""
+    unique_sources = sorted({(spec.source_schema, spec.source_relation) for spec in relations})
+    missing_sources: list[str] = []
+    for schema, relation in unique_sources:
+        fq = f'"{schema}"."{relation}"'
+        check_sql = (
+            "SELECT COALESCE(("
+            "  SELECT s.srvname || '|' || COALESCE(array_to_string(s.srvoptions, E'\\x1f'), '')"
+            "  FROM pg_class c"
+            "  JOIN pg_namespace n ON n.oid = c.relnamespace"
+            "  LEFT JOIN pg_foreign_table ft ON ft.ftrelid = c.oid"
+            "  LEFT JOIN pg_foreign_server s ON s.oid = ft.ftserver"
+            f"  WHERE n.nspname = {_quote_literal(schema)} AND c.relname = {_quote_literal(relation)}"
+            "  LIMIT 1"
+            "), '');"
+        )
+        proc = subprocess.run(
+            prefix + ["-v", "ON_ERROR_STOP=1", "-At", "-c", check_sql],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+        if proc.returncode:
+            raise RuntimeError(f"Could not inspect destination source relation {fq}: {proc.stderr.strip()}")
+        info = proc.stdout.strip()
+        if not info:
+            missing_sources.append(f"{schema}.{relation}")
+            continue
+        srvname, raw_opts = (info.split("|", 1) + [""])[:2]
+        if srvname:
+            opts = dict(item.split("=", 1) for item in raw_opts.split("\x1f") if "=" in item)
+            fdw_dbname = opts.get("dbname")
+            fdw_port = opts.get("port")
+            fdw_host = opts.get("host")
+            fdw_hostaddr = opts.get("hostaddr")
+            loopback_hosts = {"localhost", "127.0.0.1", "::1"}
+            docker_local_aliases = loopback_hosts | {"host.docker.internal"}
+            if fdw_hostaddr:
+                if fdw_hostaddr != args.source_host and not (
+                    fdw_hostaddr in loopback_hosts and args.source_host in loopback_hosts
+                ):
+                    raise RuntimeError(
+                        f"Destination FDW server {srvname!r} for {schema}.{relation} sets hostaddr "
+                        f"{fdw_hostaddr!r}, which does not match --source-host {args.source_host!r}; "
+                        "refusing to stage data under a mismatched source revision"
+                    )
+            if not fdw_dbname or fdw_dbname != args.source_database:
+                raise RuntimeError(
+                    f"Destination FDW server {srvname!r} for {schema}.{relation} targets database "
+                    f"{fdw_dbname!r}, which does not match --source-database {args.source_database!r}; "
+                    "refusing to stage data under a mismatched source revision"
+                )
+            if not fdw_port or str(fdw_port) != str(args.source_port):
+                raise RuntimeError(
+                    f"Destination FDW server {srvname!r} for {schema}.{relation} targets port "
+                    f"{fdw_port!r}, which does not match --source-port {args.source_port!r}; "
+                    "refusing to stage data under a mismatched source revision"
+                )
+            if not fdw_host or (
+                fdw_host != args.source_host
+                and not (fdw_host in docker_local_aliases and args.source_host in docker_local_aliases)
+            ):
+                raise RuntimeError(
+                    f"Destination FDW server {srvname!r} for {schema}.{relation} targets host "
+                    f"{fdw_host!r}, which does not match --source-host {args.source_host!r}; "
+                    "refusing to stage data under a mismatched source revision"
+                )
+        probe = subprocess.run(
+            prefix + ["-v", "ON_ERROR_STOP=1", "-At", "-c", f"SELECT 1 FROM {fq} LIMIT 1;"],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+        if probe.returncode:
+            raise RuntimeError(
+                f"Destination source relation {fq} is not readable before staging: {probe.stderr.strip()}"
+            )
+    if missing_sources:
+        raise RuntimeError(
+            "Destination is missing required source relations before staging: " + ", ".join(missing_sources)
+        )
+
+
 def prepare(args: argparse.Namespace) -> dict:
     prefix = [
         "psql",
@@ -508,6 +601,7 @@ def prepare(args: argparse.Namespace) -> dict:
         raise RuntimeError(
             "Preflight estimate exceeds --max-stage-bytes with 3x headroom; no stage tables were created"
         )
+    _verify_destination_fdw_sources(prefix, env, args, relations)
 
     def run(sql: str) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(prefix + ["-v", "ON_ERROR_STOP=1", "-c", sql], text=True, capture_output=True, env=env)

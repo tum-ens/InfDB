@@ -116,14 +116,14 @@ For slow remote sources, `fdw_network_diagnostics.py` measures TCP connection
 time, PostgreSQL round trips, source-side aggregate timings, estimated geometry
 payload size, the source query plan, and visible indexes. It is read-only and
 prompts for the password instead of accepting it as a command-line argument.
-Example for the `need.energy:5060` source:
+Example for a remote central database source:
 
 ```bash
 python3 scripts/fdw_network_diagnostics.py \
-  --host need.energy \
-  --port 5060 \
-  --database infdb-bynrw \
-  --user infdb \
+  --host central-db.example.invalid \
+  --port 5432 \
+  --database infdb_central \
+  --user infdb_fdw \
   --relation basedata.buildings \
   --ags 09185149
 ```

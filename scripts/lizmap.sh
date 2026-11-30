@@ -5,4 +5,5 @@ cd lizmap-docker-compose
 docker compose pull
 LIZMAP_PORT=0.0.0.0:8090 docker compose up
 
-# scp -J need@need.energy:8081 infdb_validation\ 3.*  need@infdb-bynrw-dev:lizmap-docker-compose/lizmap/instances/infdb
+# Example copy command for validation projects:
+# scp -J user@bastion.example.invalid:22 infdb_validation\ 3.* user@lizmap.example.invalid:lizmap-docker-compose/lizmap/instances/infdb

@@ -11,7 +11,7 @@ from psycopg2 import OperationalError
 
 from .config import InfdbConfig
 from .provider_resolver import resolve_providers
-from .redaction import mask_db_params
+from .redaction import mask_db_params, redact
 
 # ============================== Constants ==============================
 # Pin the driver explicitly: SQLAlchemy 2.x may otherwise select psycopg3,
@@ -288,18 +288,32 @@ class InfdbClient:
 
     # --------------------------- Operations ------------------------------
 
-    def execute_query(self, query: str, params: ParamsTuple = None) -> List[Row]:
+    def execute_query(self, query: str, params: ParamsTuple = None, *, log_query: bool = True) -> List[Row]:
         """Executes SQL and returns fetched rows; returns [] for non-SELECT statements.
 
         Args:
             query: SQL query to execute.
             params: Optional positional parameters for the query.
+            log_query: Set to False for statements embedding credentials so the raw SQL is not logged at DEBUG.
 
         Returns:
             A list of rows for SELECT-like statements; empty list for statements without a result set.
         """
         self.cur.execute(query, params)
-        self.log.debug("Executed query: %s with params: %s", query, params)
+        if log_query:
+            if self.log.isEnabledFor(logging.DEBUG):
+                db_params = getattr(self, "db_params", None) or {}
+                secrets = [str(db_params["password"])] if db_params.get("password") else None
+                safe_query = redact(query, secrets)
+                if params is None:
+                    self.log.debug("Executed query: %s", safe_query)
+                else:
+                    param_count = len(params) if isinstance(params, (dict, list, tuple)) else 1
+                    self.log.debug(
+                        "Executed query: %s with %d param(s) (values suppressed: ***)", safe_query, param_count
+                    )
+        else:
+            self.log.debug("Executed sensitive SQL statement (query text suppressed)")
         if self.cur.description is None:
             return []
         return self.cur.fetchall()
