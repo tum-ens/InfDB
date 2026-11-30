@@ -98,6 +98,14 @@ Each run replaces all rows of its AGS in one transaction, so street segments tha
 
 The view `<output.table>_rounded` shows the same rows for display and export: total heat demand in whole kWh/a, street length to 0.1 m and linear heat density to 0.1 kWh/(m·a). The table keeps full precision.
 
+**Result column**
+
+The result is stored in `linear_heat_density_residential` in kWh/(m·a). The default heat demand input (RO-Heat/TABULA) only estimates residential-model heating demand, so commercial and industrial demand is not included.
+
+The former column name `linear_heat_density` stays readable as a generated column with the same values, so existing SQL queries, API calls and Lizmap/QGIS layers keep working. It cannot be written and is deprecated: use `linear_heat_density_residential` in new queries. The rounded view offers both names as well.
+
+Tables created before this change are upgraded when the tool initializes: the old data column is renamed to `linear_heat_density_residential` (values, indexes and dependent views are kept) and the read-only `linear_heat_density` column is added. If a table already has both names as data columns, the initialization stops so that the contents can be reconciled first.
+
 
 
 !!! note "Under Development"

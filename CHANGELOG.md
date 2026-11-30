@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `linear-heat-density`: the result column is now `linear_heat_density_residential`, since the default heat demand
+  input only covers residential demand. Existing tables are migrated on initialization; `linear_heat_density` stays
+  readable as a read-only generated column and in the rounded view (#138).
 - **Default import config (`configs/config-infdb-import.yml.template`):** Set `dwd` to `status: not-active` by default because it requires project credentials; public demo imports work out of the box and users with credentials can re-enable `dwd`.
 - **CI quality gates are now blocking:** Removed `allow_failure: true` from `pre-commit-hook`, `lint`, `type-check`,
   and `security`, replaced `safety scan` (which required an interactive account login in CI) with `pip-audit` across
