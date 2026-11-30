@@ -181,20 +181,25 @@ class RolesInContainerTest(unittest.TestCase):
         self.assertEqual(query(self.admin, "SELECT count(*) FROM public.changelog"), [(1,)])
         # A trigger on an administrator-owned table would run with the administrator's rights.
         execute(tool, "CREATE FUNCTION ro_heat.noop() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$")
+        admin_user = parse_dsn(DSN)["user"]
         for sql in (
             "INSERT INTO opendata.buildings VALUES (3)",
             "SELECT * FROM private_data.secret",
             "DROP TABLE basedata.buildings",
             "CREATE TRIGGER t BEFORE INSERT ON basedata.buildings FOR EACH ROW EXECUTE FUNCTION ro_heat.noop()",
+            f'CREATE TABLE "{admin_user}".shadow_fn (id INT)',
         ):
             with self.subTest(sql=sql), self.assertRaises(psycopg2.errors.InsufficientPrivilege):
                 execute(tool, sql)
+        with self.assertRaises(psycopg2.errors.DuplicateSchema):
+            execute(tool, f'CREATE SCHEMA "{admin_user}"')
 
     def test_administrator_and_missing_passwords_are_refused(self):
         admin_user = parse_dsn(DSN)["user"]
         self.assertNotEqual(self.init_roles(SERVICES_POSTGRES_TOOL_USER=admin_user).returncode, 0)
         self.assertNotEqual(self.init_roles(SERVICES_POSTGRES_FDW_PASSWORD="").returncode, 0)
         self.assertNotEqual(self.init_roles(SERVICES_POSTGRES_TOOL_SCHEMAS="public").returncode, 0)
+        self.assertNotEqual(self.init_roles(SERVICES_POSTGRES_TOOL_SCHEMAS=admin_user).returncode, 0)
         # Each failed run rolls back completely.
         self.assertEqual(self.roles(), [])
 

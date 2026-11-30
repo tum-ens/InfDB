@@ -63,12 +63,19 @@ BEGIN
     CREATE SCHEMA IF NOT EXISTS opendata;
 
     IF fdw_user <> '' THEN
+        EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), fdw_user);
         EXECUTE format('GRANT USAGE ON SCHEMA opendata TO %I', fdw_user);
         EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA opendata TO %I', fdw_user);
         EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA opendata GRANT SELECT ON TABLES TO %I', fdw_user);
     END IF;
 
     IF tool_user <> '' THEN
+        -- Pre-create the administrator's "$user" schema(s) before granting CREATE ON DATABASE
+        -- so the tool role cannot claim them to shadow public objects via search_path (CVE-2018-1058).
+        EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION %I', current_user, current_user);
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'postgres') THEN
+            EXECUTE 'CREATE SCHEMA IF NOT EXISTS postgres AUTHORIZATION postgres';
+        END IF;
         -- Tools run CREATE SCHEMA IF NOT EXISTS for their outputs and own what they create.
         EXECUTE format('GRANT CREATE ON DATABASE %I TO %I', current_database(), tool_user);
         EXECUTE format('GRANT USAGE ON SCHEMA opendata TO %I', tool_user);
@@ -78,7 +85,7 @@ BEGIN
         FOREACH schema_name IN ARRAY string_to_array(current_setting('infdb.tool_schemas'), ',') LOOP
             schema_name := btrim(schema_name);
             CONTINUE WHEN schema_name = '';
-            IF schema_name IN ('opendata', 'public', 'citydb', 'citydb_pkg', 'information_schema')
+            IF schema_name IN ('opendata', 'public', 'citydb', 'citydb_pkg', 'information_schema', current_user, 'postgres')
                OR schema_name LIKE 'pg\_%' THEN
                 RAISE EXCEPTION 'Schema % cannot be a tool schema', schema_name;
             END IF;
