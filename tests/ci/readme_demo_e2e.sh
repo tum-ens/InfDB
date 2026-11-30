@@ -9,7 +9,7 @@
 #   1. Build commit-specific PG18 DB & importer images
 #   2. Fresh `bash infdb.sh start --wait` (no pre-existing .env or DB volume) + verify PG>=18 & 3DCityDB>=5.1.4
 #   3. Full public demo `bash infdb.sh import` for Neuburg a. d. Donau (AGS 09185149)
-#      (bkg, basemap, lod2, osm, tabula, zensus_2022, openmeteo for simulation_year 2023)
+#      (bkg, plz, basemap, lod2, osm, tabula, zensus_2022, openmeteo for simulation_year 2023)
 #   4. Build current commit's linear-profile tool images & run `uv run python3 tools/tools.py -p linear`
 #   5. Verify zero failed AGS in tools output + non-empty, finite, physically plausible SQL outputs
 #      in `basedata`, `ro_heat`, and `linear_heat_density`
@@ -155,7 +155,7 @@ echo "=== 3. Bounded README public import for demo municipality (${DEMO_SCOPE}) 
 "$PYTHON_BIN" "$REPO/tests/ci/configure_ci_import.py" \
     --configs "$WORK/demo/configs" \
     --scope "$DEMO_SCOPE" \
-    --sources "bkg,basemap,lod2,osm,tabula,zensus_2022,openmeteo" \
+    --sources "bkg,plz,basemap,lod2,osm,tabula,zensus_2022,openmeteo" \
     --openmeteo-start "2023-01-01" \
     --openmeteo-end "2023-12-31" \
     --openmeteo-vars "temperature_2m" \
@@ -165,6 +165,7 @@ instance demo bash infdb.sh import
 wait_healthy demo
 
 assert_positive_count "opendata.bkg_vg5000_gem"
+assert_positive_count "opendata.postcodes_germany"
 assert_positive_count "opendata.scope"
 assert_positive_count "opendata.building_view"
 assert_positive_count "opendata.tabula_type_elements"
