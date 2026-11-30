@@ -85,6 +85,17 @@ class ServicePortsTest(unittest.TestCase):
 class ComposeInterpolationTest(unittest.TestCase):
     """Let Docker Compose resolve the mapping, so the nested interpolation is checked for real."""
 
+    @classmethod
+    def setUpClass(cls):
+        probe = subprocess.run(
+            ["docker", "compose", "version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if probe.returncode != 0:
+            raise unittest.SkipTest(f"docker compose plugin not available: {probe.stderr.strip()}")
+
     def host_ips(self, bind_ip):
         env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", str(ROOT))}
         if bind_ip is not None:
@@ -98,7 +109,7 @@ class ComposeInterpolationTest(unittest.TestCase):
             check=False,
         )
         if result.returncode != 0:
-            self.skipTest(f"docker compose config failed: {result.stderr.strip()}")
+            self.fail(f"docker compose config failed (rc={result.returncode}): {result.stderr.strip()}")
         (service,) = json.loads(result.stdout)["services"].values()
         return [(port.get("host_ip"), port["published"], port["target"]) for port in service["ports"]]
 
