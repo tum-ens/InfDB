@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database, then restore or re-import your data before removing the old volume.
 
 ### Added
+- Read-only building geometry checks for basedata-buildings (invalid or empty geometries, SRID mismatch, implausible
+  shapes) in the data-quality check format (#136).
 - Rounded output views (`basedata.buildings_rounded`, `ro_heat.*_rounded`, `linear_heat_density.<table>_rounded`)
   for display and export; stored values keep full precision (#137).
 - Optional Zenodo synthetic building probability importer (`tools/synthetic-building-import`) with municipality scope,

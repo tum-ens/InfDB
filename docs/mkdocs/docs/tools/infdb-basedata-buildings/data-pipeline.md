@@ -23,7 +23,6 @@ The output datasets are stored in the `basedata` schema of the InfDB PostgreSQL 
 - buildings_rounded: View on `buildings` for display and export; height and floor areas rounded to one decimal (0.1 m, 0.1 m²). The table keeps full precision for downstream tools.
 - bld2ts: Relates every building in the LOD2 database with its specific time series data within the chosen AGS (openmeteo hourly temperature)
 
-
 ### Optional building-level construction periods
 
 With `BUILDINGS_CONSTRUCTION_YEAR_SOURCE=synthetic`, stage 09 first uses the
@@ -31,3 +30,12 @@ building-specific age probabilities imported from Zenodo. The existing weighted
 sampler and seed determine the construction period. Census grid/nearest/state
 fallbacks fill only unmatched buildings. With the default `census` setting the
 original source selection is retained. See [configuration and usage](usage.md#construction-period-source).
+
+### Geometry Checks
+
+Read-only checks under `checks/sql` list buildings whose geometry needs a closer look (#136): missing, empty or invalid footprints and centroids (`building_geometry_invalid`), an SRID other than the configured EPSG (`building_geometry_srid`) and implausible shapes such as slivers or parts scattered far apart (`building_geometry_implausible_shape`, a heuristic). Each file starts with a `-- key: value` header (name, severity `warn`, threshold) and returns one row per flagged building of an AGS. The checks never change data. To run one by hand:
+
+```bash
+sed -e 's/{output_schema}/basedata/g' -e 's/{ags}/09185149/g' -e 's/{EPSG}/25832/g' \
+    tools/infdb-basedata-buildings/checks/sql/building_geometry_invalid.sql | psql "$DATABASE_URL"
+```
