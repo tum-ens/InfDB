@@ -36,14 +36,18 @@ bash tools/tools.sh -t ro-heat 09185149
 The `tools.py` script allows you to run a profile or a single tool for multiple AGS in parallel. The script uses the `uv` to manage the python packages and dependencies.
 ```bash
 # Profile
-uv run python3 tools/tools.py -p linear [-a AGS1,AGS2,... -n NUM_WORKERS -c]
+uv run python3 tools/tools.py -p linear [-a AGS1,AGS2,... | -s STATE] [-n NUM_WORKERS] [-c]
 
 # Single Tool
-uv run python3 tools/tools.py -t ro-heat [-a AGS1,AGS2,... -n NUM_WORKERS -c]
+uv run python3 tools/tools.py -t ro-heat [-a AGS1,AGS2,... | -s STATE] [-n NUM_WORKERS] [-c]
+
+# All AGS from Bavaria in the imported scope
+uv run python3 tools/tools.py -p linear --state 09
 ```
 By default, the script will run all available AGS in InfDB with 5 parallel workers. You can adjust this with the following optional parameters:
 
 - `-a AGS1,AGS2,...`: Comma-separated list of AGS
+- `-s STATE`, `--state STATE`: Only AGS from a federal state (`01`-`16`; `09` is Bavaria)
 - `-n NUM_WORKERS`: Number of parallel workers to use (default: 5)
 - `-c`: Clean database before running
 

@@ -17,8 +17,8 @@ You can install uv with:
 - PyPI: pip install uv
 
 Usage:
-    Profile: uv run python3 tools/tools.py -p linear [-a AGS1,AGS2,... -n NUM_WORKERS -c]
-    Single Tool: uv run python3 tools/tools.py -t ro-heat [-a AGS1,AGS2,... -n NUM_WORKERS -c]
+    Profile: uv run python3 tools/tools.py -p linear [-a AGS1,AGS2,... | -s STATE] [-n NUM_WORKERS] [-c]
+    Single Tool: uv run python3 tools/tools.py -t ro-heat [-a AGS1,AGS2,... | -s STATE] [-n NUM_WORKERS] [-c]
 
 It is intended as the Python entrypoint for bulk local processing runs across
 multiple municipalities while keeping logging and interruption handling in one
@@ -39,7 +39,23 @@ from dotenv import load_dotenv
 from pyinfdb import InfDB
 
 
-def parse_arguments():
+def parse_state_prefix(value):
+    """Validate and normalize a German federal-state AGS prefix."""
+    prefix = value.strip()
+    if len(prefix) != 2 or not (prefix.isascii() and prefix.isdigit()) or not 1 <= int(prefix) <= 16:
+        raise argparse.ArgumentTypeError("state must be a two-digit German federal-state AGS prefix from 01 to 16")
+    return prefix
+
+
+def filter_ags_by_state(ags_codes, state_prefix=None):
+    """Return AGS codes whose first two digits match ``state_prefix``."""
+    normalized_codes = [str(ags).strip() for ags in ags_codes]
+    if state_prefix is None:
+        return normalized_codes
+    return [ags for ags in normalized_codes if ags.startswith(state_prefix)]
+
+
+def parse_arguments(argv=None):
     """
     Parse and return command-line arguments for AGS processing.
     Returns:
@@ -47,6 +63,7 @@ def parse_arguments():
             - profile (str, optional): Profile name to use for processing
             - tool (str, optional): Tool name to use for processing
             - ags_list (str, optional): Comma-separated list of AGS codes
+            - state_prefix (str, optional): Two-digit federal-state AGS prefix
             - clean (bool): Flag to clean schemas before running (default: False)
             - num_workers (int): Number of parallel workers to use (default: 5)
     """
@@ -55,7 +72,8 @@ def parse_arguments():
     mode_group = parser.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("-p", "--profile", type=str, help="Profile name to use")
     mode_group.add_argument("-t", "--tool", type=str, help="Tool name to use")
-    parser.add_argument(
+    selection_group = parser.add_mutually_exclusive_group()
+    selection_group.add_argument(
         "-a",
         "--ags-list",
         type=str,
@@ -63,19 +81,29 @@ def parse_arguments():
         dest="ags_list",
         help="Comma-separated AGS codes (optional, use this for manual AGS input)",
     )
+    selection_group.add_argument(
+        "-s",
+        "--state",
+        "--state-prefix",
+        type=parse_state_prefix,
+        default=None,
+        dest="state_prefix",
+        metavar="STATE",
+        help="Only run AGS from this federal-state prefix (01-16, e.g. 09 for Bavaria)",
+    )
     parser.add_argument("-c", "--clean", action="store_true", help="Clean schemas before running")
     parser.add_argument("-n", type=int, default=5, dest="num_workers", help="Number of parallel workers (default: 5)")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    if args.ags_list and not any(item.strip() for item in args.ags_list.split(",")):
+    if args.ags_list is not None and not any(item.strip() for item in args.ags_list.split(",")):
         parser.error("--ags-list must contain at least one AGS code.")
 
     return args
 
 
 def run_ags(command, ags):
-    """Run the command for an AGS code, managing its process lifecycle and logging output.
+    """Run the command for an AGS in a subprocess and stream its output.
     Args:
         command (str): The command to run (e.g., profile or tool name)
         ags (str): The AGS code to process
@@ -144,6 +172,38 @@ if __name__ == "__main__":
     # Parse command-line arguments
     args = parse_arguments()
 
+    # Determine the command to run based on command-line arguments
+    if args.profile:
+        command = ("-p", args.profile)
+    elif args.tool:
+        command = ("-t", args.tool)
+    else:
+        log.error("Either profile or tool must be specified")
+        sys.exit(1)
+
+    # Get AGS list from --ags-list option or database before terminating connections or cleaning schemas
+    if args.ags_list:
+        available_ags = [item.strip() for item in args.ags_list.split(",") if item.strip()]
+    else:
+        # Fetch available AGS list from infDB
+        sql = """SELECT *
+                    FROM opendata.scope
+                    ORDER BY ags;
+                """
+        with infdb.connect() as db:
+            ags_list = db.get_pandas(sql)
+        available_ags = ags_list["ags"].tolist()
+
+    todo_ags = filter_ags_by_state(available_ags, args.state_prefix)
+    if args.state_prefix:
+        log.info(f"Filtering scope to state AGS prefix: {args.state_prefix}")
+    if not todo_ags:
+        log.error("No AGS matched the requested selection.")
+        sys.exit(1)
+    log.info(f"Total AGS to process: {len(todo_ags)}")
+    if len(todo_ags) < 20:
+        log.info(f"AGS to process: {', '.join(todo_ags)}")
+
     # Terminate other connections and rollback any open transactions to avoid deadlocks
     log.info("Terminating other connections to avoid deadlocks...")
     with infdb.connect() as db:
@@ -162,31 +222,6 @@ if __name__ == "__main__":
             db.execute_query("DROP SCHEMA IF EXISTS buildings_to_street CASCADE;")
             db.execute_query("DROP SCHEMA IF EXISTS linear_heat_density CASCADE;")
             db.execute_query("DROP SCHEMA IF EXISTS ro_heat CASCADE;")
-
-    # Determine the command to run based on command-line arguments
-    if args.profile:
-        command = ("-p", args.profile)
-    elif args.tool:
-        command = ("-t", args.tool)
-    else:
-        log.error("Either profile or tool must be specified")
-        sys.exit(1)
-
-    # Get AGS list from --ags-list option or database
-    if args.ags_list:
-        todo_ags = [item.strip() for item in args.ags_list.split(",") if item.strip()]
-    else:
-        # Fetch available AGS list from infDB
-        sql = """SELECT *
-                    FROM opendata.scope
-                    -- WHERE ags LIKE '09%%'
-                    ORDER BY ags;
-                """
-        ags_list = infdb.connect().get_pandas(sql)
-        todo_ags = ags_list["ags"].tolist()
-    log.info(f"Total AGS to process: {len(todo_ags)}")
-    if len(todo_ags) < 20:
-        log.info(f"AGS to process: {', '.join(todo_ags)}")
 
     # Setup signal handler for graceful shutdown
     signal.signal(signal.SIGINT, signal_handler)
