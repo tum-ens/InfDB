@@ -12,7 +12,7 @@ echo "======================================"
 # and cannot be created at runtime by a non-superuser SERVICES_POSTGRES_TOOL_USER).
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
     CREATE EXTENSION IF NOT EXISTS postgis;
-    CREATE EXTENSION IF NOT EXISTS pgrouting CASCADE;
+    CREATE EXTENSION IF NOT EXISTS pgrouting SCHEMA public CASCADE;
 EOSQL
 
 # Set default values if not provided

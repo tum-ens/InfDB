@@ -65,7 +65,7 @@ SERVICES_POSTGRES_TOOL_SCHEMAS=basedata,ro_heat     # (5)
 4.  **Tool login**: may read `opendata` and `citydb` (plus `citydb_pkg` functions), create schemas (tools create their output schemas themselves and own them) and add runs to `public.changelog`. Both optional logins also have PostGIS out-of-DB rasters and GDAL drivers disabled at the role level.
 5.  **Tool schemas**: comma-separated schemas (existing or pre-created) which the tool login may read and write. `opendata`, `public` and the 3DCityDB schemas are not allowed.
 
-A login is created only if its user name is set; it then needs a password. The administrator cannot be used as one of these logins, and an existing role with elevated rights (superuser, create role, create database, replication) is refused. The setup runs in one transaction, checks that protected schemas (`public`, `opendata`, `citydb`, `citydb_pkg`, and `"$user"` schemas) do not retain effective `CREATE` privileges (for example from legacy `PUBLIC` grants on upgraded clusters), and can be repeated: it updates passwords and grants, but never removes logins or rights. Revoking legacy rights stays a manual administrator task (for example `REVOKE CREATE ON SCHEMA public FROM PUBLIC;`).
+A login is created only if its user name is set; it then needs a password. The administrator cannot be used as one of these logins, and an existing role with elevated rights (superuser, create role, create database, replication) is refused. The setup runs in one transaction, checks that protected schemas (`public`, `opendata`, `citydb`, `citydb_pkg`, configured FDW schemas, and `"$user"` schemas) do not retain effective `CREATE` privileges (for example from legacy `PUBLIC` grants on upgraded clusters), and can be repeated: it updates passwords and grants and revokes `CREATE` on protected schemas from the optional logins, while never removing logins. Revoking other legacy rights stays a manual administrator task (for example `REVOKE CREATE ON SCHEMA public FROM PUBLIC;`).
 
 On a fresh PostgreSQL 18 database volume, `020_init-3dcitydb.sh` enables `postgis` and `pgrouting`, `025_init-changelog.sh` creates `public.changelog` and `public.fn_begin_changelog()`, and `030_init-roles.sh` configures the optional logins automatically (subsequent imports keep `public.changelog` and its grants intact). For an existing database, rebuild the image once, recreate the container with the updated `.env` values, and run `030_init-roles.sh` once:
 
@@ -111,10 +111,17 @@ Do **not** delete your PostgreSQL 17 volume until you have restored and verified
    Wait until PostgreSQL 18 finishes initializing 3DCityDB 5.1.4 and accepts TCP connections (verify via `docker compose exec -T postgres bash -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT version(), (SELECT version FROM citydb_pkg.citydb_version())"'`).
 4. **Restore your data** — choose the path that matches your data:
    - **Standard InfDB workflow (recommended for 3DCityDB + source tables):** Re-import `opendata` / `citydb` via `bash infdb.sh import` and rerun tools on the clean PostgreSQL 18 / 3DCityDB 5.1.4 instance.
-   - **Selective restore of non-hypertable schemas** (restore custom globals first if you backed them up; ensure `public.changelog` exists — fresh PG18 volumes create it automatically via `025_init-changelog.sh`, or restore `public.changelog` / run `bash infdb.sh import` first — then restore selected schemas atomically; use `--no-acl` if you do not want old role grants replayed):
+   - **Selective restore of non-hypertable schemas** (restore custom globals first if you backed them up; if your PG17 tool outputs reference `public.changelog(id)`, restore the `public.changelog` rows and sequence value before restoring dependent schemas so foreign-key checks pass; use `--no-acl` if you do not want old role grants replayed):
      ```bash
      # Optional: restore custom roles first
      docker compose exec -T postgres bash -lc 'psql -U "$POSTGRES_USER" -d postgres' < infdb_pg17_globals.sql
+
+     # Restore public.changelog rows + sequence state first (required when tool tables reference changelog_id)
+     docker compose exec -T postgres bash -lc \
+       'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction --data-only --no-owner --no-acl -n public -t changelog' \
+       < infdb_pg17_backup.dump
+     docker compose exec -T postgres bash -lc \
+       'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT setval(pg_get_serial_sequence('\''public.changelog'\'', '\''id'\''), COALESCE((SELECT MAX(id) FROM public.changelog), 1), (SELECT COUNT(*) > 0 FROM public.changelog));"'
 
      # Restore non-hypertable schemas atomically
      docker compose exec -T postgres bash -lc \

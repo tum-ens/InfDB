@@ -495,10 +495,29 @@ def _verify_destination_fdw_sources(
         if srvname:
             opts = dict(item.split("=", 1) for item in raw_opts.split(",") if "=" in item)
             fdw_dbname = opts.get("dbname")
+            fdw_port = opts.get("port")
+            fdw_host = opts.get("host")
+            local_aliases = {"localhost", "127.0.0.1", "host.docker.internal", "::1"}
             if fdw_dbname and fdw_dbname != args.source_database:
                 raise RuntimeError(
                     f"Destination FDW server {srvname!r} for {schema}.{relation} targets database "
                     f"{fdw_dbname!r}, which does not match --source-database {args.source_database!r}; "
+                    "refusing to stage data under a mismatched source revision"
+                )
+            if fdw_port and str(fdw_port) != str(args.source_port):
+                raise RuntimeError(
+                    f"Destination FDW server {srvname!r} for {schema}.{relation} targets port "
+                    f"{fdw_port!r}, which does not match --source-port {args.source_port!r}; "
+                    "refusing to stage data under a mismatched source revision"
+                )
+            if (
+                fdw_host
+                and fdw_host != args.source_host
+                and not (fdw_host in local_aliases and args.source_host in local_aliases)
+            ):
+                raise RuntimeError(
+                    f"Destination FDW server {srvname!r} for {schema}.{relation} targets host "
+                    f"{fdw_host!r}, which does not match --source-host {args.source_host!r}; "
                     "refusing to stage data under a mismatched source revision"
                 )
         probe = subprocess.run(

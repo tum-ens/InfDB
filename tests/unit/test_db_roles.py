@@ -327,10 +327,18 @@ class RolesInContainerTest(unittest.TestCase):
 
         # Simulate a reused FDW role that retained legacy write privileges on opendata.buildings.
         execute(self.admin, f'CREATE ROLE "{self.fdw}" NOLOGIN')
-        execute(self.admin, f'GRANT INSERT ON opendata.buildings TO "{self.fdw}"')
+        execute(self.admin, f'GRANT INSERT (id) ON opendata.buildings TO "{self.fdw}"')
         reused = self.init_roles()
         self.assertNotEqual(reused.returncode, 0)
         self.assertIn("retains write privileges", reused.stderr)
+        execute(self.admin, f'REVOKE INSERT (id) ON opendata.buildings FROM "{self.fdw}"')
+
+        # Simulate PUBLIC CREATE on a configured extra FDW schema (basedata).
+        execute(self.admin, "GRANT CREATE ON SCHEMA basedata TO PUBLIC")
+        extra_public = self.init_roles(SERVICES_POSTGRES_FDW_SCHEMAS="basedata")
+        self.assertNotEqual(extra_public.returncode, 0)
+        self.assertIn("configured FDW schema", extra_public.stderr)
+        execute(self.admin, "REVOKE CREATE ON SCHEMA basedata FROM PUBLIC")
 
     def test_fdw_setup_is_atomic_enforces_read_only_and_quotes_utf8_literals(self):
         spec = importlib.util.spec_from_file_location(
@@ -413,6 +421,14 @@ class RolesInContainerTest(unittest.TestCase):
         execute(self.admin, "CREATE SCHEMA empty_fdw_test")
         with self.assertRaisesRegex(RuntimeError, "imported zero foreign tables"):
             fdw_mod._validate_required_tables(_Client(self.admin), [("empty_remote", "empty_fdw_test")])
+
+        # Changing foreign_schema while reusing the same local_schema must fail instead of keeping stale tables.
+        mismatched_schema_cfg = {
+            **good_cfg,
+            "schemas": [{"foreign_schema": "opendata", "local_schema": "basedata_r3_fdw"}],
+        }
+        with self.assertRaisesRegex(RuntimeError, "targeting remote schema"):
+            fdw_mod.setup_fdw(_InfDB(mismatched_schema_cfg, self.admin))
 
         # A failed retarget (e.g. pointing to a non-existent remote DB) rolls back atomically
         # so the prior working FDW server and foreign tables stay usable.

@@ -21,8 +21,10 @@ ro-heat:
             exposed_port: None
             epsg: None # 3035 (Europe)
     data:
-        input_schema: basedata
-        output_schema: ro_heat
+        input:
+            schema: basedata
+        output:
+            schema: ro_heat
 ```
 **Hint:** In case you move the infdb-import source folder outside of the folder tools in repo or want to change the location where the downloaded data is stored, the paths to data and to configs folder need to be defined in [`.env`](../../.env.template):
 ```bash

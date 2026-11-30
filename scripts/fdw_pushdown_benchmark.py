@@ -121,8 +121,34 @@ def _ensure_fdw_server(
         f"CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER SERVER {quoted_server} "
         f"OPTIONS (user {_quote_literal(username)}, password {_quote_literal(password)});"
     )
+    conn = getattr(db, "conn", None)
     params = inspect.signature(db.execute_query).parameters
-    if "log_query" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+    has_log_query = "log_query" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if conn is not None and hasattr(conn, "autocommit") and hasattr(conn, "commit"):
+        prev_autocommit = conn.autocommit
+        try:
+            conn.autocommit = False
+            try:
+                db.execute_query("SAVEPOINT bench_log_suppress;")
+                db.execute_query("SET LOCAL log_statement = 'none';")
+                db.execute_query("SET LOCAL log_min_error_statement = 'panic';")
+                db.execute_query("SET LOCAL log_min_duration_statement = -1;")
+                db.execute_query("SET LOCAL log_min_duration_sample = -1;")
+                db.execute_query("RELEASE SAVEPOINT bench_log_suppress;")
+            except Exception:
+                db.execute_query("ROLLBACK TO SAVEPOINT bench_log_suppress;")
+                db.execute_query("RELEASE SAVEPOINT bench_log_suppress;")
+            if has_log_query:
+                db.execute_query(mapping_sql, log_query=False)
+            else:
+                db.execute_query(mapping_sql)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.autocommit = prev_autocommit
+    elif has_log_query:
         db.execute_query(mapping_sql, log_query=False)
     else:
         db.execute_query(mapping_sql)

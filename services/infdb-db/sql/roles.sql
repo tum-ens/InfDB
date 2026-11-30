@@ -21,10 +21,12 @@
 \getenv tool_schemas SERVICES_POSTGRES_TOOL_SCHEMAS
 
 BEGIN;
--- Suppress statement and error-statement logging in this transaction so passwords
--- passed via set_config / ALTER ROLE never appear in PostgreSQL server logs.
+-- Suppress statement, duration, sampling, and error-statement logging in this transaction
+-- so passwords passed via set_config / ALTER ROLE never appear in PostgreSQL server logs.
 SET LOCAL log_statement = 'none';
 SET LOCAL log_min_error_statement = 'panic';
+SET LOCAL log_min_duration_statement = -1;
+SET LOCAL log_min_duration_sample = -1;
 
 -- psql does not substitute variables inside DO bodies; pass them as transaction-local settings.
 SELECT set_config('infdb.fdw_user', :'fdw_user', true),
@@ -63,10 +65,10 @@ BEGIN
         tool_schema_list := array_append(tool_schema_list, raw_tool_schema);
     END LOOP;
 
-    -- Ensure pgRouting is installed when available on this server so non-superuser tool_user
-    -- can run basedata-buildings without requiring CREATE EXTENSION privileges.
+    -- Ensure pgRouting is installed in public (not citydb, which 3DCityDB prepends to search_path)
+    -- when available on this server so non-superuser tool_user can run basedata-buildings.
     BEGIN
-        CREATE EXTENSION IF NOT EXISTS pgrouting CASCADE;
+        CREATE EXTENSION IF NOT EXISTS pgrouting SCHEMA public CASCADE;
     EXCEPTION WHEN undefined_file OR feature_not_supported THEN
         NULL;
     END;
@@ -146,14 +148,29 @@ BEGIN
             END IF;
         END LOOP;
 
-        -- Verify FDW login has no effective CREATE on protected/read-only schemas and no write
-        -- privileges on tables in schemas exposed to it (catches legacy PUBLIC or reused-role grants).
+        -- Verify FDW login has no effective CREATE on the database, protected/read-only schemas,
+        -- or configured extra FDW schemas, and no table/column write privileges on exposed relations
+        -- (catches legacy PUBLIC or reused-role grants).
+        IF has_database_privilege(fdw_user, current_database(), 'CREATE') THEN
+            RAISE EXCEPTION
+                'FDW login % still has effective CREATE privilege on database % (check PUBLIC or legacy grants)',
+                fdw_user, current_database();
+        END IF;
         FOREACH protected_schema IN ARRAY ARRAY['public', 'opendata', 'citydb', 'citydb_pkg', current_user, 'postgres', fdw_user] LOOP
             CONTINUE WHEN protected_schema = '' OR to_regnamespace(format('%I', protected_schema)) IS NULL;
             IF has_schema_privilege(fdw_user, protected_schema, 'CREATE') THEN
                 RAISE EXCEPTION
                     'FDW login % still has effective CREATE privilege on schema % (check PUBLIC or legacy grants, e.g. REVOKE CREATE ON SCHEMA %I FROM PUBLIC)',
                     fdw_user, protected_schema, protected_schema;
+            END IF;
+        END LOOP;
+        FOREACH schema_name IN ARRAY string_to_array(current_setting('infdb.fdw_schemas'), ',') LOOP
+            schema_name := btrim(schema_name, E' \t\r\n');
+            CONTINUE WHEN schema_name = '' OR to_regnamespace(format('%I', schema_name)) IS NULL;
+            IF has_schema_privilege(fdw_user, schema_name, 'CREATE') THEN
+                RAISE EXCEPTION
+                    'FDW login % still has effective CREATE privilege on configured FDW schema % (run REVOKE CREATE ON SCHEMA %I FROM PUBLIC first)',
+                    fdw_user, schema_name, schema_name;
             END IF;
         END LOOP;
         SELECT format('%I.%I', n.nspname, c.relname) INTO writable_rel
@@ -169,8 +186,8 @@ BEGIN
               )
           )
           AND (
-              has_table_privilege(fdw_user, c.oid, 'INSERT')
-              OR has_table_privilege(fdw_user, c.oid, 'UPDATE')
+              has_any_column_privilege(fdw_user, c.oid, 'INSERT')
+              OR has_any_column_privilege(fdw_user, c.oid, 'UPDATE')
               OR has_table_privilege(fdw_user, c.oid, 'DELETE')
               OR has_table_privilege(fdw_user, c.oid, 'TRUNCATE')
           )

@@ -122,7 +122,7 @@ def _supports_log_query(execute_fn: Any) -> bool:
 
 
 def _suppress_server_statement_logging(db: Any) -> None:
-    """Best-effort suppression of PostgreSQL statement/error logging for credential SQL."""
+    """Best-effort suppression of PostgreSQL statement/duration/error logging for credential SQL."""
     conn = getattr(db, "conn", None)
     if conn is None or getattr(conn, "autocommit", True):
         return
@@ -130,6 +130,8 @@ def _suppress_server_statement_logging(db: Any) -> None:
         db.execute_query("SAVEPOINT infdb_fdw_log_suppress;")
         db.execute_query("SET LOCAL log_statement = 'none';")
         db.execute_query("SET LOCAL log_min_error_statement = 'panic';")
+        db.execute_query("SET LOCAL log_min_duration_statement = -1;")
+        db.execute_query("SET LOCAL log_min_duration_sample = -1;")
         db.execute_query("RELEASE SAVEPOINT infdb_fdw_log_suppress;")
     except Exception:
         try:
@@ -210,11 +212,11 @@ def _reconcile_read_only_options(
                     )
 
 
-def _schema_is_ready(db: Any, local_schema: str, server_name: str) -> bool:
-    """Return whether an existing schema contains foreign tables from server_name."""
+def _schema_is_ready(db: Any, local_schema: str, server_name: str, foreign_schema: Optional[str] = None) -> bool:
+    """Return whether an existing schema contains foreign tables from server_name and foreign_schema."""
     rows = db.execute_query(
         """
-        SELECT c.relkind, s.srvname
+        SELECT c.relkind, s.srvname, ft.ftoptions
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         LEFT JOIN pg_foreign_table ft ON ft.ftrelid = c.oid
@@ -231,6 +233,13 @@ def _schema_is_ready(db: Any, local_schema: str, server_name: str) -> bool:
     servers = {row[1] for row in rows if row[1] is not None}
     if servers != {server_name}:
         raise RuntimeError(f"Schema {local_schema!r} is mapped to {sorted(servers)!r}, expected {server_name!r}.")
+    if foreign_schema is not None:
+        remote_schemas = {_option_value(row[2] or [], "schema_name") or local_schema for row in rows if len(row) > 2}
+        if remote_schemas and remote_schemas != {foreign_schema}:
+            raise RuntimeError(
+                f"Schema {local_schema!r} contains foreign tables targeting remote schema(s) "
+                f"{sorted(remote_schemas)!r}, expected {foreign_schema!r}."
+            )
     return True
 
 
@@ -392,14 +401,14 @@ def setup_fdw(infdb: InfDB) -> None:
         transactional = conn is not None and hasattr(conn, "autocommit") and hasattr(conn, "commit")
         prev_autocommit: Optional[bool] = None
         try:
-            # 1. Enable required extensions (idempotent, safe before transaction)
-            log.info("Enabling postgres_fdw extension...")
-            db.execute_query("CREATE EXTENSION IF NOT EXISTS postgis;")
-            db.execute_query("CREATE EXTENSION IF NOT EXISTS postgres_fdw;")
-
             if transactional:
                 prev_autocommit = conn.autocommit
                 conn.autocommit = False
+
+            # 1. Enable required extensions inside the transaction for full first-run atomicity
+            log.info("Enabling postgres_fdw extension...")
+            db.execute_query("CREATE EXTENSION IF NOT EXISTS postgis;")
+            db.execute_query("CREATE EXTENSION IF NOT EXISTS postgres_fdw;")
 
             # 2. Create or update foreign server
             log.info(f"Creating foreign server '{server_name}'...")
@@ -471,7 +480,7 @@ def setup_fdw(infdb: InfDB) -> None:
             for foreign_schema, local_schema in schema_mappings:
                 log.info(f"Preparing foreign schema '{local_schema}' mapping to remote '{foreign_schema}'...")
                 db.execute_query(f"CREATE SCHEMA IF NOT EXISTS {_quote_identifier(local_schema)};")
-                if _schema_is_ready(db, local_schema, server_name):
+                if _schema_is_ready(db, local_schema, server_name, foreign_schema=foreign_schema):
                     missing_tables = _missing_required_tables(db, foreign_schema, local_schema)
                     if not missing_tables:
                         log.info(

@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TOKEN = re.compile(rb"\b(?:glpat|gldt|glptt|glrt)-[A-Za-z0-9_-]{20,}")
 # Hardcoded WebDAV / OpenCloud access tokens in tracked configs or documentation.
 WEBDAV_TOKEN = re.compile(
-    r"^[ \t]*#?[ \t]*(?:access_token|WEBDAV_NEED_INTERNAL_ACCESS_TOKEN)[ \t]*[:=][ \t]*[\"']?([^\"'#\r\n]+)",
+    r"^[ \t]*#?[ \t]*(?:-[ \t]+)?"
+    r"(?:access_token|WEBDAV_NEED_INTERNAL_ACCESS_TOKEN)[ \t]*[:=][ \t]*[\"']?([^\"'#\r\n]+)",
     re.MULTILINE | re.IGNORECASE,
 )
 WEBDAV_SAFE_PLACEHOLDERS = {

@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/mkdocs/docs/usage/services/infdb-db.md`. Existing PostgreSQL 17 volumes cannot be booted directly: set a
   new `BASE_NAME` in `.env` to keep the PG17 volume untouched as a rollback while initializing a fresh empty PG18
   database, then restore or re-import your data before removing the old volume.
+- **Upgrade order for FDW deployments:** Zensus 2022 tables were consolidated from separate `zensus_2022_{100m,1km}_*` tables into four unified `zensus_2022_*` tables (with `resolution_meters`). Upgrade and re-import the central database before upgrading FDW consumer instances so `infdb_fdw_setup` finds the unified required tables.
 
 ### Added
 - infdb-db: optional logins with restricted rights, switched on with `SERVICES_POSTGRES_ROLES_ENABLED` (default
