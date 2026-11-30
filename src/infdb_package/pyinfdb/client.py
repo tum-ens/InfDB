@@ -21,6 +21,11 @@ ParamsTuple = Optional[Tuple[Any, ...]]
 DBParams = Dict[str, Any]
 
 
+def _redact_db_params(params: DBParams) -> DBParams:
+    """Return a shallow copy of DB connection parameters with password redacted."""
+    return {k: ("***" if k == "password" else v) for k, v in params.items()}
+
+
 class InfdbClient:
     """Thin Postgres client backed by psycopg2 with a SQLAlchemy engine helper."""
 
@@ -37,6 +42,7 @@ class InfdbClient:
         """
         self.log = log
         self.db_params: DBParams = infdb_config.get_db_parameters()
+        safe_params = _redact_db_params(self.db_params)
         try:
             self.conn = psycopg2.connect(
                 host=self.db_params.get("host"),
@@ -50,10 +56,10 @@ class InfdbClient:
         except OperationalError as err:
             self.log.warning(
                 "Connecting to %s was not successful. Ensure SSH/port mapping is established.",
-                self.db_params,
+                safe_params,
             )
             raise err
-        self.log.debug("InfdbClient connected to %s", self.db_params)
+        self.log.debug("InfdbClient connected to %s", safe_params)
 
     # -------------------------- Context Manager --------------------------
 

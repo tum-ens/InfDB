@@ -2,6 +2,7 @@ import multiprocessing as mp
 import os
 import sys
 import xml.sax
+import xml.sax.handler
 from datetime import datetime
 from urllib.parse import unquote
 from zipfile import BadZipFile, ZipFile
@@ -98,8 +99,14 @@ def _urls_to_local_citygml_paths(urls: list[str], gml_path: str, log) -> list[st
 
 def _is_valid_xml(path: str) -> bool:
     """Return True if the file is well-formed XML (streamed, so large GML files are fine)."""
+    # Only well-formedness is checked. External entities stay explicitly disabled and expat >= 2.4
+    # limits entity expansion, so stdlib SAX is safe here without pulling in defusedxml.
+    parser = xml.sax.make_parser()  # nosec B317
+    parser.setFeature(xml.sax.handler.feature_external_ges, False)
+    parser.setFeature(xml.sax.handler.feature_external_pes, False)
+    parser.setContentHandler(xml.sax.ContentHandler())
     try:
-        xml.sax.parse(path, xml.sax.ContentHandler())
+        parser.parse(path)
         return True
     except Exception:
         return False

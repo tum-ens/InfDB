@@ -1161,6 +1161,7 @@ def create_building_tables(infdb: InfDB) -> None:
             log.info(f"{output_schema}.building_surface completed")
     except Exception:
         infdb.get_logger().exception(f"{output_schema}.building_view / building_surface failed")
+        raise
 
 
 # ============================== Shell helper ==============================
