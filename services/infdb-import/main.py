@@ -17,6 +17,7 @@ from src import (
     lod2,
     need,
     nrw_opencloud,
+    open_mastr,
     opendata_bavaria,
     openmeteo,
     osm,
@@ -150,6 +151,7 @@ def main() -> None:
     processes.append(mp.Process(target=_run_loader, args=(opendata_bavaria.load,), name="opendata_bavaria"))
     processes.append(mp.Process(target=_run_loader, args=(osm.load,), name="osm"))
     processes.append(mp.Process(target=_run_loader, args=(lod2.load,), name="lod2"))
+    processes.append(mp.Process(target=_run_loader, args=(open_mastr.load,), name="open_mastr"))
 
     for process in processes:
         process.start()
