@@ -88,6 +88,9 @@ infdb-import:
 ## Data Storage
 The downloaded and processed raw data files are stored in a shared external Docker volume (`IMPORT_DATA_VOLUME`, default `infdb-import-data`). `infdb.sh start` and `infdb.sh import` create this volume on demand if it does not exist yet, while `infdb.sh remove` leaves it intact so other installations on the same host keep their cached downloads. To delete the shared cache explicitly, run `docker volume rm infdb-import-data`. When running services without `infdb.sh` (e.g., `services/infdb-http`), create the volume once via `docker volume create infdb-import-data`.
 
+!!! note "OpenStreetMap on ARM hosts (e.g. Apple Silicon)"
+    The OSM source starts the [pgosm-flex](https://github.com/rustprooflabs/pgosm-flex) container via the host Docker daemon. pgosm-flex only publishes `linux/amd64` images, so on ARM hosts it runs under amd64 emulation, which is noticeably slower. Docker Desktop provides this emulation by default (enable "Use Rosetta for x86_64/amd64 emulation" for better speed); on native Linux ARM hosts, register it once with `docker run --privileged --rm tonistiigi/binfmt --install amd64`.
+
 ## Developer Guide: Registering New Data Sources
 
 ### Prepare Development Environment
