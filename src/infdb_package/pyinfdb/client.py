@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -9,8 +10,11 @@ import sqlalchemy
 from psycopg2 import OperationalError
 
 from .config import InfdbConfig
+from .provider_resolver import resolve_providers
 
 # ============================== Constants ==============================
+# Pin the driver explicitly: SQLAlchemy 2.x may otherwise select psycopg3,
+# while InfDB's COPY helpers use the psycopg2 cursor API.
 DB_URL_TEMPLATE: str = "postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
 
 
@@ -92,6 +96,201 @@ class InfdbClient:
         """Returns a human-readable description of the client."""
         return f"InfdbClient connected to {self.db_params}"
 
+    @staticmethod
+    def _quote_identifier(identifier: str) -> str:
+        return '"' + str(identifier).replace('"', '""') + '"'
+
+    def resolve_relation_schemas(self, relation_names: List[str], schemas: List[str]) -> Dict[str, str]:
+        """Resolve relations to the first available schema in priority order."""
+        relation_names = list(dict.fromkeys(relation_names))
+        schemas = list(dict.fromkeys(schemas))
+        if not relation_names:
+            return {}
+        if not schemas:
+            raise ValueError("At least one input schema is required")
+
+        schema_placeholders = ", ".join(["%s"] * len(schemas))
+        relation_placeholders = ", ".join(["%s"] * len(relation_names))
+        query = f"""
+            SELECT n.nspname, c.relname
+            FROM pg_class AS c
+            JOIN pg_namespace AS n ON n.oid = c.relnamespace
+            WHERE n.nspname IN ({schema_placeholders})
+              AND c.relname IN ({relation_placeholders})
+              AND c.relkind IN ('r', 'p', 'v', 'm', 'f');
+        """
+        rows = self.execute_query(query, tuple(schemas) + tuple(relation_names))
+        available = {(schema, relation) for schema, relation in rows}
+
+        resolved = {}
+        missing = []
+        for relation in relation_names:
+            for schema in schemas:
+                if (schema, relation) in available:
+                    resolved[relation] = schema
+                    break
+            else:
+                missing.append(relation)
+
+        if missing:
+            raise RuntimeError(
+                "Required input relation(s) are unavailable in the configured schemas: " + ", ".join(missing)
+            )
+        return resolved
+
+    def resolve_providers(self, relation_name: str, scope: Optional[Dict[str, Any]], candidate_schemas: List[str]):
+        """Resolve provider selection for a logical relation within a requested scope.
+
+        Delegates to pyinfdb.provider_resolver.resolve_providers and passes this
+        client so the resolver can run lightweight coverage probes using
+        execute_query().
+        """
+        return resolve_providers(relation_name, scope, candidate_schemas, self)
+
+    @staticmethod
+    def _replace_relation_marker(sql: str, marker: str, relation: str, replacement: str) -> str:
+        """Replace exact `marker.relation` references without matching longer relation prefixes."""
+        pattern = re.compile(re.escape(f"{marker}.{relation}") + r"(?![A-Za-z0-9_])")
+        return pattern.sub(lambda _: replacement, sql)
+
+    def _format_sql(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> str:
+        params = dict(format_params or {})
+        input_schemas = params.pop("input_schemas", None)
+        if isinstance(input_schemas, str):
+            input_schemas = [input_schemas]
+
+        input_schema_marker: Optional[str] = None
+        if input_schemas:
+            input_schema_marker = "__infdb_input_schema__"
+            params["input_schema"] = input_schema_marker
+
+        sql = sql.format(**params)
+        if not input_schemas or input_schema_marker is None:
+            return sql
+
+        pattern = re.compile(re.escape(input_schema_marker) + r"\.([A-Za-z_][A-Za-z0-9_]*)")
+        relations = sorted(set(pattern.findall(sql)))
+
+        # Build scope from known format params (prefer explicit 'scope')
+        scope = params.get("scope")
+        if not scope:
+            ags_val: Any = params.get("ags") or params.get("list_gemeindeschluessel")
+            if ags_val:
+                if isinstance(ags_val, str):
+                    ags_list = [ags_val]
+                else:
+                    ags_list = list(ags_val)
+                scope = {"ags": ags_list}
+
+        # If no scope or resolver cannot run, fall back to legacy schema-resolution
+        if not scope:
+            resolved = self.resolve_relation_schemas(relations, input_schemas)
+            for relation, schema in resolved.items():
+                target = f"{self._quote_identifier(schema)}.{self._quote_identifier(relation)}"
+                sql = self._replace_relation_marker(sql, input_schema_marker, relation, target)
+            return sql
+
+        # Scoped resolution per relation
+        for relation in relations:
+            plan = None
+            try:
+                plan = self.resolve_providers(relation, scope, input_schemas)
+            except Exception:
+                plan = None
+
+            if not plan or plan.get("mode") == "legacy":
+                # Fallback to simple resolution
+                try:
+                    resolved = self.resolve_relation_schemas([relation], input_schemas)
+                    resolved_schema = resolved.get(relation)
+                    if resolved_schema:
+                        target = f"{self._quote_identifier(resolved_schema)}.{self._quote_identifier(relation)}"
+                        sql = self._replace_relation_marker(sql, input_schema_marker, relation, target)
+                except Exception:
+                    # leave untouched if resolution fails
+                    continue
+                continue
+
+            mode = plan.get("mode")
+            if mode == "single":
+                # single schema covers all requested AGS
+                decisions = plan.get("decisions") or []
+                single_schema = decisions[0].get("schema") if decisions else None
+                if single_schema:
+                    target = f"{self._quote_identifier(single_schema)}.{self._quote_identifier(relation)}"
+                    sql = self._replace_relation_marker(sql, input_schema_marker, relation, target)
+                continue
+
+            # combined or partial coverage: build UNION of per-schema filtered selects
+            per_ags = plan.get("per_ags") or {}
+            ags_columns = plan.get("ags_columns") or {}
+
+            uncovered = sorted(a for a, sch in per_ags.items() if not sch)
+            if uncovered:
+                self.log.warning(
+                    "No input schema of %s provides %s for AGS %s",
+                    input_schemas,
+                    relation,
+                    ", ".join(uncovered),
+                )
+
+            per_schema_ags: Dict[str, List[Any]] = {}
+            for sch in input_schemas:
+                for ags_item, chosen in per_ags.items():
+                    if chosen == sch:
+                        per_schema_ags.setdefault(sch, []).append(ags_item)
+
+            parts = []
+            unfiltered_schema = None
+            for sch in input_schemas:
+                ags_for_sch = per_schema_ags.get(sch)
+                if not ags_for_sch:
+                    continue
+                # Relations without an AGS column cannot be filtered per provider, and
+                # a UNION of unfiltered relations would duplicate rows.
+                ags_col = ags_columns.get(sch)
+                if not ags_col:
+                    unfiltered_schema = max(per_schema_ags, key=lambda s: len(per_schema_ags[s]))
+                    break
+                # quote AGS literals
+                quoted_vals = ", ".join(f"'{str(a).replace(chr(39), chr(39) * 2)}'" for a in ags_for_sch)
+                part = (
+                    f"(SELECT * FROM {self._quote_identifier(sch)}.{self._quote_identifier(relation)} "
+                    f"WHERE {self._quote_identifier(ags_col)} IN ({quoted_vals}))"
+                )
+                parts.append(part)
+
+            if unfiltered_schema:
+                target = f"{self._quote_identifier(unfiltered_schema)}.{self._quote_identifier(relation)}"
+                sql = self._replace_relation_marker(sql, input_schema_marker, relation, target)
+                continue
+
+            # If no parts constructed, try including any provider that has coverage (decisions)
+            if not parts:
+                decisions = plan.get("decisions") or []
+                for d in decisions:
+                    sch = d.get("schema")
+                    covers = d.get("covers") or set()
+                    if sch and covers:
+                        part = f"(SELECT * FROM {self._quote_identifier(sch)}.{self._quote_identifier(relation)})"
+                        parts.append(part)
+
+            if parts:
+                union_sql = " UNION ALL ".join(parts)
+                replacement = f"({union_sql})"
+                sql = self._replace_relation_marker(sql, input_schema_marker, relation, replacement)
+            else:
+                # as last resort, leave placeholder or fall back to first available schema
+                try:
+                    resolved = self.resolve_relation_schemas([relation], input_schemas)
+                    fallback_schema = resolved.get(relation)
+                    if fallback_schema:
+                        target = f"{self._quote_identifier(fallback_schema)}.{self._quote_identifier(relation)}"
+                        sql = self._replace_relation_marker(sql, input_schema_marker, relation, target)
+                except Exception:
+                    continue
+        return sql
+
     # --------------------------- Operations ------------------------------
 
     def execute_query(self, query: str, params: ParamsTuple = None) -> List[Row]:
@@ -154,8 +353,7 @@ class InfdbClient:
                     self.log.warning("File %s is empty. Skipping.", file_name)
                     continue
 
-                if format_params:
-                    sql_content = sql_content.format(**format_params)
+                sql_content = self._format_sql(sql_content, format_params)
 
                 self.cur.execute(sql_content)
                 self.conn.commit()
@@ -203,9 +401,7 @@ class InfdbClient:
 
     def get_pandas(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> Any:
         """Helper method to read SQL query results into a pandas DataFrame."""
-        if format_params:
-            sql = sql.format(**format_params)
-
+        sql = self._format_sql(sql, format_params)
         return pd.read_sql(sql, self.get_db_engine())
 
     def get_pandas_sqlfile(self, path: str, format_params: Optional[Dict[str, Any]] = None) -> Any:

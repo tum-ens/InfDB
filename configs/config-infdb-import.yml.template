@@ -39,18 +39,33 @@ infdb-import:
             exposed_port: None
             epsg: None # 3035 (Europe)
         webdav:
-            username: need
-            access_token: "quake taunt tricycle uncrown barista drilling"
+            # Optional. For WebDAV-backed imports, inject credentials through
+            # WEBDAV_NEED_INTERNAL_USERNAME and
+            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN; never commit secrets here.
+            username: None
+            access_token: None
     fdw:
-        status: not-inactive # set to "active" to enable FDW setup
+        status: not-active # set to "active" to enable FDW setup
+        server_name: "infdb_central_server"
         central_db:
-            host: "host.docker.internal"  # Central InfDB instance host
-            port: 54328  # Central InfDB instance port
-            db: "infdb"  # Central InfDB database name
-            user: "infdb_user"  # Central InfDB user
-            password: "infdb"  # Central InfDB password
-        foreign_schema: "opendata"  # Schema to import via FDW
-        local_schema: "opendata_fdw"  # Local schema name for FDW mapping
+            # Set through deployment environment variables. Production must use
+            # the central database's private DNS/service endpoint and PostgreSQL
+            # service port, not a host-published development port.
+            host: "None"
+            port: "None"
+            db: "None"
+            user: "None"
+            password: "None"
+        # Legacy single-schema format still works, but multi-schema mappings allow
+        # access to several remote schemas (e.g. opendata, basedata, citydb) from a
+        # single local FDW setup.
+        schemas:
+            - foreign_schema: "opendata"
+              local_schema: "opendata_fdw"
+            - foreign_schema: "basedata"
+              local_schema: "basedata_fdw"
+            - foreign_schema: "citydb"
+              local_schema: "citydb_fdw"
         read_only: true # default is True - set to False to allow write access to foreign tables (not recommended for production)
     sources:
         package:
@@ -811,8 +826,8 @@ infdb-import:
             status: not-active
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/Waermebedarf_NRW-allTables.gpkg"
             protocol: webdav
-            # username: "need-intern"
-            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN: "estimator coconut scalding division scrunch explode"
+            # Inject WEBDAV_NEED_INTERNAL_USERNAME and
+            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN from the deployment secret store.
             path:
                 base: "{infdb-import/path/opendata}/nrw-opencloud/"
                 processed: "{infdb-import/path/processed}/nrw-opencloud/"

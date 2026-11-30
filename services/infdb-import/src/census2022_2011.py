@@ -119,7 +119,7 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
     """
     try:
         # Initialize InfDB in each worker process
-        infdb = InfDB(tool_name=tool_name, config_path="../configs/config-infdb-import.yml")
+        infdb = InfDB(tool_name=tool_name, config_path="configs/config-infdb-import.yml")
         log = infdb.get_worker_logger()
 
         log.info("Working on %s", dataset["name"])
@@ -147,7 +147,12 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
         folder_path = os.path.join(unzip_dir, dataset["table_name"])
         utils.unzip(zip_file, folder_path, infdb)
         # Export to PostGIS for each configured resolution
-        resolutions: List[str] = infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "resolutions"])
+        benchmark_resolutions = os.getenv("INFDB_BENCHMARK_ZENSUS_RESOLUTIONS")
+        resolutions: List[str] = (
+            [item.strip() for item in benchmark_resolutions.split(",") if item.strip()]
+            if benchmark_resolutions
+            else infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "resolutions"])
+        )
 
         prefix = infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "prefix"])
         schema = infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "schema"])

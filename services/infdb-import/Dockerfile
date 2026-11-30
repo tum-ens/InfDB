@@ -40,6 +40,7 @@ COPY pyproject.toml uv.lock ./
 COPY src src
 COPY sql sql
 COPY main.py main.py
+COPY setup_fdw.py setup_fdw.py
 
 # Reset entrypoint to the default because of citydb-tool image
 ENTRYPOINT []

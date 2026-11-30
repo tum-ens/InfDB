@@ -33,6 +33,8 @@ BEGIN
         SELECT geom, klasse, ags, id
         FROM ways_tem
         WHERE ST_GeometryType(geom) = 'ST_LineString'  -- restrict to LINESTRING geometries
+        ORDER BY encode(ST_AsEWKB(ST_Normalize(geom)), 'hex'), klasse, ags, id
+                                                    -- geometry-first order is stable despite generated IDs
     LOOP
         -- Skip the already processed ways during the segmenting
         IF NOT EXISTS (SELECT 1 FROM ways_tem WHERE id = way.id) THEN
@@ -47,6 +49,7 @@ BEGIN
         WHERE ST_Intersects(ST_LineSubstring(way.geom, 0.01, 0.99), w.geom)
             AND w.id != way.id
             AND ST_GeometryType(w.geom) = 'ST_LineString'  -- restrict to LINESTRING geometries
+        ORDER BY encode(ST_AsEWKB(ST_Normalize(w.geom)), 'hex'), w.klasse, w.ags, w.id
         LIMIT 1;
 
         -- Skip if no intersecting way was found

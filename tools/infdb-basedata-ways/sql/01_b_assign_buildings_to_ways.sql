@@ -46,7 +46,7 @@ best_way AS (
         WHERE w.klasse <> 'connection_line'                 -- exclude connection lines
           AND ST_DWithin(b.centroid, w.geom, 2000)           -- search radius constraint
           AND ST_Distance(b.centroid, w.geom) > 0.1          -- avoid near-zero distances
-        ORDER BY b.centroid <-> w.geom                       -- KNN: nearest geometry first
+        ORDER BY b.centroid <-> w.geom, w.id                  -- deterministic tie-breaker
         LIMIT 1
     ) nearest_way
         ON (
@@ -62,3 +62,27 @@ UPDATE {output_schema}.buildings b
 SET assigned_way_id = bw.assigned_way_id -- write chosen way id
 FROM best_way bw
 WHERE b.id = bw.id; -- join back on building id
+
+-- Reliable fallback for buildings the preferred join could not assign.
+-- Keep this as a separate UPDATE so a missing address-linked way cannot
+-- suppress the nearest-way lookup through a nullable LEFT JOIN result.
+UPDATE {output_schema}.buildings b
+SET assigned_way_id = (
+    SELECT w.id
+    FROM ways_tem w
+    WHERE w.klasse <> 'connection_line'
+      AND ST_DWithin(b.centroid, w.geom, 2000)
+      AND ST_Distance(b.centroid, w.geom) > 0.1
+    ORDER BY b.centroid <-> w.geom, w.id
+    LIMIT 1
+)
+WHERE b.assigned_way_id IS NULL
+  AND b.centroid IS NOT NULL
+  AND b.gemeindeschluessel = '{ags}'
+  AND EXISTS (
+      SELECT 1
+      FROM ways_tem w
+      WHERE w.klasse <> 'connection_line'
+        AND ST_DWithin(b.centroid, w.geom, 2000)
+        AND ST_Distance(b.centroid, w.geom) > 0.1
+  );

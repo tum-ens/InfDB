@@ -33,6 +33,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -66,6 +67,7 @@ def parse_arguments(argv=None):
             - state_prefix (str, optional): Two-digit federal-state AGS prefix
             - clean (bool): Flag to clean schemas before running (default: False)
             - num_workers (int): Number of parallel workers to use (default: 5)
+            - use_active_stage (bool): Resolve and pin a validated stage build per AGS
     """
 
     parser = argparse.ArgumentParser(description="Run AGS processing with specified profile or tool")
@@ -93,17 +95,64 @@ def parse_arguments(argv=None):
     )
     parser.add_argument("-c", "--clean", action="store_true", help="Clean schemas before running")
     parser.add_argument("-n", type=int, default=5, dest="num_workers", help="Number of parallel workers (default: 5)")
+    parser.add_argument(
+        "--db-host",
+        default=os.getenv("INFDB_BENCHMARK_DB_HOST") or os.getenv("SERVICES_POSTGRES_HOST"),
+        help="Database endpoint used by this host-side orchestrator (no local default)",
+    )
+    parser.add_argument(
+        "--db-port",
+        type=int,
+        default=None,
+        help="Override the host port of the InfDB PostgreSQL service",
+    )
+    parser.add_argument(
+        "--db-name",
+        default=None,
+        help="Override the InfDB PostgreSQL database name",
+    )
+    parser.add_argument(
+        "--db-user",
+        default=None,
+        help="Override the InfDB PostgreSQL username",
+    )
+    parser.add_argument(
+        "--use-active-stage", action="store_true", help="Pin each AGS run to its validated active staged build"
+    )
+    parser.add_argument("--source-host", default=os.getenv("INFDB_SOURCE_HOST") or os.getenv("SERVICES_POSTGRES_HOST"))
+    parser.add_argument(
+        "--source-port", type=int, default=os.getenv("INFDB_SOURCE_PORT") or os.getenv("SERVICES_POSTGRES_EXPOSED_PORT")
+    )
+    parser.add_argument("--source-user", default=os.getenv("INFDB_SOURCE_USER") or os.getenv("SERVICES_POSTGRES_USER"))
+    parser.add_argument("--source-database", default=os.getenv("INFDB_SOURCE_DB") or os.getenv("SERVICES_POSTGRES_DB"))
+    parser.add_argument("--simulation-year", type=int, default=int(os.getenv("INFDB_SIMULATION_YEAR", "2023")))
+    parser.add_argument("--pipeline-version", default=os.getenv("INFDB_PIPELINE_VERSION", "linear-v3"))
 
     args = parser.parse_args(argv)
 
     if args.ags_list is not None and not any(item.strip() for item in args.ags_list.split(",")):
         parser.error("--ags-list must contain at least one AGS code.")
+    if not args.db_host:
+        parser.error("database host required: pass --db-host or set INFDB_BENCHMARK_DB_HOST/SERVICES_POSTGRES_HOST")
+    if args.use_active_stage:
+        missing_source = [
+            name
+            for name, value in (
+                ("--source-host", args.source_host),
+                ("--source-port", args.source_port),
+                ("--source-user", args.source_user),
+                ("--source-database", args.source_database),
+            )
+            if value is None or value == ""
+        ]
+        if missing_source:
+            parser.error("source connection settings required for freshness checks: " + ", ".join(missing_source))
 
     return args
 
 
-def run_ags(command, ags):
-    """Run the command for an AGS in a subprocess and stream its output.
+def run_ags(command, ags, child_env=None):
+    """Run the specified command for a given AGS code in a subprocess, managing lifecycle and logging output.
     Args:
         command (str): The command to run (e.g., profile or tool name)
         ags (str): The AGS code to process
@@ -116,6 +165,7 @@ def run_ags(command, ags):
 
     process = subprocess.Popen(
         ["bash", str(SCRIPT_DIR / "tools.sh"), command[0], command[1], ags],
+        env=child_env or os.environ.copy(),
         start_new_session=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -135,6 +185,84 @@ def run_ags(command, ags):
     finally:
         with running_lock:
             running_processes.discard(process)
+
+
+def read_source_import_state(args):
+    """Return the newest source import, or None when revision tracking is absent."""
+    psql = [
+        "psql",
+        "-X",
+        "-h",
+        args.source_host,
+        "-p",
+        str(args.source_port),
+        "-U",
+        args.source_user,
+        "-d",
+        args.source_database,
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-At",
+        "-F",
+        "|",
+    ]
+    env = os.environ.copy()
+    source_password = os.getenv("INFDB_SOURCE_PASSWORD")
+    if source_password:
+        env["PGPASSWORD"] = source_password
+    proc = subprocess.run(
+        psql
+        + [
+            "-c",
+            "SELECT import_run_id::text,status,started_at::text "
+            "FROM infdb_metadata.import_runs "
+            "ORDER BY started_at DESC,import_run_id DESC LIMIT 1",
+        ],
+        text=True,
+        capture_output=True,
+        env=env,
+    )
+    if proc.returncode:
+        return None, proc.stderr.strip()
+    fields = proc.stdout.strip().split("|", 2)
+    return (fields if len(fields) == 3 else None), None
+
+
+def read_baseline_registration(args, baseline_id):
+    psql = [
+        "psql",
+        "-X",
+        "-h",
+        args.source_host,
+        "-p",
+        str(args.source_port),
+        "-U",
+        args.source_user,
+        "-d",
+        args.source_database,
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-At",
+    ]
+    env = os.environ.copy()
+    source_password = os.getenv("INFDB_SOURCE_PASSWORD")
+    if source_password:
+        env["PGPASSWORD"] = source_password
+    baseline_id = baseline_id.replace("'", "''")
+    proc = subprocess.run(
+        psql
+        + [
+            "-c",
+            "SELECT registered_at::text FROM infdb_metadata.source_baselines "
+            f"WHERE baseline_id='{baseline_id}'::uuid AND status='active'",
+        ],
+        text=True,
+        capture_output=True,
+        env=env,
+    )
+    if proc.returncode or not proc.stdout.strip():
+        return None
+    return proc.stdout.strip()
 
 
 def signal_handler(sig, frame):
@@ -162,15 +290,35 @@ if __name__ == "__main__":
     # Determine the script directory for relative paths
     SCRIPT_DIR = Path(__file__).parent
 
-    load_dotenv(os.path.join(SCRIPT_DIR, "../.env"), override=True)
-    load_dotenv(os.path.join(SCRIPT_DIR, "tools.env"), override=True)
+    # Fill in local defaults without overwriting deployment-injected settings.
+    load_dotenv(os.path.join(SCRIPT_DIR, "../.env"), override=False)
+    load_dotenv(os.path.join(SCRIPT_DIR, "tools.env"), override=False)
+
+    # Preserve the source DB credential before applying a destination-specific
+    # password override for the host-side InfDB client and Compose children.
+    source_db_password = os.getenv("INFDB_SOURCE_PASSWORD") or os.getenv("SERVICES_POSTGRES_PASSWORD")
+    if source_db_password and not os.getenv("INFDB_SOURCE_PASSWORD"):
+        os.environ["INFDB_SOURCE_PASSWORD"] = source_db_password
+
+    # Parse before constructing InfDB so an optional port override is used by
+    # both this process and the child Docker Compose workload.
+    args = parse_arguments()
+    if args.db_port is not None:
+        os.environ["INFDB_BENCHMARK_DB_PORT"] = str(args.db_port)
+        os.environ["SERVICES_POSTGRES_EXPOSED_PORT"] = str(args.db_port)
+    if args.db_name is not None:
+        os.environ["INFDB_BENCHMARK_DB_NAME"] = args.db_name
+        os.environ["SERVICES_POSTGRES_DB"] = args.db_name
+    if args.db_user is not None:
+        os.environ["INFDB_BENCHMARK_DB_USER"] = args.db_user
+        os.environ["SERVICES_POSTGRES_USER"] = args.db_user
+    benchmark_password = os.getenv("INFDB_BENCHMARK_DB_PASSWORD")
+    if benchmark_password is not None:
+        os.environ["SERVICES_POSTGRES_PASSWORD"] = benchmark_password
 
     # Initialize InfDB handler
-    infdb = InfDB(tool_name="tools", host="localhost")
+    infdb = InfDB(tool_name="tools", host=args.db_host)
     log = infdb.get_logger()
-
-    # Parse command-line arguments
-    args = parse_arguments()
 
     # Determine the command to run based on command-line arguments
     if args.profile:
@@ -181,7 +329,7 @@ if __name__ == "__main__":
         log.error("Either profile or tool must be specified")
         sys.exit(1)
 
-    # Get AGS list from --ags-list option or database before terminating connections or cleaning schemas
+    # Get AGS list from --ags-list option or database before cleaning schemas
     if args.ags_list:
         available_ags = [item.strip() for item in args.ags_list.split(",") if item.strip()]
     else:
@@ -204,15 +352,12 @@ if __name__ == "__main__":
     if len(todo_ags) < 20:
         log.info(f"AGS to process: {', '.join(todo_ags)}")
 
-    # Terminate other connections and rollback any open transactions to avoid deadlocks
-    log.info("Terminating other connections to avoid deadlocks...")
+    # Check this connection without disturbing other clients. Previous code
+    # terminated every PostgreSQL session in the database, which is not safe
+    # when this runner shares a production database.
+    log.info("Checking database connectivity...")
     with infdb.connect() as db:
-        db.execute_query("""SELECT pg_terminate_backend(pid)
-                        FROM pg_stat_activity
-                        WHERE pid <> pg_backend_pid();""")
-
-        log.info("Rolling back any open transactions...")
-        db.execute_query("ROLLBACK;")
+        db.execute_query("SELECT 1;")
 
     # Drop schemas if -c flag is provided for clean development run
     if args.clean:
@@ -223,6 +368,89 @@ if __name__ == "__main__":
             db.execute_query("DROP SCHEMA IF EXISTS linear_heat_density CASCADE;")
             db.execute_query("DROP SCHEMA IF EXISTS ro_heat CASCADE;")
 
+    # Resolve the active pointer before any worker starts. Each worker receives
+    # immutable schemas/build ID in its environment, so a concurrent promotion
+    # cannot switch inputs halfway through a run.
+    run_envs = {}
+    if args.use_active_stage:
+        source_state, source_state_error = read_source_import_state(args)
+        if source_state_error:
+            log.warning("Could not verify stage source freshness (%s); active builds remain usable", source_state_error)
+        baseline_freshness = {}
+        with infdb.connect() as db:
+            for ags in todo_ags:
+                rows = db.execute_query(
+                    """SELECT b.stage_build_id::text,b.opendata_schema,b.citydb_schema,
+                              b.source_revision_kind,COALESCE(b.source_import_run_id::text,''),
+                              COALESCE(b.source_baseline_id::text,'')
+                       FROM infdb_metadata.linear_stage_active_builds a
+                       JOIN infdb_metadata.linear_stage_builds b USING (stage_build_id)
+                       WHERE a.ags=%s AND a.simulation_year=%s AND a.pipeline_version=%s
+                         AND b.status='validated' AND b.validated_at IS NOT NULL
+                         AND EXISTS (SELECT 1 FROM infdb_metadata.linear_stage_validations v
+                                     WHERE v.stage_build_id=b.stage_build_id AND v.passed)""",
+                    (ags, args.simulation_year, args.pipeline_version),
+                )
+                if len(rows) != 1:
+                    raise RuntimeError(
+                        f"No unique validated active stage for AGS {ags}, year {args.simulation_year}, "
+                        f"pipeline {args.pipeline_version}; refusing to start an unpinned run"
+                    )
+                build_id, input_schema, citydb_schema, revision_kind, import_run_id, baseline_id = rows[0]
+                if revision_kind == "import_run":
+                    if source_state and source_state[0] == import_run_id and source_state[1] == "succeeded":
+                        log.info("Active stage for AGS %s matches latest successful source import", ags)
+                    else:
+                        latest = "unavailable" if not source_state else f"{source_state[0]} ({source_state[1]})"
+                        log.warning(
+                            "Active stage for AGS %s uses source import %s; latest source import is %s. "
+                            "Keep serving the pinned validated build, then rebuild, validate, and promote.",
+                            ags,
+                            import_run_id,
+                            latest,
+                        )
+                elif revision_kind == "legacy_baseline":
+                    if baseline_id not in baseline_freshness:
+                        baseline_freshness[baseline_id] = read_baseline_registration(args, baseline_id)
+                    registered_at = baseline_freshness[baseline_id]
+                    if source_state and registered_at:
+                        try:
+                            newer_import = datetime.fromisoformat(source_state[2]) > datetime.fromisoformat(
+                                registered_at
+                            )
+                        except ValueError:
+                            newer_import = True
+                        if newer_import:
+                            log.warning(
+                                "Active stage for AGS %s is based on a legacy baseline and a later source import "
+                                "(%s, %s) exists. Rebuild, validate, and promote when that import succeeds.",
+                                ags,
+                                source_state[0],
+                                source_state[1],
+                            )
+                        else:
+                            log.warning(
+                                "Active stage for AGS %s uses legacy baseline %s. Its original source date is "
+                                "unknown, so freshness cannot be proven until a tracked import is staged.",
+                                ags,
+                                baseline_id,
+                            )
+                    else:
+                        log.warning("Cannot check freshness of legacy stage baseline %s", baseline_id)
+                child_env = os.environ.copy()
+                child_env.update(
+                    {
+                        "INFDB_STAGE_BUILD_ID": str(build_id),
+                        "INFDB_INPUT_SCHEMA": input_schema,
+                        "INFDB_INPUT_SCHEMAS": input_schema,
+                        "INFDB_OPENDATA_SCHEMA": input_schema,
+                        "INFDB_CITYDB_SCHEMA": citydb_schema,
+                        "INFDB_SIMULATION_YEAR": str(args.simulation_year),
+                        "INFDB_PIPELINE_VERSION": args.pipeline_version,
+                    }
+                )
+                run_envs[ags] = child_env
+                log.info("Pinned AGS %s to stage build %s (%s, %s)", ags, build_id, input_schema, citydb_schema)
     # Setup signal handler for graceful shutdown
     signal.signal(signal.SIGINT, signal_handler)
     running_processes = set()
@@ -235,7 +463,7 @@ if __name__ == "__main__":
     try:
         with ThreadPoolExecutor(max_workers=args.num_workers) as executor:
             # Map futures to their AGS for better error reporting
-            future_to_ags = {executor.submit(run_ags, command, ags): ags for ags in todo_ags}
+            future_to_ags = {executor.submit(run_ags, command, ags, run_envs.get(ags)): ags for ags in todo_ags}
 
             for future in as_completed(future_to_ags):
                 ags = future_to_ags[future]
@@ -253,7 +481,7 @@ if __name__ == "__main__":
     end_time = time.time()
     log.info(f"Total execution time: {end_time - start_time:.2f} seconds")
     if failed_ags:
-        log.warning(f"The following AGS failed: {', '.join(failed_ags)}")
+        log.error(f"The following AGS failed: {', '.join(failed_ags)}")
 
     # Report census-grid coverage gaps. These buildings may use synthetic predictions
     # or census fallback; this statistic does not identify their assignment source.
@@ -279,3 +507,6 @@ if __name__ == "__main__":
             log.warning(f"Census construction-period grid gaps exceed 10%: {share:.2%}; see assignment source counts")
     except Exception as exc:
         log.warning(f"Could not determine census construction-period grid coverage: {exc}")
+
+    if failed_ags:
+        sys.exit(1)

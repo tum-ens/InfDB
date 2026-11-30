@@ -65,8 +65,19 @@ def main():
         # ===========================================================
         log.info("Running SQL scripts ...")
 
-        input_schema = infdb.get_config_value([tool, "data", "input_schema"])
+        input_schema = os.getenv("INFDB_INPUT_SCHEMA") or infdb.get_config_value([tool, "data", "input_schema"])
         output_schema = infdb.get_config_value([tool, "data", "output_schema"])
+        input_schemas_env = os.getenv("INFDB_INPUT_SCHEMAS")
+        input_schemas = (
+            [item.strip() for item in input_schemas_env.split(",") if item.strip()]
+            if input_schemas_env
+            else infdb.get_config_value([tool, "data", "input_schemas"])
+        )
+        if not input_schemas:
+            input_schemas = [input_schema]
+        elif isinstance(input_schemas, str):
+            input_schemas = [input_schemas]
+
         epsg = infdb.get_config_value([tool, "hosts", "postgres", "epsg"])
         if epsg is None:
             # fallback: many German datasets use EPSG:25832 (ETRS89 / UTM zone 32N)
@@ -83,6 +94,9 @@ def main():
         format_params = {
             "ags": ags,
             "input_schema": input_schema,
+            "citydb_schema": os.getenv("INFDB_CITYDB_SCHEMA", "citydb"),
+            "input_schemas": input_schemas,
+            "scope": {"ags": [ags]} if ags else None,
             "output_schema": output_schema,
             "use_address_information": str(infdb.get_config_value([tool, "data", "use_address_information"])).lower(),
             "apply_length_filter": str(infdb.get_config_value([tool, "data", "apply_length_filter"])).lower(),
@@ -99,10 +113,22 @@ def main():
             "tool_name": infdb.get_toolname(),
             "process_id": os.getpid(),
         }
-
+        log.info("Input schema priority: %s", input_schemas)
         log.info("Running SQL scripts ...")
         SQL_DIR = os.path.join("sql")
-        infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)
+        # execute SQL files
+        with infdb.connect() as db:
+            db.execute_sql_files(SQL_DIR, format_params=format_params)
+            # refresh coverage metadata
+            try:
+                from pyinfdb import provider_resolver
+
+                provider_resolver.create_coverage_table(db)
+                for schema in input_schemas:
+                    provider_resolver.refresh_coverage_for_schema(schema, None, db)
+                log.info("Refreshed coverage metadata for schemas: %s", input_schemas)
+            except Exception as e:
+                log.warning("Failed to refresh coverage metadata: %s", e)
 
         # ===========================================================
         # Demonstrate database querying - remove or comment out if not needed

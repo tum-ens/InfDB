@@ -20,7 +20,9 @@ def main() -> None:
     log.info("AGS environment variable: %s", ags)
 
     # Config
-    input_schema = infdb.get_config_value([infdb.get_toolname(), "data", "input_schema"])
+    input_schema = os.getenv("INFDB_INPUT_SCHEMA") or infdb.get_config_value(
+        [infdb.get_toolname(), "data", "input_schema"]
+    )
     output_schema = infdb.get_config_value([infdb.get_toolname(), "data", "output_schema"])
     census_building_type_resolution = infdb.get_config_value(
         [infdb.get_toolname(), "data", "census_building_type_resolution"]
@@ -36,9 +38,24 @@ def main() -> None:
     mixed_use = infdb.get_config_value([infdb.get_toolname(), "mixed_use"])
     mu_share = mixed_use["share"]
 
+    input_schemas_env = os.getenv("INFDB_INPUT_SCHEMAS")
+    input_schemas = (
+        [item.strip() for item in input_schemas_env.split(",") if item.strip()]
+        if input_schemas_env
+        else infdb.get_config_value([infdb.get_toolname(), "data", "input_schemas"])
+    )
+    if not input_schemas:
+        input_schemas = [input_schema]
+    elif isinstance(input_schemas, str):
+        input_schemas = [input_schemas]
+
+    citydb_schema = os.getenv("INFDB_CITYDB_SCHEMA", "citydb")
     format_params: Dict[str, Any] = {
         "ags": ags,
+        "scope": {"ags": [ags]} if ags else None,
         "input_schema": input_schema,
+        "citydb_schema": citydb_schema,
+        "input_schemas": input_schemas,
         "output_schema": output_schema,
         "list_gemeindeschluessel": ags,
         "EPSG": epsg,
@@ -54,8 +71,7 @@ def main() -> None:
         "mu_min_residential_share": mu_share["min_residential_share"],
         "mu_max_residential_share": mu_share["max_residential_share"],
     }
-
-    log.info("Input schema: %s", input_schema)
+    log.info("Input schema priority: %s", input_schemas)
     log.info("Output schema: %s", output_schema)
     BUILDINGS_SQL_DIR: str = os.path.join("sql", "buildings_sql")
     # Database work (context-managed)
@@ -89,6 +105,18 @@ def main() -> None:
         log.info("Construction periods assigned: synthetic=%d, census=%d, unresolved=%d", *summary)
         end_time = time.time()
         log.info("BUILDINGS SQL scripts completed in %.2f seconds", end_time - start_time)
+
+        # Refresh coverage metadata for input_schemas to speed up resolver probes
+        try:
+            from pyinfdb import provider_resolver
+
+            provider_resolver.create_coverage_table(db)
+            for schema in input_schemas:
+                # Only refresh relations known for this tool by scanning schema tables
+                provider_resolver.refresh_coverage_for_schema(schema, None, db)
+            log.info("Refreshed coverage metadata for schemas: %s", input_schemas)
+        except Exception as e:
+            log.warning("Failed to refresh coverage metadata: %s", e)
 
     log.info("Successfully finished %s tool", infdb.get_toolname())
     infdb.stop_logger()
