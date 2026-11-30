@@ -25,7 +25,7 @@ VOLUME="${CI_DEMO_IMPORT_VOLUME:-infdb-ci-demo-import-cache}"
 UV_CACHE_VOLUME="infdb-ci-${RUN_ID}-demo-uv-cache"
 INFDB_DB_IMAGE="infdb/db:ci-demo-${RUN_ID}"
 INFDB_IMPORT_IMAGE="infdb/infdb-import:ci-demo-${RUN_ID}"
-WORK="${CI_DEMO_E2E_WORKDIR:-/tmp/infdb-ci-demo-${RUN_ID}}"
+WORK="${CI_DEMO_E2E_WORKDIR:-/tmp/infdb-ci-e2e-demo-${RUN_ID}}"
 PREEXISTING_TOOL_CIDS_FILE="${WORK}/preexisting_tool_cids.txt"
 
 # shellcheck source=tests/ci/lib_instances.sh
@@ -59,8 +59,18 @@ assert_zero_violations() {  # label sql_returning_count
     fi
 }
 
+volume_exists() {
+    docker volume inspect "$1" >/dev/null 2>&1
+}
+
+VOLUME_OWNED=0
+
 cleanup() {
     echo "=== Cleaning up README Demo E2E resources (RUN_ID=${RUN_ID}) ==="
+    if [ "${VOLUME_OWNED}" -ne 1 ]; then
+        echo "Skipping cleanup: RUN_ID=${RUN_ID} does not own ${WORK}"
+        return 0
+    fi
     # Only remove tool containers created during this job (skip any pre-existing container IDs).
     local tool_project="infdb_${DEMO_SCOPE}"
     local cid net
@@ -76,20 +86,32 @@ cleanup() {
     done < <(docker network ls -q --filter "label=com.docker.compose.project=${tool_project}")
 
     remove_instances demo
-    remove_workdir
-    # Keep the reusable open-data download cache $VOLUME; delete only per-job UV cache & images.
+    # Keep the reusable open-data download cache $VOLUME; delete per-job UV cache before removing ownership marker.
     docker volume rm -f "$UV_CACHE_VOLUME" >/dev/null 2>&1 || true
+    remove_workdir
     docker rmi -f "$INFDB_DB_IMAGE" "$INFDB_IMPORT_IMAGE" >/dev/null 2>&1 || true
 }
 
 if [ "${1:-}" = "--cleanup-only" ]; then
+    if workdir_owned; then
+        VOLUME_OWNED=1
+    fi
     cleanup
     exit 0
 fi
 
+validate_workdir || exit 1
+if [ -e "$WORK" ] && ! workdir_owned; then
+    fail "Refusing to reuse non-owned existing directory $WORK"
+fi
+if volume_exists "$UV_CACHE_VOLUME"; then
+    fail "Disposable volume $UV_CACHE_VOLUME already exists before test"
+fi
+mkdir -p "$WORK"
+printf '%s\n' "$RUN_ID" > "$WORK/.infdb-ci-e2e-owner"
+VOLUME_OWNED=1
 trap cleanup EXIT
 
-mkdir -p "$WORK"
 # Snapshot pre-existing containers for this tool project so cleanup never kills unrelated runs.
 docker ps -aq --filter "label=com.docker.compose.project=infdb_${DEMO_SCOPE}" > "$PREEXISTING_TOOL_CIDS_FILE" || true
 

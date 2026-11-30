@@ -270,8 +270,16 @@ def test_gitlab_ci_and_default_import_template_contracts() -> None:
     for fast_job in ("pre-commit-hook", "lint", "type-check", "security", "docs-build"):
         assert ci[fast_job]["needs"] == ["setup"], f"{fast_job} should run immediately after setup"
 
-    # Pages deploy must wait for test + readme-install-e2e and stay on the default branch.
-    assert ci["pages"]["needs"] == ["test", "readme-install-e2e"]
+    # Pages deploy must wait for all blocking quality gates + test + readme-install-e2e and stay on the default branch.
+    assert ci["pages"]["needs"] == [
+        "import-lock",
+        "test",
+        "readme-install-e2e",
+        "pre-commit-hook",
+        "lint",
+        "type-check",
+        "security",
+    ]
     pages_rules = ci["pages"]["rules"]
     assert any("$CI_DEFAULT_BRANCH" in str(rule.get("if", "")) for rule in pages_rules)
 

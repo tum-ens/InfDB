@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Default import config (`configs/config-infdb-import.yml.template`):** Set `dwd` to `status: not-active` by default because it requires project credentials; public demo imports work out of the box and users with credentials can re-enable `dwd`.
 - **CI quality gates are now blocking:** Removed `allow_failure: true` from `pre-commit-hook`, `lint`, `type-check`,
   and `security`, replaced `safety scan` (which required an interactive account login in CI) with `pip-audit` across
   both `uv.lock` and `services/infdb-import/uv.lock`, dropped the unused `wetterdienst==0.87.0` pin in

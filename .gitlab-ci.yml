@@ -278,12 +278,17 @@ docs-build:
     paths:
       - .cache/uv/
 
-# Deploy GitLab Pages only from the default branch after tests and install E2E succeed.
+# Deploy GitLab Pages only from the default branch after all quality gates, tests, and install E2E succeed.
 pages:
   stage: docs
   needs:
+    - import-lock
     - test
     - readme-install-e2e
+    - pre-commit-hook
+    - lint
+    - type-check
+    - security
   rules:
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
