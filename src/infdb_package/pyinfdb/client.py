@@ -301,14 +301,17 @@ class InfdbClient:
         """
         self.cur.execute(query, params)
         if log_query:
-            db_params = getattr(self, "db_params", None) or {}
-            secrets = [str(db_params["password"])] if db_params.get("password") else None
-            safe_query = redact(query, secrets)
-            if params is None:
-                self.log.debug("Executed query: %s", safe_query)
-            else:
-                param_count = len(params) if isinstance(params, (dict, list, tuple)) else 1
-                self.log.debug("Executed query: %s with %d param(s) (values suppressed: ***)", safe_query, param_count)
+            if self.log.isEnabledFor(logging.DEBUG):
+                db_params = getattr(self, "db_params", None) or {}
+                secrets = [str(db_params["password"])] if db_params.get("password") else None
+                safe_query = redact(query, secrets)
+                if params is None:
+                    self.log.debug("Executed query: %s", safe_query)
+                else:
+                    param_count = len(params) if isinstance(params, (dict, list, tuple)) else 1
+                    self.log.debug(
+                        "Executed query: %s with %d param(s) (values suppressed: ***)", safe_query, param_count
+                    )
         else:
             self.log.debug("Executed sensitive SQL statement (query text suppressed)")
         if self.cur.description is None:

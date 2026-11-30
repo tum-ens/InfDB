@@ -56,7 +56,7 @@ def test_compose_includes_tracked_web_urbs_compose() -> None:
     assert isinstance(env, dict)
     assert env["SERVICES_POSTGRES_HOST"] == "${SERVICES_POSTGRES_HOST:-host.docker.internal}"
     assert "INFDB_BENCHMARK_DB_HOST" not in env["SERVICES_POSTGRES_HOST"]
-    readme_text = (ROOT / "tools/web-urbs/README.md").read_text(encoding="utf-8")
+    readme_text = (ROOT / "tools/web-urbs/Readme.md").read_text(encoding="utf-8")
     assert "--env-file .env" in readme_text
 
 

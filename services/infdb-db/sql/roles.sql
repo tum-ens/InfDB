@@ -349,8 +349,8 @@ BEGIN
             END;
             $fn$ LANGUAGE plpgsql;
         END IF;
-        -- Assign public.changelog to an unprivileged NOLOGIN owner so granting REFERENCES to
-        -- tool_user cannot trigger FK-check casts/operators under superuser privileges.
+        -- Assign public.changelog to an unprivileged NOLOGIN owner so it is not directly
+        -- superuser-owned while tool DDL still requires REFERENCES on public.changelog(id).
         IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'infdb_changelog_owner') THEN
             CREATE ROLE infdb_changelog_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
         ELSIF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'infdb_changelog_owner'
@@ -363,6 +363,10 @@ BEGIN
         ALTER TABLE public.changelog OWNER TO infdb_changelog_owner;
         -- Tools log their runs with public.fn_begin_changelog() and reference public.changelog(id).
         EXECUTE format('GRANT SELECT, INSERT, REFERENCES ON public.changelog TO %I', tool_user);
+        EXECUTE format(
+            'GRANT EXECUTE ON FUNCTION public.fn_begin_changelog(text, text, text, text, bigint) TO %I',
+            tool_user
+        );
         changelog_seq := pg_get_serial_sequence('public.changelog', 'id');
         IF changelog_seq IS NOT NULL THEN
             EXECUTE format('ALTER SEQUENCE %s OWNER TO infdb_changelog_owner', changelog_seq);

@@ -489,13 +489,13 @@ def main() -> None:
                 )
                 schema_results.append(source_result)
 
-                # Put run_id before remote_schema and cap to PostgreSQL's 63-byte identifier limit
-                # so long schema names cannot truncate run_id and collide across concurrent runs.
-                no_pushdown_server = f"fdw_no_{run_id}_{remote_schema}"[:63]
-                pushdown_server = f"fdw_yes_{run_id}_{remote_schema}"[:63]
+                # Short ASCII per-run identifiers stay well below PostgreSQL's 63-byte limit
+                # and cannot collide across concurrent runs or non-ASCII schema names.
+                no_pushdown_server = f"fdw_no_{run_id}"
+                pushdown_server = f"fdw_yes_{run_id}"
                 # Keep benchmark imports isolated from configured application schemas.
-                no_pushdown_schema = f"bench_no_{run_id}_{remote_schema}"[:63]
-                pushdown_schema = f"bench_yes_{run_id}_{remote_schema}"[:63]
+                no_pushdown_schema = f"bench_no_{run_id}"
+                pushdown_schema = f"bench_yes_{run_id}"
                 created_schemas: list[str] = []
                 created_servers: list[str] = []
                 try:
@@ -503,6 +503,7 @@ def main() -> None:
                         print("ℹ Skipping FDW without pushdown (--skip-no-pushdown).")
                     else:
                         try:
+                            created_servers.append(no_pushdown_server)
                             _ensure_fdw_server(
                                 db,
                                 no_pushdown_server,
@@ -513,9 +514,8 @@ def main() -> None:
                                 remote_password,
                                 enable_pushdown=False,
                             )
-                            created_servers.append(no_pushdown_server)
-                            _import_fdw_schema(db, no_pushdown_server, remote_schema, no_pushdown_schema)
                             created_schemas.append(no_pushdown_schema)
+                            _import_fdw_schema(db, no_pushdown_server, remote_schema, no_pushdown_schema)
                             no_pushdown_table = f"{_quote_identifier(no_pushdown_schema)}.{_quote_identifier(relation)}"
                             remote_scope_col, remote_geom_col = _get_table_info(db, no_pushdown_schema, relation)
                             _print_remote_plan(
@@ -547,6 +547,7 @@ def main() -> None:
                     # Pushdown is independent of the no-pushdown case. This allows
                     # a pushdown-only run when geometry transfer is prohibitively slow.
                     try:
+                        created_servers.append(pushdown_server)
                         pushdown_supported = _ensure_fdw_server(
                             db,
                             pushdown_server,
@@ -557,7 +558,6 @@ def main() -> None:
                             remote_password,
                             enable_pushdown=True,
                         )
-                        created_servers.append(pushdown_server)
                         if not pushdown_supported:
                             print(
                                 "ℹ FDW pushdown is unsupported on this server; "
@@ -565,8 +565,8 @@ def main() -> None:
                             )
                         else:
                             # Import through this server so its extensions option is tested.
-                            _import_fdw_schema(db, pushdown_server, remote_schema, pushdown_schema)
                             created_schemas.append(pushdown_schema)
+                            _import_fdw_schema(db, pushdown_server, remote_schema, pushdown_schema)
                             pushdown_table = f"{_quote_identifier(pushdown_schema)}.{_quote_identifier(relation)}"
                             pushdown_scope_col, pushdown_geom_col = _get_table_info(db, pushdown_schema, relation)
                             _print_remote_plan(

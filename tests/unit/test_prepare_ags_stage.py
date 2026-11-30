@@ -121,7 +121,7 @@ def test_verify_destination_fdw_sources_rejects_conflicting_hostaddr_and_omitted
     monkeypatch.setattr(
         MODULE.subprocess,
         "run",
-        _fake_run("central_srv|host=central.example.org,hostaddr=192.0.2.99,port=5432,dbname=infdb\n"),
+        _fake_run("central_srv|host=central.example.org\x1fhostaddr=192.0.2.99\x1fport=5432\x1fdbname=infdb\n"),
     )
     import pytest
 
@@ -133,7 +133,15 @@ def test_verify_destination_fdw_sources_rejects_conflicting_hostaddr_and_omitted
     monkeypatch.setattr(
         MODULE.subprocess,
         "run",
-        _fake_run("central_srv|host=central.example.org,port=5432\n"),
+        _fake_run("central_srv|host=central.example.org,other.example.org\x1fport=5432\x1fdbname=infdb\n"),
+    )
+    with pytest.raises(RuntimeError, match="targets host"):
+        MODULE._verify_destination_fdw_sources(["psql"], {}, args, relations)
+
+    monkeypatch.setattr(
+        MODULE.subprocess,
+        "run",
+        _fake_run("central_srv|host=central.example.org\x1fport=5432\n"),
     )
     with pytest.raises(RuntimeError, match="targets database"):
         MODULE._verify_destination_fdw_sources(["psql"], {}, args, relations)

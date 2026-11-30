@@ -134,9 +134,11 @@ Do **not** delete your PostgreSQL 17 volume until you have restored and verified
      docker compose exec -T postgres bash -lc \
        'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --single-transaction --no-owner --no-acl -L /dev/stdin /var/tmp/infdb_pg17_backup.dump' \
        < schemas.toc
-     docker compose exec -T postgres rm -f /var/tmp/infdb_pg17_backup.dump
+     docker compose exec -T -u root postgres rm -f /var/tmp/infdb_pg17_backup.dump
 
-     # 3. Re-apply optional roles/grants and assign restored tool-schema ownership if roles are enabled
+     # 3. Re-apply optional roles/grants if roles are enabled (note: --no-owner leaves restored
+     #    tables owned by $POSTGRES_USER; transfer ownership explicitly with ALTER TABLE ... OWNER TO
+     #    if a restricted SERVICES_POSTGRES_TOOL_USER needs DDL ownership on restored schemas)
      docker compose exec -T postgres bash -lc 'bash /docker-entrypoint-initdb.d/030_init-roles.sh'
      ```
    - **TimescaleDB hypertables (`openmeteo`, `ro_heat` time series):** Note that selective `-n <schema>` restores omit hypertable chunk data stored in `_timescaledb_internal`. To migrate existing hypertables rather than re-importing/regenerating them, follow the [TimescaleDB logical backup & restore procedure](https://www.tigerdata.com/docs/deploy/self-hosted/backup-and-restore/logical-backup) (`SELECT timescaledb_pre_restore();` before `pg_restore` and `SELECT timescaledb_post_restore();` afterwards on a matching TimescaleDB extension version).

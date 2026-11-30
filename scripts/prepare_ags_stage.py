@@ -470,7 +470,7 @@ def _verify_destination_fdw_sources(
         fq = f'"{schema}"."{relation}"'
         check_sql = (
             "SELECT COALESCE(("
-            "  SELECT s.srvname || '|' || COALESCE(array_to_string(s.srvoptions, ','), '')"
+            "  SELECT s.srvname || '|' || COALESCE(array_to_string(s.srvoptions, E'\\x1f'), '')"
             "  FROM pg_class c"
             "  JOIN pg_namespace n ON n.oid = c.relnamespace"
             "  LEFT JOIN pg_foreign_table ft ON ft.ftrelid = c.oid"
@@ -493,7 +493,7 @@ def _verify_destination_fdw_sources(
             continue
         srvname, raw_opts = (info.split("|", 1) + [""])[:2]
         if srvname:
-            opts = dict(item.split("=", 1) for item in raw_opts.split(",") if "=" in item)
+            opts = dict(item.split("=", 1) for item in raw_opts.split("\x1f") if "=" in item)
             fdw_dbname = opts.get("dbname")
             fdw_port = opts.get("port")
             fdw_host = opts.get("host")
