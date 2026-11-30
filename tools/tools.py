@@ -486,7 +486,7 @@ if __name__ == "__main__":
 
     except KeyboardInterrupt:
         log.info("\nOperation cancelled by user")
-        sys.exit(0)
+        sys.exit(130)  # 128 + SIGINT, as shells report Ctrl+C
 
     # Log total execution time and any failed AGS
     end_time = time.time()
