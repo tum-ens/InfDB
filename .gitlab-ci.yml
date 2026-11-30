@@ -1,22 +1,39 @@
 # .gitlab-ci.yml
 # All jobs run on the self-hosted project runner (shell executor).
 
+# Clean pipeline routing and automatic cancellation of superseded push pipelines.
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "api"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+    - if: '$CI_PIPELINE_SOURCE == "trigger"'
+    - if: '$CI_PIPELINE_SOURCE == "push"'
+
 # Global variables
 variables:
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
   UV_CACHE_DIR: "$CI_PROJECT_DIR/.cache/uv"
 
-# Default tags for all jobs
+# Default runner tag, interruptibility, and uv bootstrap
 default:
   tags:
     - infdb-proxmox
+  interruptible: true
+  before_script:
+    - export PATH="$HOME/.local/bin:$PATH"
+    - command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+    - uv sync --locked --group test
 
-# Ensure uv is available on shell runners (installs to ~/.local/bin if missing)
-before_script:
-  - export PATH="$HOME/.local/bin:$PATH"
-  - command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
-  - uv sync --locked --group test
-
+# Reusable rule snippets so nightly dispatcher and triggered README demo runs execute ONLY their target job.
+.normal_pipeline_rules: &normal_pipeline_rules
+  - if: '$NIGHTLY_README_DISPATCH == "1"'
+    when: never
+  - if: '$RUN_README_DEMO_E2E == "1"'
+    when: never
+  - when: on_success
 
 # Cache configuration
 cache:
@@ -34,12 +51,14 @@ stages:
 # Verify the environment before running the checks. Each job recreates its own venv.
 setup:
   stage: setup
+  rules: *normal_pipeline_rules
   script:
     - uv pip check
 
 # services/infdb-import/uv.lock references pyinfdb by its container path, so it is checked inside the uv image.
 import-lock:
   stage: setup
+  rules: *normal_pipeline_rules
   before_script: []
   script:
     - >-
@@ -51,6 +70,9 @@ import-lock:
 ## Test job
 test:
   stage: test
+  needs:
+    - setup
+  rules: *normal_pipeline_rules
   script:
     - source .venv/bin/activate
     - pytest --cov=src --cov-report=xml --cov-report=html --junitxml=junit.xml
@@ -68,8 +90,14 @@ test:
 
 # End-to-end README installation, PostgreSQL 18 / 3DCityDB 5.1.4 stack verification,
 # multi-package imports against running/stopped DBs, and shared import volume survival.
+# Serialized with readme-demo-e2e via shared resource_group to protect runner RAM.
+# Skipped on docs-only MRs; always runs on develop, main, and scheduled pipelines.
 readme-install-e2e:
   stage: test
+  needs:
+    - setup
+  resource_group: infdb-docker-e2e
+  interruptible: false
   timeout: 45m
   variables:
     RUNNER_SCRIPT_TIMEOUT: "35m"
@@ -78,14 +106,84 @@ readme-install-e2e:
     max: 1
     when:
       - runner_system_failure
+  rules:
+    - if: '$NIGHTLY_README_DISPATCH == "1"'
+      when: never
+    - if: '$RUN_README_DEMO_E2E == "1"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BRANCH == "main"'
+      when: on_success
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: on_success
+    - changes:
+        paths:
+          - "infdb.sh"
+          - ".env.template"
+          - ".gitlab-ci.yml"
+          - "pyproject.toml"
+          - "uv.lock"
+          - "configs/**/*"
+          - "services/**/*"
+          - "src/**/*"
+          - "tools/**/*"
+          - "tests/**/*"
+        compare_to: "refs/heads/develop"
+      when: on_success
+    - when: never
   script:
     - source .venv/bin/activate
     - bash tests/ci/readme_install_e2e.sh
   after_script:
     - bash tests/ci/readme_install_e2e.sh --cleanup-only || true
 
+# Bounded README Quick Start + Linear Heat Density Demo E2E (fresh PG18 DB + public demo import + tools.py -p linear).
+# Runs automatically when triggered nightly per untested commit SHA (RUN_README_DEMO_E2E=1)
+# and is manually triggerable on any branch/MR. Serialized with readme-install-e2e via shared resource_group.
+readme-demo-e2e:
+  stage: test
+  resource_group: infdb-docker-e2e
+  interruptible: false
+  timeout: 90m
+  variables:
+    RUNNER_SCRIPT_TIMEOUT: "80m"
+    RUNNER_AFTER_SCRIPT_TIMEOUT: "5m"
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+  rules:
+    - if: '$NIGHTLY_README_DISPATCH == "1"'
+      when: never
+    - if: '$RUN_README_DEMO_E2E == "1"'
+      when: on_success
+    - when: manual
+      allow_failure: true
+  script:
+    - source .venv/bin/activate
+    - bash tests/ci/readme_demo_e2e.sh
+  after_script:
+    - bash tests/ci/readme_demo_e2e.sh --cleanup-only || true
+
+# Nightly dispatcher (triggered by a daily GitLab Pipeline Schedule with NIGHTLY_README_DISPATCH=1).
+# Finds develop, main, open non-draft MRs, and recently updated draft MRs whose current commit SHA
+# has not yet passed `readme-demo-e2e`, and triggers one pipeline per untested SHA.
+nightly-readme-demo-dispatch:
+  stage: test
+  resource_group: nightly-readme-demo-dispatch
+  interruptible: false
+  before_script: []
+  rules:
+    - if: '$NIGHTLY_README_DISPATCH == "1"'
+      when: on_success
+    - when: never
+  script:
+    - python3 tests/ci/nightly_readme_dispatch.py
+
 pre-commit-hook:
   stage: lint
+  needs:
+    - setup
+  rules: *normal_pipeline_rules
   script:
     - git --version  # Provision Git on the runner host, not from an unprivileged job.
     - source .venv/bin/activate
@@ -94,6 +192,9 @@ pre-commit-hook:
 # Linting job
 lint:
   stage: lint
+  needs:
+    - setup
+  rules: *normal_pipeline_rules
   script:
     - source .venv/bin/activate
     - |
@@ -105,6 +206,9 @@ lint:
 # Type checking
 type-check:
   stage: lint
+  needs:
+    - setup
+  rules: *normal_pipeline_rules
   script:
     - source .venv/bin/activate
     - mypy src
@@ -129,6 +233,9 @@ type-check:
 
 security:
   stage: lint
+  needs:
+    - setup
+  rules: *normal_pipeline_rules
   script:
     - source .venv/bin/activate
     # Scan this repository's tracked Python sources. Submodule repositories need separate scans.
@@ -150,9 +257,46 @@ security:
       done
       exit "$result"
 
+# Verify MkDocs build on non-default branches/MRs without overwriting GitLab Pages.
+docs-build:
+  stage: docs
+  needs:
+    - setup
+  rules:
+    - if: '$NIGHTLY_README_DISPATCH == "1"'
+      when: never
+    - if: '$RUN_README_DEMO_E2E == "1"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: never
+    - when: on_success
+  script:
+    - source .venv/bin/activate
+    - mkdocs build -f docs/mkdocs/mkdocs.yml --site-dir ../../site
+  cache:
+    key: ${CI_COMMIT_REF_SLUG}
+    paths:
+      - .cache/uv/
 
+# Deploy GitLab Pages only from the default branch after all quality gates, tests, and install E2E succeed.
 pages:
   stage: docs
+  needs:
+    - import-lock
+    - test
+    - readme-install-e2e
+    - pre-commit-hook
+    - lint
+    - type-check
+    - security
+  rules:
+    - if: '$NIGHTLY_README_DISPATCH == "1"'
+      when: never
+    - if: '$RUN_README_DEMO_E2E == "1"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      when: on_success
+    - when: never
   script:
     - source .venv/bin/activate
     - mkdocs build -f docs/mkdocs/mkdocs.yml --site-dir ../../public
