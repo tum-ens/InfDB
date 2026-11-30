@@ -129,7 +129,7 @@ def test_importer_redacts_password_and_propagates_loader_failures() -> None:
     import ast
 
     main_src = (REPO_ROOT / "services" / "infdb-import" / "main.py").read_text(encoding="utf-8")
-    assert 'if k == "password"' in main_src
+    assert "mask_db_params(" in main_src
     assert 'f"Database parameters: {infdb.get_db_parameters_dict()}"' not in main_src
 
     # Verify via AST (formatting-independent) that main.py calls sys.exit(1) on failed processes

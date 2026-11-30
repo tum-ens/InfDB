@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable, List, Optional, Union
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 from zipfile import BadZipFile, ZipFile
 
 import chardet
@@ -19,6 +19,7 @@ import psycopg2
 import requests
 from bs4 import BeautifulSoup
 from pyinfdb import InfDB
+from pyinfdb.redaction import redact, redact_command
 from pySmartDL import SmartDL
 
 from .shared_files import cached_download, shared_file_lock
@@ -70,8 +71,19 @@ def _pg_connstring_for_psql(infdb: InfDB) -> str:
     """
     params = infdb.get_db_parameters_dict()
     return (
-        f"postgresql://{params['user']}:{params['password']}@{params['host']}:{params['exposed_port']}/{params['db']}"
+        f"postgresql://{quote(str(params['user']), safe='')}:{quote(str(params['password']), safe='')}"
+        f"@{params['host']}:{params['exposed_port']}/{params['db']}"
     )
+
+
+def _secrets(infdb: InfDB) -> List[Optional[str]]:
+    """Returns the secret values that must not appear in log messages."""
+    password = infdb.get_db_parameters_dict().get("password")
+    return [
+        str(password) if password else None,
+        quote(str(password), safe="") if password else None,
+        os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN"),
+    ]
 
 
 def _ogr2ogr(cmd_args, infdb, env_extra=None):
@@ -99,7 +111,8 @@ def _ogr2ogr(cmd_args, infdb, env_extra=None):
         env.update(env_extra)
 
     # Log the command for debugging (shell-escaped for readability only)
-    log.info("Executing ogr2ogr: %s", shlex.join(map(str, cmd_args)))
+    secrets = _secrets(infdb)
+    log.info("Executing ogr2ogr: %s", redact_command(cmd_args, secrets))
 
     # Run safely (no shell), capture stdout/stderr merged
     proc = subprocess.Popen(
@@ -111,7 +124,7 @@ def _ogr2ogr(cmd_args, infdb, env_extra=None):
     )
 
     for line in proc.stdout or []:
-        log.info(line.rstrip())
+        log.info(redact(line.rstrip(), secrets))
 
     rc = proc.wait()
     if rc != 0:
@@ -272,7 +285,7 @@ def download_files(
             log.debug("Using username from environment: %s", username)
         if not access_token:
             access_token = os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN")
-            log.debug("Using access token from environment: %s", access_token)
+            log.debug("Using access token from environment (%s).", "set" if access_token else "not set")
 
         if not username or not access_token:
             log.error("WebDAV protocol requires username and access_token for authentication.")
@@ -1262,7 +1275,8 @@ def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool 
     if not cmd:
         raise ValueError("cmd must be a non-empty string")
 
-    log.info("Executing command: %s", cmd)
+    secrets = _secrets(infdb)
+    log.info("Executing command: %s", redact_command(cmd, secrets))
     process = subprocess.Popen(
         cmd,
         shell=is_shell_interpreted,  # nosec B602
@@ -1273,7 +1287,7 @@ def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool 
     )
     if process.stdout:
         for line in process.stdout:
-            log.info(line.rstrip())
+            log.info(redact(line.rstrip(), secrets))
     return_code = process.wait()
     if return_code == 0:
         log.info("Command completed successfully.")

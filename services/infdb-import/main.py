@@ -2,7 +2,7 @@ import multiprocessing as mp
 import sys
 from typing import Callable, List
 
-from pyinfdb import InfDB
+from pyinfdb import InfDB, mask_db_params
 from pyinfdb.db_compatibility import verify_server_stack
 
 from src import (
@@ -76,8 +76,7 @@ def _run_import(infdb: InfDB, log) -> None:
     #     package.load(infdb)
 
     # Check whether the database is available before continuing.
-    safe_db_params = {k: ("***" if k == "password" else v) for k, v in (infdb.get_db_parameters_dict() or {}).items()}
-    log.info("Database parameters: %s", safe_db_params)
+    log.info("Database parameters: %s", mask_db_params(infdb.get_db_parameters_dict() or {}))
     log.info("Checking database availability...")
     try:
         with infdb.connect() as db:

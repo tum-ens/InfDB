@@ -79,6 +79,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of appending all layers after the first. Tables of sources that were switched off are no longer removed automatically.
 - Exit codes: `tools/tools.sh` and `tools/tools.py` now exit non-zero when a tool container or AGS fails.
 
+### Security
+- Logs no longer contain the database password or the WebDAV token: the import service masks them in the
+  "Database parameters" line, in executed commands (`citydb -p`, psql URIs, ogr2ogr `PG:` strings) and in their
+  output; pyinfdb masks them in `InfdbClient` messages and `str(client)`. New helpers `pyinfdb.mask_db_params` and
+  `pyinfdb.redact`.
+- Database passwords with special characters (`@ : / #`) work: the psql URI is percent-encoded and pyinfdb builds
+  its SQLAlchemy URL with `URL.create` (driver stays `postgresql+psycopg2`).
+
 ## [4.1.4] - 2026-06-09
 
 - Release archived on Zenodo: https://doi.org/10.5281/zenodo.20609117

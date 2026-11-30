@@ -11,11 +11,12 @@ from psycopg2 import OperationalError
 
 from .config import InfdbConfig
 from .provider_resolver import resolve_providers
+from .redaction import mask_db_params
 
 # ============================== Constants ==============================
 # Pin the driver explicitly: SQLAlchemy 2.x may otherwise select psycopg3,
 # while InfDB's COPY helpers use the psycopg2 cursor API.
-DB_URL_TEMPLATE: str = "postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
+DB_DRIVER: str = "postgresql+psycopg2"
 
 
 # ============================== Types ==================================
@@ -23,11 +24,6 @@ DB_URL_TEMPLATE: str = "postgresql+psycopg2://{user}:{password}@{host}:{port}/{d
 Row = Tuple[Any, ...]
 ParamsTuple = Optional[Tuple[Any, ...]]
 DBParams = Dict[str, Any]
-
-
-def _redact_db_params(params: DBParams) -> DBParams:
-    """Return a shallow copy of DB connection parameters with password redacted."""
-    return {k: ("***" if k == "password" else v) for k, v in params.items()}
 
 
 class InfdbClient:
@@ -46,7 +42,6 @@ class InfdbClient:
         """
         self.log = log
         self.db_params: DBParams = infdb_config.get_db_parameters()
-        safe_params = _redact_db_params(self.db_params)
         try:
             self.conn = psycopg2.connect(
                 host=self.db_params.get("host"),
@@ -60,10 +55,10 @@ class InfdbClient:
         except OperationalError as err:
             self.log.warning(
                 "Connecting to %s was not successful. Ensure SSH/port mapping is established.",
-                safe_params,
+                mask_db_params(self.db_params),
             )
             raise err
-        self.log.debug("InfdbClient connected to %s", safe_params)
+        self.log.debug("InfdbClient connected to %s", mask_db_params(self.db_params))
 
     # -------------------------- Context Manager --------------------------
 
@@ -94,7 +89,7 @@ class InfdbClient:
 
     def __str__(self) -> str:  # pragma: no cover - human-readable aid
         """Returns a human-readable description of the client."""
-        return f"InfdbClient connected to {self.db_params}"
+        return f"InfdbClient connected to {mask_db_params(self.db_params)}"
 
     @staticmethod
     def _quote_identifier(identifier: str) -> str:
@@ -382,12 +377,14 @@ class InfdbClient:
         Returns:
             A SQLAlchemy Engine connected to the configured database.
         """
-        db_url = DB_URL_TEMPLATE.format(
-            user=self.db_params.get("user"),
+        # URL.create escapes special characters in user and password (@, :, /, #).
+        db_url = sqlalchemy.URL.create(
+            DB_DRIVER,
+            username=self.db_params.get("user"),
             password=self.db_params.get("password"),
             host=self.db_params.get("host"),
             port=self.db_params.get("exposed_port"),
-            db=self.db_params.get("db"),
+            database=self.db_params.get("db"),
         )
         return sqlalchemy.create_engine(db_url)
 
