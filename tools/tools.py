@@ -42,7 +42,7 @@ from pyinfdb import InfDB
 def parse_state_prefix(value):
     """Validate and normalize a German federal-state AGS prefix."""
     prefix = value.strip()
-    if len(prefix) != 2 or not prefix.isdigit() or not 1 <= int(prefix) <= 16:
+    if len(prefix) != 2 or not (prefix.isascii() and prefix.isdigit()) or not 1 <= int(prefix) <= 16:
         raise argparse.ArgumentTypeError("state must be a two-digit German federal-state AGS prefix from 01 to 16")
     return prefix
 
@@ -172,6 +172,38 @@ if __name__ == "__main__":
     # Parse command-line arguments
     args = parse_arguments()
 
+    # Determine the command to run based on command-line arguments
+    if args.profile:
+        command = ("-p", args.profile)
+    elif args.tool:
+        command = ("-t", args.tool)
+    else:
+        log.error("Either profile or tool must be specified")
+        sys.exit(1)
+
+    # Get AGS list from --ags-list option or database before terminating connections or cleaning schemas
+    if args.ags_list:
+        available_ags = [item.strip() for item in args.ags_list.split(",") if item.strip()]
+    else:
+        # Fetch available AGS list from infDB
+        sql = """SELECT *
+                    FROM opendata.scope
+                    ORDER BY ags;
+                """
+        with infdb.connect() as db:
+            ags_list = db.get_pandas(sql)
+        available_ags = ags_list["ags"].tolist()
+
+    todo_ags = filter_ags_by_state(available_ags, args.state_prefix)
+    if args.state_prefix:
+        log.info(f"Filtering scope to state AGS prefix: {args.state_prefix}")
+    if not todo_ags:
+        log.error("No AGS matched the requested selection.")
+        sys.exit(1)
+    log.info(f"Total AGS to process: {len(todo_ags)}")
+    if len(todo_ags) < 20:
+        log.info(f"AGS to process: {', '.join(todo_ags)}")
+
     # Terminate other connections and rollback any open transactions to avoid deadlocks
     log.info("Terminating other connections to avoid deadlocks...")
     with infdb.connect() as db:
@@ -190,37 +222,6 @@ if __name__ == "__main__":
             db.execute_query("DROP SCHEMA IF EXISTS buildings_to_street CASCADE;")
             db.execute_query("DROP SCHEMA IF EXISTS linear_heat_density CASCADE;")
             db.execute_query("DROP SCHEMA IF EXISTS ro_heat CASCADE;")
-
-    # Determine the command to run based on command-line arguments
-    if args.profile:
-        command = ("-p", args.profile)
-    elif args.tool:
-        command = ("-t", args.tool)
-    else:
-        log.error("Either profile or tool must be specified")
-        sys.exit(1)
-
-    # Get AGS list from --ags-list option or database
-    if args.ags_list:
-        available_ags = [item.strip() for item in args.ags_list.split(",") if item.strip()]
-    else:
-        # Fetch available AGS list from infDB
-        sql = """SELECT *
-                    FROM opendata.scope
-                    ORDER BY ags;
-                """
-        ags_list = infdb.connect().get_pandas(sql)
-        available_ags = ags_list["ags"].tolist()
-
-    todo_ags = filter_ags_by_state(available_ags, args.state_prefix)
-    if args.state_prefix:
-        log.info(f"Filtering scope to state AGS prefix: {args.state_prefix}")
-    if not todo_ags:
-        log.error("No AGS matched the requested selection.")
-        sys.exit(1)
-    log.info(f"Total AGS to process: {len(todo_ags)}")
-    if len(todo_ags) < 20:
-        log.info(f"AGS to process: {', '.join(todo_ags)}")
 
     # Setup signal handler for graceful shutdown
     signal.signal(signal.SIGINT, signal_handler)
