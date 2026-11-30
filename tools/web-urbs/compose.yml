@@ -1,0 +1,18 @@
+services:
+    web-urbs:
+        profiles: [ "web-urbs" ]
+        image: infdb/web-urbs:latest
+        build:
+            context: .
+            dockerfile: Dockerfile
+        volumes:
+            - ./configs:/workspaces/web-urbs/configs
+            - ./data:/workspaces/web-urbs/data
+            - ./:/workspaces/web-urbs
+            - ../../src/infdb_package:/workspaces/infdb_package
+        extra_hosts:
+            - "host.docker.internal:host-gateway"
+        env_file:
+            - ../../.env
+        environment:
+            - AGS=${AGS:-}

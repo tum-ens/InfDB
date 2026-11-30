@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using this metadata."
+authors:
+  - family-names: "Buchenberg"
+    given-names: "Patrick"
+    alias: "@pbuchenberg"
+    affiliation: "Technical University of Munich"
+    orcid: "https://orcid.org/0000-0001-7683-8422"
+title: "web-urbs"
+type: software
+license: Apache-2.0
+version: 0.2.0
+date-released: 2025-05-13
+url: "https://gitlab.lrz.de/tum-ens/infdb"
