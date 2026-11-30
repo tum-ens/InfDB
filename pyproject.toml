@@ -91,5 +91,5 @@ extend-exclude = [
 mypy_path = ["src/infdb_package"]
 
 [[tool.mypy.overrides]]
-module = ["bs4.*"]
+module = ["bs4.*", "geopandas.*"]
 ignore_missing_imports = true

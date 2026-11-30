@@ -239,18 +239,24 @@ type-check:
     - source .venv/bin/activate
     - mypy src
     - mypy tests
+    - mypy scripts
     - mypy services/infdb-api/fastapi
     - mypy services/infdb-api/postgrest
     - mypy services/infdb-api/pygeoapi
     - mypy tools/infdb-basedata-buildings
     - mypy tools/infdb-basedata-ways
-    #- mypy tools/infdb-import
-    #- mypy tools/infdb-metadata
-    #- mypy tools/buildings-to-street
-    # - mypy tools/kwp
     - mypy tools/ro-heat
     - mypy tools/linear-heat-density
-    #- mypy tools/sunpot
+    - mypy tools/synthetic-building-import
+    - mypy tools/web-urbs
+    # main.py imports src.<module> from a src folder without __init__.py; check it from the tool's own base.
+    - MYPYPATH=tools/infdb-metadata mypy --explicit-package-bases tools/infdb-metadata
+    - MYPYPATH=tools/buildings-to-street mypy --explicit-package-bases tools/buildings-to-street
+    - MYPYPATH=tools/_framework mypy --explicit-package-bases tools/_framework
+    - mypy tools/pylovo-generation/main.py  # the pylovo submodule is a separate project
+    - mypy tools/tools.py
+    # Not checked yet: services/infdb-import (own uv.lock; 68 errors), tools/sunpot (imports src.core of the
+    # SunPot image and tools.sunpot from the repository root).
 
 # Security checks block the pipeline.
 # B608: SQL strings in Python is used a lot, ideally should be refactored: https://bandit.readthedocs.io/en/latest/plugins/b608_hardcoded_sql_expressions.html

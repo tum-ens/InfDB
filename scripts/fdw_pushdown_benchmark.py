@@ -229,11 +229,11 @@ def _schema_targets_from_config(
     fdw_cfg: dict, preferred_relations: list[str] | None = None
 ) -> list[tuple[str, str | None, str | None]]:
     if preferred_relations:
-        targets = []
+        preferred_targets: list[tuple[str, str | None, str | None]] = []
         for preferred_relation in preferred_relations:
             schema, relation = _parse_relation_name(preferred_relation)
-            targets.append((schema, relation, schema))
-        return targets
+            preferred_targets.append((schema, relation, schema))
+        return preferred_targets
 
     schema_entries = (
         fdw_cfg.get("schemas") if isinstance(fdw_cfg, dict) and isinstance(fdw_cfg.get("schemas"), list) else []

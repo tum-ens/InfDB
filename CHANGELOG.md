@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - CI: the test job starts a disposable PostGIS container and runs the PostGIS SQL tests; with
   `INFDB_REQUIRE_DB_TESTS=1` pytest fails instead of skipping them when `INFDB_TEST_POSTGIS_DSN` is missing.
+- CI: type-check also covers `scripts`, `tools/infdb-metadata`, `tools/buildings-to-street`, the tool template
+  `tools/_framework`, `tools/pylovo-generation`, `tools/synthetic-building-import`, `tools/web-urbs`, and
+  `tools/tools.py`; `services/infdb-import` (68 errors, own environment) and `tools/sunpot` remain unchecked (#72).
 - `linear-heat-density`: the result column is now `linear_heat_density_residential`, since the default heat demand
   input only covers residential demand. Existing tables are migrated on initialization; `linear_heat_density` stays
   readable as a read-only generated column and in the rounded view (#138).

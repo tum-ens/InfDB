@@ -6,6 +6,7 @@ import math
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 from psycopg2 import sql
 from psycopg2.extensions import connection
@@ -18,7 +19,8 @@ def resolve_regions(database: connection, patterns: tuple[str, ...]) -> list[str
     """Resolve scope using the same BKG municipality table as the source importer."""
     with database.cursor() as cursor:
         cursor.execute("SELECT to_regclass('opendata.bkg_vg5000_gem'), to_regclass('opendata.building_view')")
-        if not all(cursor.fetchone()):
+        regclasses = cursor.fetchone()
+        if not regclasses or not all(regclasses):
             raise ValueError("Import BKG boundaries and LoD2 building tables before synthetic predictions")
         cursor.execute(
             "SELECT DISTINCT ags FROM opendata.bkg_vg5000_gem WHERE ags LIKE ANY(%s) ORDER BY ags", (list(patterns),)
@@ -26,7 +28,8 @@ def resolve_regions(database: connection, patterns: tuple[str, ...]) -> list[str
         regions = [row[0] for row in cursor.fetchall()]
         for pattern in patterns:
             cursor.execute("SELECT EXISTS(SELECT 1 FROM opendata.bkg_vg5000_gem WHERE ags LIKE %s)", (pattern,))
-            if not cursor.fetchone()[0]:
+            exists_row = cursor.fetchone()
+            if not exists_row or not exists_row[0]:
                 raise ValueError(f"No municipality matches scope {pattern}")
         if not regions:
             raise ValueError("No municipalities selected")
@@ -115,7 +118,7 @@ def stage_predictions(
     database: connection, geopackage: Path, settings: Settings, regions: list[str], dataset_id: int
 ) -> dict:
     """Stage validated matches and return coverage, leaving final tables untouched."""
-    report = {ags: {"eligible": 0, "matched": 0, "unmatched_ids": []} for ags in regions}
+    report: dict[str, dict[str, Any]] = {ags: {"eligible": 0, "matched": 0, "unmatched_ids": []} for ags in regions}
     quoted_layer = '"' + settings.layer.replace('"', '""') + '"'
     with (
         closing(sqlite3.connect(f"{geopackage.resolve().as_uri()}?mode=ro", uri=True)) as source,
@@ -197,7 +200,10 @@ def import_dataset(database: connection, geopackage: Path, provenance: dict, set
             DO UPDATE SET gpkg_sha256=EXCLUDED.gpkg_sha256 RETURNING id""").format(identifier),
             tuple(provenance[key] for key in ("base_url", "record_id", "mode", "filename", "checksum", "gpkg_sha256")),
         )
-        dataset_id = cursor.fetchone()[0]
+        dataset_row = cursor.fetchone()
+        if dataset_row is None:
+            raise RuntimeError("Failed to record synthetic dataset version")
+        dataset_id = dataset_row[0]
     report = stage_predictions(database, geopackage, settings, regions, dataset_id)
     with database.cursor() as cursor:
         cursor.execute(

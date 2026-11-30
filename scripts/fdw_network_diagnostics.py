@@ -67,7 +67,9 @@ def main() -> None:
     print(f"Client: {platform.platform()}")
     print(f"Target: {args.host}:{args.port}/{args.database}")
     try:
-        addresses = sorted({item[4][0] for item in socket.getaddrinfo(args.host, args.port, type=socket.SOCK_STREAM)})
+        addresses = sorted(
+            {str(item[4][0]) for item in socket.getaddrinfo(args.host, args.port, type=socket.SOCK_STREAM)}
+        )
         print("Resolved addresses:", ", ".join(addresses))
         handshakes = [timed_connect(args.host, args.port, args.timeout) for _ in range(args.runs)]
         print(

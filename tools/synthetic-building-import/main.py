@@ -5,6 +5,7 @@ import json
 import logging
 import sys
 from datetime import datetime, timezone
+from typing import Any
 
 import psycopg2
 from src.importer import import_dataset, resolve_regions
@@ -16,7 +17,8 @@ def main() -> None:
     """Run the import and persist its report only after a successful commit."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
     settings = Settings.from_env()
-    with psycopg2.connect(**settings.database, connect_timeout=15) as database:
+    connect_params: dict[str, Any] = {**settings.database, "connect_timeout": 15}
+    with psycopg2.connect(**connect_params) as database:
         # Fail before downloading when source data or scope is unavailable.
         regions = resolve_regions(database, settings.patterns)
         database.commit()
