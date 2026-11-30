@@ -7,6 +7,7 @@
 --               logs to public.changelog
 -- Repeatable: rerun after changing .env or after the first import creates public.changelog.
 \set QUIET on
+\set fdw_schemas ''
 \getenv fdw_user SERVICES_POSTGRES_FDW_USER
 \getenv fdw_password SERVICES_POSTGRES_FDW_PASSWORD
 \getenv fdw_schemas SERVICES_POSTGRES_FDW_SCHEMAS
