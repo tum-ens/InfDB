@@ -28,8 +28,7 @@ dependencies = [
     "psycopg2-binary",
     "PyYAML",
     "dotenv",
-    # GeoAlchemy2 0.17 and the existing psycopg2 client require the 2.0 API/driver defaults.
-    "SQLAlchemy>=2.0,<2.1",
+    "SQLAlchemy",
     "geopandas",
 ]
 

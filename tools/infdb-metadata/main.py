@@ -4,14 +4,16 @@ Handles InfDB initialization, database connection, logging, and demo execution.
 """
 
 # Import packages
+import sys
+
 import src.infdb_metadata as infdb_metadata
 from pyinfdb import InfDB
 
 
-def main():
+def main() -> int:
     """
     Initializes InfDB handler, sets up logging, connects to the database,
-    and runs the demo function. Handles exceptions and logs errors.
+    and runs the metadata export. Returns its exit code; handles exceptions and logs errors.
     """
 
     # Initialize InfDB handler
@@ -26,8 +28,11 @@ def main():
         # ===========================================================
         log.info("Running python code ...")
         client = infdb.connect()
-        infdb_metadata.run_with_infdb(client, infdb.logger)
+        return_code = infdb_metadata.run_with_infdb(client, infdb.logger)
+        if return_code != 0:
+            log.error(f"Metadata export failed with exit code {return_code}")
         infdb.stop_logger()
+        return return_code
 
     except Exception as e:
         log.error(f"Something went wrong: {str(e)}")
@@ -37,4 +42,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

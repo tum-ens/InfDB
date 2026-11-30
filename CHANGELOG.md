@@ -7,19 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Default import config (`configs/config-infdb-import.yml.template`):** Set `dwd` to `status: not-active` by default because it requires project credentials; public demo imports work out of the box and users with credentials can re-enable `dwd`.
+- **CI quality gates are now blocking:** Removed `allow_failure: true` from `pre-commit-hook`, `lint`, `type-check`,
+  and `security`, replaced `safety scan` (which required an interactive account login in CI) with `pip-audit` across
+  both `uv.lock` and `services/infdb-import/uv.lock`, dropped the unused `wetterdienst==0.87.0` pin in
+  `services/infdb-import`, upgraded transitive packages past known advisories, and hardened `lod2._is_valid_xml`
+  (explicitly disabling external entities to resolve Bandit B317).
+- **Breaking (existing DB volumes):** Upgraded `infdb-db` from PostgreSQL 17 / 3DCityDB 5.1.0 to **PostgreSQL 18**
+  (`timescale/timescaledb-ha:pg18` pinned by multi-arch OCI digest, `postgresql-18-pgrouting`) and **3DCityDB 5.1.4**, and aligned
+  `services/infdb-import` and `tools/infdb-basedata-buildings` to `postgresql-client-18`. Added a fail-fast
+  `PG_VERSION` entrypoint guard (`services/infdb-db/infdb-entrypoint.sh`), programmatic compatibility checks
+  (`pyinfdb.db_compatibility`), and PostgreSQL 17 → 18 migration instructions in
+  `docs/mkdocs/docs/usage/services/infdb-db.md`. Existing PostgreSQL 17 volumes cannot be booted directly: set a
+  new `BASE_NAME` in `.env` to keep the PG17 volume untouched as a rollback while initializing a fresh empty PG18
+  database, then restore or re-import your data before removing the old volume.
+
 ### Added
-- Public, token-free Zenodo downloading and a fresh Neuburg-only setup guide.
+- Optional Zenodo synthetic building probability importer (`tools/synthetic-building-import`) with municipality scope,
+  verified caching, transactional region updates, coverage reports, and public token-free downloads (`infdb.sh import --synthetic` / `--synthetic-only`).
 - Optional synthetic construction-period assignment in `infdb-basedata-buildings`, using
-  imported age probabilities with reproducible sampling, census fallback, and run provenance.
-- Optional Zenodo synthetic building probability importer with municipality scope, verified caching,
-  transactional region updates, coverage reports, and anonymous published-record downloads.
+  imported age probabilities with reproducible sampling, census fallback, and run provenance (default remains `census`).
+- Nightly per-commit README Quick Start + Linear Heat Density Demo CI (`readme-demo-e2e`, `tests/ci/readme_demo_e2e.sh`) and GitLab API dispatcher (`nightly-readme-demo-dispatch`, `tests/ci/nightly_readme_dispatch.py`): automatically tests `develop`, `main`, open non-draft MRs, and recently updated draft MRs once per unique untested commit SHA (serialized with `readme-install-e2e` via `resource_group: infdb-docker-e2e`, with SQL plausibility invariants on `basedata`, `ro_heat`, and `linear_heat_density`), plus CI DAG (`needs: [setup]`), `interruptible: true`, docs-only E2E skip, and default-branch-only `pages` deploy.
+- `SERVICES_BIND_IP` in `.env.template` and all service Compose files so published ports can bind to a specific interface (e.g. `127.0.0.1`) instead of all interfaces (#101).
+- Blocking CI end-to-end job (`readme-install-e2e`, `tests/ci/readme_install_e2e.sh`) that builds commit-specific
+  PostgreSQL 18 `infdb-db` and `infdb-import` images, verifies a fresh README install (`infdb.sh start`), runs live
+  PostgreSQL 18 / 3DCityDB 5.1.4 integration tests and the PG17 upgrade guard, imports multiple data packages against an
+  already-running DB (`bkg`, `tabula`, `openmeteo` TimescaleDB hypertable), verifies shared `IMPORT_DATA_VOLUME` survival
+  when another installation runs `infdb.sh remove db`, and verifies cold-start `infdb.sh import` against a stopped DB.
 - `SECURITY.md` with private vulnerability reporting instructions
 - `CHANGELOG.md` (this file)
 - JOSS paper citation in `README.md`, `CITATION.cff` (`preferred-citation`), and the documentation
+- `uv.lock` is committed for the root project (CI, tests) and `services/infdb-import`, so fresh installs and CI
+  resolve the same dependency versions. CI runs `uv sync --locked` and fails when the lock file is out of date.
 
 ### Fixed
-- Ignore macOS metadata entries when extracting the prediction GeoPackage from a ZIP.
-- Keep the shared database client on SQLAlchemy 2.0 for psycopg2 and bundled GeoAlchemy2 compatibility.
+- `linear-heat-density`: rerunning an AGS replaces its rows in a single transaction so vanished street segments do not remain, and parallel AGS workers serialize output table creation via `pg_advisory_xact_lock` (`tests/unit/test_lhd_rerun_and_init.py`).
+- `ro-heat`: added unit test coverage for TABULA kJ-to-J conversion (#179, `tests/unit/test_ro_heat_tabula_units.py`).
+- Leftovers of the package rename to `pyinfdb` (#121): `pgrstwatch` and `pygeowatch` require `pyinfdb`, the demo notebook imports `pyinfdb` (stored without outputs), and `gen_api_docs.py` reads `pyinfdb/` (`tests/unit/test_pyinfdb_name.py`).
+- `tools/infdb-metadata`: fixed table-metadata tuple unpacking, `run()` logger handling, non-zero exit on export failure, IRI `None` fallback, password masking in connection logs, and pointed the tracked `.env` at the local InfDB stack (`tests/unit/test_infdb_metadata.py`).
+- Sunpot core (`#19`): mounts the tracked `tools/sunpot/sunpotConfig.xml` read-only and propagates core run failures instead of reporting success (`tests/unit/test_sunpot_compose.py`).
+- Repo hygiene & docs: removed the case-colliding duplicate `logo_InfDB_text.png` (macOS/Windows checkout collision), restored the start-page logo, stripped local Zotero file paths from `joss/paper.bib`, replaced an internal IP in setup docs with RFC 5737 documentation addresses, and aligned documented service ports / PyGeoAPI base URL with `.env.template` (`tests/unit/test_repo_hygiene.py`, `tests/unit/test_env_docs.py`).
+- `pre-commit`: replaced the custom Python UTF-8 encoding hook with `ruff`'s `E902` check (#75, `tests/unit/test_utf8_hook.py`).
+- Sunpot credentials: stopped tracking `tools/sunpot/.env` and `tools/sunpot/config-sunpot.yml` (replaced by
+  `tools/sunpot/config-sunpot.yml.template`, `.gitignore` rules, compose defaults, and a unit test preventing tracked
+  GitLab tokens or local credential files).
+- Shared import volume & `infdb.sh import` flow: declared `infdb-import-data` as an `external: true` volume named via
+  `IMPORT_DATA_VOLUME` (default `infdb-import-data`), created idempotently on demand by `infdb.sh start` and
+  `infdb.sh import`, so fresh installations work without a pre-existing volume while `infdb.sh remove` on one
+  installation cannot delete the shared download cache of others. Versioned default service image tags to
+  `infdb/db:pg18` and `infdb/infdb-import:pg18` (overridable via `INFDB_DB_IMAGE`/`INFDB_IMPORT_IMAGE`) so upgrades
+  automatically build PG18 images instead of reusing cached PG17 `:latest` images. Updated `infdb.sh import` to
+  start/wait for background services (`--pull missing --no-recreate --wait`) with a quoted TCP healthcheck
+  (`pg_isready -h 127.0.0.1`), run only `infdb-import` in the foreground with `--exit-code-from infdb-import`,
+  redact DB passwords in `InfdbClient` and `services/infdb-import/main.py` logs, and propagate failures in `main.py`,
+  `bkg.py`, `openmeteo.py`, and `create_building_tables`.
+- Fresh installs: pin SQLAlchemy `<2.1` and use the explicit `postgresql+psycopg2` driver.
+  SQLAlchemy 2.1 defaults to psycopg (v3) and breaks `pandas.to_sql` in the bkg, osm, tabula and openmeteo loaders.
+- PLZ import: the ArcGIS layer 0 download (`plz-5stellig`) was retired; the loader now uses layer 4
+  (`PLZ_Gemeinde_Kreis`) and renames `postal_code` to `plz`. Layer 4 has no `einwohner`, `qkm` or `note`;
+  these columns stay in `opendata.postcodes_germany` but are empty. Existing installations keep their own
+  `configs/config-infdb-import.yml`: copy `url`, `filename` and `layer` of the `plz` source from the template.
+- PLZ download: keeps the file only if it looks like a complete GeoJSON FeatureCollection (start and end are checked). ArcGIS Hub answers with a
+  "Pending" status while it regenerates the export; that response was cached as the data file.
+- Synthetic building import: ignore macOS metadata entries when extracting the prediction GeoPackage from a ZIP.
 
 ## [4.1.4] - 2026-06-09
 

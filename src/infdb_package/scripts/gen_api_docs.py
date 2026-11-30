@@ -2,7 +2,7 @@ from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 
-PKG_DIR = ROOT_DIR / "infdb"
+PKG_DIR = ROOT_DIR / "pyinfdb"
 DOCS_DIR = ROOT_DIR / "docs"
 DOCS_API_DIR = DOCS_DIR / "api"
 
@@ -34,7 +34,7 @@ def main() -> None:
             continue
 
         out_path = DOCS_API_DIR / rel.with_suffix(".md")
-        mod = ".".join(("infdb",) + tuple(rel.with_suffix("").parts))
+        mod = ".".join(("pyinfdb",) + tuple(rel.with_suffix("").parts))
         title = rel.stem.replace("_", " ").title()
 
         write(out_path, f"# {title}\n\n::: {mod}\n")
