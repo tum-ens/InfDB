@@ -41,6 +41,15 @@ def test_compose_includes_tracked_web_urbs_compose() -> None:
     svc = web_urbs_compose["services"]["web-urbs"]
     assert "profiles" in svc
     assert "depends_on" not in svc
+    env = svc["environment"]
+    env_keys = {item.split("=", 1)[0] for item in env} if isinstance(env, list) else set(env)
+    assert {
+        "SERVICES_POSTGRES_HOST",
+        "SERVICES_POSTGRES_EXPOSED_PORT",
+        "SERVICES_POSTGRES_DB",
+        "SERVICES_POSTGRES_USER",
+        "SERVICES_POSTGRES_PASSWORD",
+    } <= env_keys
 
 
 def test_no_junk_or_hardcoded_demo_files_present() -> None:

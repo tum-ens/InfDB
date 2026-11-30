@@ -91,3 +91,11 @@ def test_index_names_are_unique_per_index():
     ]
 
     assert len(index_names) == len(set(index_names))
+
+
+def test_prepare_linear_benchmark_inputs_references_existing_census_module():
+    source = (Path(__file__).parents[2] / "services" / "infdb-import" / "prepare_linear_benchmark_inputs.py").read_text()
+    assert "census2022_2011" in source
+    assert "census2022," not in source
+    assert "census2022.load" not in source
+    assert (Path(__file__).parents[2] / "services" / "infdb-import" / "src" / "census2022_2011.py").is_file()

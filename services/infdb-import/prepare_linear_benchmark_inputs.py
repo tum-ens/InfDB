@@ -12,7 +12,7 @@ import os
 
 from pyinfdb import InfDB
 
-from src import basemap, bkg, census2022, import_revision, openmeteo, plz, tabula, utils
+from src import basemap, bkg, census2022_2011, import_revision, openmeteo, plz, tabula, utils
 
 AGS = "09185149"
 REQUIRED_CENSUS_TABLES = {
@@ -62,7 +62,7 @@ def main() -> int:
         loaders = {
             "bkg": bkg.load,
             "basemap": basemap.load,
-            "census": census2022.load,
+            "census": census2022_2011.load,
             "plz": plz.load,
             "tabula": tabula.load,
             "openmeteo": openmeteo.load,

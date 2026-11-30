@@ -31,6 +31,10 @@ def _quote_identifier(identifier: str) -> str:
     return '"' + str(identifier).replace('"', '""') + '"'
 
 
+def _quote_literal(value: object) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def _parse_relation_name(value: str) -> Tuple[str, str]:
     if "." not in value:
         raise ValueError("Relation must be schema-qualified, e.g. basedata.buildings")
@@ -105,14 +109,19 @@ def _find_spatial_table(
 def _ensure_fdw_server(
     db, server_name: str, host: str, port: int, dbname: str, username: str, password: str, enable_pushdown: bool
 ) -> bool:
+    quoted_server = _quote_identifier(server_name)
     db.execute_query(
-        f"CREATE SERVER IF NOT EXISTS {server_name} FOREIGN DATA WRAPPER postgres_fdw "
-        f"OPTIONS (host '{host}', port '{port}', dbname '{dbname}');"
+        f"CREATE SERVER IF NOT EXISTS {quoted_server} FOREIGN DATA WRAPPER postgres_fdw "
+        f"OPTIONS (host {_quote_literal(host)}, port {_quote_literal(port)}, dbname {_quote_literal(dbname)});"
     )
-    db.execute_query(
-        f"CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER SERVER {server_name} "
-        f"OPTIONS (user '{username}', password '{password}');"
+    mapping_sql = (
+        f"CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER SERVER {quoted_server} "
+        f"OPTIONS (user {_quote_literal(username)}, password {_quote_literal(password)});"
     )
+    try:
+        db.execute_query(mapping_sql, log_query=False)
+    except TypeError:
+        db.execute_query(mapping_sql)
     if enable_pushdown:
         try:
             rows = db.execute_query(
@@ -131,7 +140,7 @@ def _ensure_fdw_server(
                             print(f"✓ FDW server '{server_name}' already has PostGIS pushdown enabled.")
                             return True
             operation = "SET" if extensions_option_exists else "ADD"
-            db.execute_query(f"ALTER SERVER {server_name} OPTIONS ({operation} extensions 'postgis');")
+            db.execute_query(f"ALTER SERVER {quoted_server} OPTIONS ({operation} extensions 'postgis');")
             print(f"✓ {operation.title()} PostGIS pushdown option for FDW server '{server_name}'")
             return True
         except Exception as exc:
