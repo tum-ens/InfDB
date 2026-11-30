@@ -89,9 +89,9 @@ if [[ -n "$PINNED_SIMULATION_YEAR" ]]; then export INFDB_SIMULATION_YEAR="$PINNE
 if [[ -n "$PINNED_PIPELINE_VERSION" ]]; then export INFDB_PIPELINE_VERSION="$PINNED_PIPELINE_VERSION"; fi
 
 usage() {
-    echo "Usage: $0 (-p <profile> | -t <tool>)"
-    echo "  -p <profile>  Run profile (e.g., linear) AGS"
-    echo "  -t <tool>     Run tool (e.g., ro-heat) AGS"
+    echo "Usage: $0 (-p <profile> | -t <tool>) <ags>"
+    echo "  -p <profile> <ags>  Run a profile (e.g., linear) for one AGS"
+    echo "  -t <tool> <ags>     Run a single tool (e.g., ro-heat) for one AGS"
     exit 1
 }
 
@@ -100,10 +100,9 @@ if [[ $# -ne 3 ]]; then
     usage
 fi
 
-# Extract NAME and additional parameters
+# Extract NAME and AGS
 NAME="$2"
 AGS="$3"
-OPTIONS="$4"
 
 # Use the shared infdb network for all tool runs
 export INFDB_NETWORK="${INFDB_NETWORK:-infdb-${BASE_NAME}_network}"
@@ -134,7 +133,7 @@ case "$1" in
         echo "Running tool: $NAME"
 
         # Start the specified tool without dependencies
-        docker compose -f "$(dirname "$0")/compose.yml" -p "$PROJECT" up --no-deps --remove-orphans --exit-code-from "$NAME" $OPTIONS "$NAME"
+        docker compose -f "$(dirname "$0")/compose.yml" -p "$PROJECT" up --no-deps --remove-orphans --exit-code-from "$NAME" "$NAME"
         UP_STATUS=$?
 
         # Stop and remove containers, networks, images, and volumes created by up

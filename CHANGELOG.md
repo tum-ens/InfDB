@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolve the same dependency versions. CI runs `uv sync --locked` and fails when the lock file is out of date.
 
 ### Fixed
+- `tools/tools.sh` usage now shows the required AGS argument, propagates `docker compose up` exit codes (`--abort-on-container-failure` / `--exit-code-from`), and drops the unused fourth `OPTIONS` argument (it could never be set because the script requires exactly three arguments).
 - `tools/tools.py` exits with code 130 instead of 0 when cancelled with Ctrl+C, so scripts and CI no longer treat a
   cancelled run as successful (#181).
 - `linear-heat-density`: rerunning an AGS replaces its rows in a single transaction so vanished street segments do not remain, and parallel AGS workers serialize output table creation via `pg_advisory_xact_lock` (`tests/unit/test_lhd_rerun_and_init.py`).
