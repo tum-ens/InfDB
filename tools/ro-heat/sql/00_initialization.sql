@@ -11,8 +11,9 @@
 --   - Other workers wait briefly then proceed
 --   - All workers verify critical resources exist before continuing
 --
--- Only the tables required by the configured method are created, so an unused
--- method's output table never exists as an empty table.
+-- annual_heating_demand (heating energy in kWh, peak power in W) is the common
+-- result of all methods and is read by linear-heat-density (#172). EnTiSe
+-- methods additionally keep their native Wh/W summary in entise_summary.
 -- ============================================================
 
 DO $$
@@ -41,11 +42,11 @@ BEGIN
         -- ============================================================
 
         -- Idempotency check: only create shared resources if missing
-        IF NOT EXISTS (
-            SELECT 1 FROM pg_tables
-            WHERE schemaname = '{output_schema}'
-              AND tablename = sentinel
-        ) THEN
+        -- (an older EnTiSe schema may lack annual_heating_demand, a schema first used by EnTiSe the debug view)
+        IF to_regclass(format('%I.%I', '{output_schema}', sentinel)) IS NULL
+            OR to_regclass('{output_schema}.annual_heating_demand') IS NULL
+            OR ('{method}' = '1R0C_internal' AND to_regclass('{output_schema}.debug_demand') IS NULL)
+        THEN
             CREATE SCHEMA IF NOT EXISTS {output_schema};
 
             -- Simulated refurbishment state per building
@@ -74,16 +75,16 @@ BEGIN
                 changelog_id      BIGINT REFERENCES public.changelog(id) ON DELETE SET NULL
             );
 
-            IF '{method}' = '1R0C_internal' THEN
-                -- Annual heating demand
-                CREATE TABLE IF NOT EXISTS {output_schema}.annual_heating_demand
-                (
-                    building_objectid text PRIMARY KEY,
-                    "heating:demand[kWh]" double precision,
-                    pmax double precision,
-                    changelog_id      BIGINT REFERENCES public.changelog(id) ON DELETE SET NULL
-                );
+            -- Annual heating demand of all methods
+            CREATE TABLE IF NOT EXISTS {output_schema}.annual_heating_demand
+            (
+                building_objectid text PRIMARY KEY,
+                "heating:demand[kWh]" double precision,
+                pmax double precision,
+                changelog_id      BIGINT REFERENCES public.changelog(id) ON DELETE SET NULL
+            );
 
+            IF '{method}' = '1R0C_internal' THEN
                 -- Heat demand joined with building attributes for inspection
                 CREATE OR REPLACE VIEW {output_schema}.debug_demand AS
                 SELECT
@@ -137,12 +138,10 @@ BEGIN
     -- ================================================================
     -- STEP 2: Verify resources exist (safety check for all workers)
     -- ================================================================
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_tables
-        WHERE schemaname = '{output_schema}'
-          AND tablename = sentinel
-    ) THEN
-        RAISE EXCEPTION '[Init] FATAL ERROR: {output_schema}.% does not exist after initialization. Check logs for errors.', sentinel;
+    IF to_regclass(format('%I.%I', '{output_schema}', sentinel)) IS NULL
+        OR to_regclass('{output_schema}.annual_heating_demand') IS NULL
+    THEN
+        RAISE EXCEPTION '[Init] FATAL ERROR: {output_schema}.% or annual_heating_demand does not exist after initialization. Check logs for errors.', sentinel;
     END IF;
 
 END $$;
