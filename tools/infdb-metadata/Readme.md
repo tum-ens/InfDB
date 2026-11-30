@@ -94,6 +94,7 @@ Defines the runtime container, mounts `./mnt` for outputs, and wires environment
 ### Without infdb package
 1. **Configure credentials**
    - Add a `.env` next to `compose.yml` with either `DB_URL` or `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`.
+   - The tracked `.env` targets the local InfDB stack (`host.docker.internal`, port `54328`, the defaults from `.env.template`). Change `DB_HOST` and the credentials to read another database.
    - Optionally set `OUTPUT_DIR` to override `/app/mnt/data`.
    - Set `IRI_BASE` if you need a different base IRI for generated identifiers.
 

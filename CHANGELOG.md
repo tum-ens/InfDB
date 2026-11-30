@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database, then restore or re-import your data before removing the old volume.
 
 ### Added
+- `SERVICES_BIND_IP` in `.env.template` and all service Compose files so published ports can bind to a specific interface (e.g. `127.0.0.1`) instead of all interfaces (#101).
 - Blocking CI end-to-end job (`readme-install-e2e`, `tests/ci/readme_install_e2e.sh`) that builds commit-specific
   PostgreSQL 18 `infdb-db` and `infdb-import` images, verifies a fresh README install (`infdb.sh start`), runs live
   PostgreSQL 18 / 3DCityDB 5.1.4 integration tests and the PG17 upgrade guard, imports multiple data packages against an
@@ -35,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolve the same dependency versions. CI runs `uv sync --locked` and fails when the lock file is out of date.
 
 ### Fixed
+- Leftovers of the package rename to `pyinfdb` (#121): `pgrstwatch` and `pygeowatch` require `pyinfdb`, the demo notebook imports `pyinfdb` (stored without outputs), and `gen_api_docs.py` reads `pyinfdb/` (`tests/unit/test_pyinfdb_name.py`).
+- `tools/infdb-metadata`: fixed table-metadata tuple unpacking, `run()` logger handling, non-zero exit on export failure, IRI `None` fallback, password masking in connection logs, and pointed the tracked `.env` at the local InfDB stack (`tests/unit/test_infdb_metadata.py`).
+- Sunpot core (`#19`): mounts the tracked `tools/sunpot/sunpotConfig.xml` read-only and propagates core run failures instead of reporting success (`tests/unit/test_sunpot_compose.py`).
+- Repo hygiene & docs: removed the case-colliding duplicate `logo_InfDB_text.png` (macOS/Windows checkout collision), restored the start-page logo, stripped local Zotero file paths from `joss/paper.bib`, replaced an internal IP in setup docs with RFC 5737 documentation addresses, and aligned documented service ports / PyGeoAPI base URL with `.env.template` (`tests/unit/test_repo_hygiene.py`, `tests/unit/test_env_docs.py`).
+- `pre-commit`: replaced the custom Python UTF-8 encoding hook with `ruff`'s `E902` check (#75, `tests/unit/test_utf8_hook.py`).
 - Sunpot credentials: stopped tracking `tools/sunpot/.env` and `tools/sunpot/config-sunpot.yml` (replaced by
   `tools/sunpot/config-sunpot.yml.template`, `.gitignore` rules, compose defaults, and a unit test preventing tracked
   GitLab tokens or local credential files).

@@ -11,7 +11,7 @@ services:
     volumes:
       - citydb_data_v4:/var/lib/postgresql/data
     ports:
-      - "5435:5432"
+      - "${SERVICES_BIND_IP:+${SERVICES_BIND_IP}:}5435:5432"
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -U ${CITYDBV4_USER:-citydb_user} -d ${CITYDBV4_DB:-citydb}" ]
       interval: 10s
@@ -48,7 +48,13 @@ services:
     profiles: [ "sunpot", "all" ]
     image: gitlab.lrz.de:5005/sunpot/sunpot-core
     volumes:
-      - ../../src/services/sunpot/sunpotConfig.xml:/sunpotConfig.xml
+      # A missing source must fail; Docker would otherwise create an empty directory (#19)
+      - type: bind
+        source: ./sunpotConfig.xml
+        target: /sunpotConfig.xml
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       - CITYDBV4_DB
       - CITYDBV4_USER
@@ -58,7 +64,7 @@ services:
     command:
       - -c
       - >
-        /sunpot/bin/sunpot-core -r -h ${CITYDBV4_HOST:-citydbv4} -p 5432 -d ${CITYDBV4_DB:-citydb} -u ${CITYDBV4_USER:-citydb_user} -pw ${CITYDBV4_PASSWORD:-citydb_password} /sunpotConfig.xml; exit 0
+        exec /sunpot/bin/sunpot-core -r -h ${CITYDBV4_HOST:-citydbv4} -p 5432 -d ${CITYDBV4_DB:-citydb} -u ${CITYDBV4_USER:-citydb_user} -pw ${CITYDBV4_PASSWORD:-citydb_password} /sunpotConfig.xml
     stdin_open: true
     tty: true
     depends_on:

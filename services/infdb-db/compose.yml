@@ -17,7 +17,7 @@ services:
             POSTGIS_ENABLE_OUTDB_RASTERS: "1"
             POSTGIS_GDAL_ENABLED_DRIVERS: "ENABLE_ALL"
         ports:
-            - ${SERVICES_POSTGRES_EXPOSED_PORT}:5432
+            - "${SERVICES_BIND_IP:+${SERVICES_BIND_IP}:}${SERVICES_POSTGRES_EXPOSED_PORT}:5432"
         volumes:
             - infdb-db-data:/infdb-data
             - infdb-import-data:/workspaces/data:ro
