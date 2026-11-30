@@ -17,6 +17,7 @@ import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -228,7 +229,7 @@ def _preflight(
     prefix: list[str], env: dict[str, str], args: argparse.Namespace, relations: list[StageRelation]
 ) -> dict:
     """Measure scoped source rows without copying them to the destination."""
-    estimates = []
+    estimates: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for spec in relations:
         key = (spec.destination_schema, spec.destination_relation)
@@ -475,7 +476,7 @@ def prepare(args: argparse.Namespace) -> dict:
 
     relations = _build_linear_relations(args.ags, args.simulation_year)
     if args.dry_run:
-        prepared = [
+        dry_run_relations = [
             {
                 "table": f"{relation.destination_schema}.{relation.destination_relation}",
                 "source_relation": f"{relation.source_schema}.{relation.source_relation}",
@@ -490,7 +491,7 @@ def prepare(args: argparse.Namespace) -> dict:
             "source_snapshot": args.source_snapshot,
             "pipeline_version": args.pipeline_version,
             "dry_run": True,
-            "relations": prepared,
+            "relations": dry_run_relations,
         }
         if args.output:
             Path(args.output).write_text(json.dumps(report, indent=2) + "\n")

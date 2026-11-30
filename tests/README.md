@@ -34,9 +34,23 @@ pytest --cov=src --cov-report=html
 
 The HTML report is written to `htmlcov/index.html`.
 
+## PostGIS SQL tests
+
+Some unit tests run the tools' real SQL files and need a disposable PostGIS server. They are skipped
+unless `INFDB_TEST_POSTGIS_DSN` is set:
+
+```bash
+docker run -d --rm --name infdb-sqltest -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:55443:5432 postgis/postgis:16-3.4
+INFDB_TEST_POSTGIS_DSN=postgresql://postgres:postgres@127.0.0.1:55443/postgres pytest tests/unit
+```
+
+The CI job `test` starts such a container itself and sets `INFDB_REQUIRE_DB_TESTS=1`. With that variable,
+pytest stops with an error when `INFDB_TEST_POSTGIS_DSN` is missing, so the SQL tests cannot be skipped
+unnoticed.
+
 ## Automated CI
 
-Tests are executed automatically on every push via the GitLab CI pipeline (see `.gitlab-ci.yml`). The pipeline runs the full test suite and publishes a Cobertura coverage report alongside the build artifacts.
+Tests are executed automatically on every push via the GitLab CI pipeline (see `.gitlab-ci.yml`). The pipeline runs the full test suite, including the PostGIS SQL tests, and publishes a Cobertura coverage report alongside the build artifacts.
 
 ### Nightly Per-Commit README + Linear Heat Density Demo (`readme-demo-e2e`)
 

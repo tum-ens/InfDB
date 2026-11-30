@@ -22,11 +22,15 @@ bash infdb.sh start
 
 ## Data Import
 
-The **infdb-import** service usually runs automatically on startup if configured. To trigger a manual import run without restarting the entire stack:
+To import data into a running InfDB, or to import again after changing `configs/config-infdb-import.yml`:
 
 ```bash
 bash infdb.sh import
 ```
+
+The command starts the selected services in the background, waits until the database accepts connections, runs **infdb-import** in the foreground and returns its exit code.
+
+To run the import as part of every start, set `INFDB_IMPORT_ON_START=true` in `.env` (default `false`). A plain `bash infdb.sh start` then behaves like `bash infdb.sh import`: it creates `configs/config-infdb-import.yml` from its template if missing, starts the other services, runs the import once and fails if the import fails. Since every start imports again, switch it on for the first start of a new installation or when the data should always be refreshed. `bash infdb.sh start` with arguments ignores the setting.
 
 ### Stop InfDB
 To stop all running services **without** deleting data:

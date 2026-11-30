@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from typing import Any
 
 
 def _geometry_key(wkb: bytes) -> str:
@@ -34,7 +35,7 @@ def compare_rows(local_rows: list[tuple], fdw_rows: list[tuple], tolerance: floa
     local_by_geometry = group_by_geometry(local_rows)
     fdw_by_geometry = group_by_geometry(fdw_rows)
     missing_rows = 0
-    missing_ids = []
+    missing_ids: list[Any] = []
     missing_geometry_hashes = []
     mismatches = []
     id_mismatches = 0
@@ -103,7 +104,10 @@ def main() -> int:
             )
             rows = cur.fetchall()
             cur.execute(f"SELECT COUNT(*), COALESCE(SUM(total_heat_demand), 0) FROM {relation}")
-            count, heat_total = cur.fetchone()
+            summary_row = cur.fetchone()
+            if summary_row is None:
+                raise RuntimeError(f"Could not aggregate summary for {relation}")
+            count, heat_total = summary_row
             return rows, {"rows": count, "total_heat_demand": float(heat_total)}
 
     local_rows, local_stats = load_rows(local_dsn, args.local_schema)

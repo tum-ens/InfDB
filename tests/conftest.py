@@ -1,5 +1,7 @@
 """Shared pytest configuration and fixtures for the repository."""
 
+import os
+
 import pytest
 
 # Default connection parameters matching a locally running InfDB PostgreSQL instance.
@@ -11,6 +13,14 @@ _DB_ENV_DEFAULTS = {
     "SERVICES_POSTGRES_EPSG": "25832",
     "SERVICES_POSTGRES_HOST": "localhost",
 }
+
+
+def pytest_configure(config):
+    """CI sets INFDB_REQUIRE_DB_TESTS=1, so a missing PostGIS fails the run instead of skipping its tests."""
+    if os.environ.get("INFDB_REQUIRE_DB_TESTS") == "1" and not os.environ.get("INFDB_TEST_POSTGIS_DSN"):
+        raise pytest.UsageError(
+            "INFDB_REQUIRE_DB_TESTS=1 but INFDB_TEST_POSTGIS_DSN is not set; the PostGIS tests would be skipped"
+        )
 
 
 @pytest.fixture

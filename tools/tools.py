@@ -464,7 +464,7 @@ if __name__ == "__main__":
                 log.info("Pinned AGS %s to stage build %s (%s, %s)", ags, build_id, input_schema, citydb_schema)
     # Setup signal handler for graceful shutdown
     signal.signal(signal.SIGINT, signal_handler)
-    running_processes = set()
+    running_processes: set[subprocess.Popen[str]] = set()
     running_lock = threading.Lock()
     stop_event = threading.Event()
 

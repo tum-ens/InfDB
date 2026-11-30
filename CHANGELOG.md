@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- CI: the test job starts a disposable PostGIS container and runs the PostGIS SQL tests; with
+  `INFDB_REQUIRE_DB_TESTS=1` pytest fails instead of skipping them when `INFDB_TEST_POSTGIS_DSN` is missing.
+- CI: type-check also covers `scripts`, `tools/infdb-metadata`, `tools/buildings-to-street`, the tool template
+  `tools/_framework`, `tools/pylovo-generation`, `tools/synthetic-building-import`, `tools/web-urbs`, and
+  `tools/tools.py`; `services/infdb-import` (68 errors, own environment) and `tools/sunpot` remain unchecked (#72).
 - `linear-heat-density`: the result column is now `linear_heat_density_residential`, since the default heat demand
   input only covers residential demand. Existing tables are migrated on initialization; `linear_heat_density` stays
   readable as a read-only generated column and in the rounded view (#138).
@@ -27,6 +32,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database, then restore or re-import your data before removing the old volume.
 
 ### Added
+- infdb-db: optional logins with restricted rights, switched on with `SERVICES_POSTGRES_ROLES_ENABLED` (default
+  false): a read-only FDW login for `opendata` and a tool login that reads `opendata`, creates its own output schemas
+  and writes to configured schemas (#166).
+- `infdb.sh`: `INFDB_IMPORT_ON_START=true` (default false) makes `./infdb.sh start` run the import once after the
+  services are up, like `./infdb.sh import`; a failed import fails `start` (#111).
 - ro-heat: ventilation losses and internal gains after TABULA/DIN EN 12831 for the EnTiSe methods (1R0C, 1R1C),
   configurable via `air_change_rate` (shipped config 0.5 1/h, as decided in #158) and `internal_gains` (3 W/m²
   reference floor area). Based on the original change by Martin Neumayer (!128), which used a fixed 0.25 1/h.
