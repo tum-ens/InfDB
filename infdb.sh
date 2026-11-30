@@ -63,7 +63,11 @@ cmd_start() {
     docker compose pull --ignore-buildable
 
     echo "=== Starting infDB ==="
-    if [ $# -eq 0 ]; then
+    if [ $# -eq 0 ] && [ "${INFDB_IMPORT_ON_START:-false}" = "true" ]; then
+        # Optional import on start (#111): like `infdb.sh import`, this starts the other services
+        # in the background and runs the importer once in the foreground; its failure fails `start`.
+        cmd_import
+    elif [ $# -eq 0 ]; then
         docker compose up --pull never -d
     elif [ "$1" = "" ]; then
         docker compose up --pull never
@@ -72,6 +76,9 @@ cmd_start() {
     fi
 
     echo "=== Successfully started InfDB. ==="
+    if [ $# -gt 0 ] && [ "${INFDB_IMPORT_ON_START:-false}" = "true" ]; then
+        echo "INFDB_IMPORT_ON_START applies to a plain './infdb.sh start' only; run './infdb.sh import' instead."
+    fi
 }
 
 cmd_import() {
