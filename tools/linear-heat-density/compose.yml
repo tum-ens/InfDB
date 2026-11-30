@@ -10,13 +10,18 @@ services:
             - ./configs:/app/configs #:ro # for configs
             - .:/app/ #:ro # for source code # for development only
             - ../../src/infdb_package:/app/mnt/infdb_package
-            # - /app/.venv # Exclude .venv from volume mount
+            - ../.uv-cache:/opt/uv-cache # package cache shared by all tools, survives down --volumes
         extra_hosts:
             - "host.docker.internal:host-gateway"
         env_file:
             - ../../.env
             - .env
         environment:
+            # uv keeps the venv outside the bind-mounted tool directory, so parallel runs never share it (#180)
+            UV_PROJECT_ENVIRONMENT: /opt/venv
+            # a run rebuilds the venv from the shared package cache instead of downloading again
+            UV_CACHE_DIR: /opt/uv-cache
+            UV_LINK_MODE: copy
             INFDB_BUILDINGS_SCHEMA: ${INFDB_BUILDINGS_SCHEMA:-}
             INFDB_BUILDINGS_TO_STREETS_SCHEMA: ${INFDB_BUILDINGS_TO_STREETS_SCHEMA:-}
             INFDB_HEAT_DEMAND_SCHEMA: ${INFDB_HEAT_DEMAND_SCHEMA:-}

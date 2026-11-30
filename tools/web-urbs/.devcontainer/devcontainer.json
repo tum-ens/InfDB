@@ -40,7 +40,7 @@
     "customizations": {
         "vscode": {
             "settings": {
-                "python.defaultInterpreterPath": "web-urbs/.venv/bin/python",
+                "python.defaultInterpreterPath": "/opt/venv/bin/python",
                 "python.terminal.activateEnvironment": true,
                 "terminal.integrated.cwd": "web-urbs"
             },

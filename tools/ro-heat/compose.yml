@@ -9,13 +9,18 @@ services:
             - ./configs:/workspaces/ro-heat/configs #:ro # for configs
             - ./:/workspaces/ro-heat # for development only
             - ../../src/infdb_package:/workspaces/infdb_package
-            # - /workspaces/ro-heat/.venv
+            - ../.uv-cache:/opt/uv-cache # package cache shared by all tools, survives down --volumes
             - .vscode:/workspaces/.vscode:ro # for development only
         extra_hosts:
             - "host.docker.internal:host-gateway"
         env_file:
             - ro-heat.env
         environment:
+            # uv keeps the venv outside the bind-mounted tool directory, so parallel runs never share it (#180)
+            UV_PROJECT_ENVIRONMENT: /opt/venv
+            # a run rebuilds the venv from the shared package cache instead of downloading again
+            UV_CACHE_DIR: /opt/uv-cache
+            UV_LINK_MODE: copy
             INFDB_BUILDINGS_SCHEMA: ${INFDB_BUILDINGS_SCHEMA:-}
             INFDB_OPENDATA_SCHEMA: ${INFDB_OPENDATA_SCHEMA:-opendata}
             INFDB_RO_HEAT_SCHEMA: ${INFDB_RO_HEAT_SCHEMA:-}
