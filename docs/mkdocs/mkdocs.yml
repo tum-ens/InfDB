@@ -126,6 +126,10 @@ nav:
     - Documentation: development/documentation.md
     - Code of Conduct: development/code-of-conduct.md
     - Tips & Tricks: development/tips-and-tricks.md
+    - FDW Munich Experiment: development/fdw-munich-experiment.md
+    - Two Local InfDB Instances: development/fdw-two-local-instances.md
+    - FDW Integration Report: development/fdw-integration-report.md
+    - Production FDW Configuration: development/fdw-production-configuration.md
 
 
 markdown_extensions:

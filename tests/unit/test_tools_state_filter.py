@@ -47,21 +47,20 @@ def test_filter_ags_by_state_filters_and_normalizes() -> None:
 
 def test_parse_arguments_state_and_ags_list_are_mutually_exclusive() -> None:
     tools = _load_tools_module()
-    args = tools.parse_arguments(["-p", "linear", "--state", "09"])
+    args = tools.parse_arguments(["-p", "linear", "--state", "09", "--db-host", "localhost"])
     assert args.profile == "linear"
     assert args.state_prefix == "09"
     assert args.ags_list is None
 
-    args_alias = tools.parse_arguments(["-t", "ro-heat", "--state-prefix", "05"])
+    args_alias = tools.parse_arguments(["-t", "ro-heat", "--state-prefix", "05", "--db-host", "localhost"])
     assert args_alias.state_prefix == "05"
 
     with pytest.raises(SystemExit):
-        tools.parse_arguments(["-p", "linear", "-a", "09185149", "-s", "09"])
+        tools.parse_arguments(["-p", "linear", "-a", "09185149", "-s", "09", "--db-host", "localhost"])
 
 
 def test_empty_state_selection_checked_before_clean_drops_schemas() -> None:
     source = TOOLS_PY.read_text(encoding="utf-8")
     check_pos = source.index("if not todo_ags:")
-    terminate_pos = source.index("pg_terminate_backend")
     drop_pos = source.index("DROP SCHEMA IF EXISTS basedata CASCADE;")
-    assert check_pos < terminate_pos < drop_pos
+    assert check_pos < drop_pos

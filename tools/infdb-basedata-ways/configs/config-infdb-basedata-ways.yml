@@ -24,6 +24,7 @@ infdb-basedata-ways:
             epsg: 3035 # 3035 (Europe)
     data:
         input_schema: opendata
+        input_schemas: [opendata, opendata_fdw]
         output_schema: basedata #also needs to be changed in env_changelog.list if other than basedata
         use_address_information: true
         klasse_filter:

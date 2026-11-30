@@ -1,5 +1,6 @@
 services:
     postgres:
+        command: ["postgres", "-c", "listen_addresses=*", "-c", "shared_preload_libraries=timescaledb"]
         profiles:
             - db
         image: ${INFDB_DB_IMAGE:-infdb/db:pg18}

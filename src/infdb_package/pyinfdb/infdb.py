@@ -110,6 +110,11 @@ class InfDB:
             keys.insert(0, self.tool_name)
         return self.infdbconfig.get_value(keys)
 
+    def resolve_relation_schemas(self, relation_names: List[str], schemas: List[str]) -> Dict[str, str]:
+        """Resolve each relation to the first available schema in priority order."""
+        with self.connect() as db:
+            return db.resolve_relation_schemas(relation_names, schemas)
+
     def get_config_path(self, keys: List[str], type: str = "config", insert_toolname: bool = False) -> str:
         """Resolves a filesystem path from config.
 

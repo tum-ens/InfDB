@@ -30,24 +30,31 @@ def load(infdb: InfDB) -> None:
             # db.execute_query(f"DROP SCHEMA IF EXISTS {schema} CASCADE;") # done in main.py
             db.execute_query(f"CREATE SCHEMA IF NOT EXISTS {schema};")
 
-        for flt in filters:
-            urls: List[str] = utils.get_links(site_url, ending, flt, infdb)
-            if len(urls) != 1:
-                log.warning("Basemap: filter '%s' produced %d links → %s (skipping)", flt, len(urls), urls)
-                continue
-            else:
+        cached_file = os.environ.get("INFDB_BENCHMARK_BASEMAP_FILE")
+        if cached_file:
+            if not os.path.isfile(cached_file):
+                raise FileNotFoundError(f"Benchmark basemap cache does not exist: {cached_file}")
+            log.info("Basemap: reusing explicitly selected cached file %s", cached_file)
+            selected_files = [(cached_file, filters[0] if filters else "")]
+        else:
+            selected_files = []
+            for flt in filters:
+                urls: List[str] = utils.get_links(site_url, ending, flt, infdb)
+                if len(urls) != 1:
+                    log.warning("Basemap: filter '%s' produced %d links → %s (skipping)", flt, len(urls), urls)
+                    continue
                 url = urls[0]
-            log.info("Basemap: selected %s for filter '%s'", url, flt)
+                log.info("Basemap: selected %s for filter '%s'", url, flt)
 
-            filename, name, extension = utils.get_file_from_url(url)
-            name_no_day = name.rsplit("-", 1)[0]
-            expected_monthly_path = os.path.join(base_path, name_no_day + extension)
+                filename, name, extension = utils.get_file_from_url(url)
+                name_no_day = name.rsplit("-", 1)[0]
+                expected_monthly_path = os.path.join(base_path, name_no_day + extension)
 
-            log.info("Basemap: downloading to path %s", expected_monthly_path)
-            utils.download_files(url, expected_monthly_path, infdb)
+                log.info("Basemap: downloading to path %s", expected_monthly_path)
+                utils.download_files(url, expected_monthly_path, infdb)
+                selected_files.append((utils.get_file(base_path, flt, ".gpkg", infdb), flt))
 
-            download_file = utils.get_file(base_path, flt, ".gpkg", infdb)
-
+        for download_file, _flt in selected_files:
             log.info("Basemap: importing %s into schema %s", download_file, schema)
             layers = [layer + "_bdlm" for layer in layer_names]
             utils.import_layers(

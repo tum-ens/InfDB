@@ -15,6 +15,17 @@ services:
             - "host.docker.internal:host-gateway"
         env_file:
             - ro-heat.env
+        environment:
+            INFDB_BUILDINGS_SCHEMA: ${INFDB_BUILDINGS_SCHEMA:-}
+            INFDB_OPENDATA_SCHEMA: ${INFDB_OPENDATA_SCHEMA:-opendata}
+            INFDB_RO_HEAT_SCHEMA: ${INFDB_RO_HEAT_SCHEMA:-}
+            INFDB_STAGE_BUILD_ID: ${INFDB_STAGE_BUILD_ID:-}
+            SERVICES_POSTGRES_HOST: ${SERVICES_POSTGRES_HOST:?Set the destination database endpoint}
+            SERVICES_POSTGRES_EXPOSED_PORT: ${INFDB_BENCHMARK_DB_PORT:-${SERVICES_POSTGRES_EXPOSED_PORT}}
+            SERVICES_POSTGRES_EPSG: ${SERVICES_POSTGRES_EPSG:-25832}
+            SERVICES_POSTGRES_PASSWORD: ${INFDB_BENCHMARK_DB_PASSWORD:-${SERVICES_POSTGRES_PASSWORD}}
+            SERVICES_POSTGRES_DB: ${INFDB_BENCHMARK_DB_NAME:-${SERVICES_POSTGRES_DB}}
+            SERVICES_POSTGRES_USER: ${INFDB_BENCHMARK_DB_USER:-${SERVICES_POSTGRES_USER}}
         depends_on:
             infdb-basedata-buildings:
                 condition: service_completed_successfully

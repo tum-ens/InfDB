@@ -46,7 +46,7 @@ FROM (
         ga.grundrissaktualitaet,
         sa.storeysaboveground,
         g.geometry
-    FROM feature f
+    FROM {citydb_schema}.feature f
         LEFT JOIN {helper_schema}.helper_lod2solid_geom     g   ON g.feature_id  = f.id
         LEFT JOIN {helper_schema}.helper_gemeindeschluessel gs  ON gs.feature_id = f.id
         LEFT JOIN {helper_schema}.helper_height             h   ON h.feature_id  = f.id
@@ -56,6 +56,7 @@ FROM (
         LEFT JOIN {helper_schema}.helper_grundrissaktualitaet ga ON ga.feature_id = f.id
         LEFT JOIN {helper_schema}.helper_storeys            sa  ON sa.feature_id = f.id
     WHERE f.objectclass_id = 901
+      AND ('{ags}' = '' OR gs.gemeindeschluessel = '{ags}')
       AND NOT EXISTS (
           SELECT 1 FROM {helper_schema}.helper_building_parts bp
           WHERE bp.parent_feature_id = f.id
@@ -88,7 +89,7 @@ FROM (
         sa.storeysaboveground,
         g.geometry
     FROM {helper_schema}.helper_building_parts bp
-        JOIN feature f ON f.id = bp.parent_feature_id
+        JOIN {citydb_schema}.feature f ON f.id = bp.parent_feature_id
         LEFT JOIN {helper_schema}.helper_lod2solid_geom     g   ON g.feature_id  = bp.part_feature_id
         LEFT JOIN {helper_schema}.helper_gemeindeschluessel gs  ON gs.feature_id = bp.parent_feature_id
         LEFT JOIN {helper_schema}.helper_height             h   ON h.feature_id  = bp.part_feature_id
@@ -98,6 +99,7 @@ FROM (
         LEFT JOIN {helper_schema}.helper_rooftype           rt  ON rt.feature_id = bp.part_feature_id
         LEFT JOIN {helper_schema}.helper_grundrissaktualitaet ga ON ga.feature_id = bp.part_feature_id
         LEFT JOIN {helper_schema}.helper_storeys            sa  ON sa.feature_id = bp.part_feature_id
+    WHERE '{ags}' = '' OR gs.gemeindeschluessel = '{ags}'
 ) sub;
 
 CREATE INDEX ON {output_schema}.building_view (objectid);

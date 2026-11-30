@@ -109,7 +109,7 @@ BEGIN
                 FROM {output_schema}.buildings_refurbished_status brs
                 JOIN {output_schema}.annual_heating_demand ahd ON brs.building_objectid = ahd.building_objectid
                 JOIN {output_schema}.buildings_rc brc ON brs.building_objectid = brc.building_objectid
-                JOIN basedata.buildings bbl ON brs.building_objectid = bbl.objectid;
+                JOIN {input_schema}.buildings bbl ON brs.building_objectid = bbl.objectid;
             ELSE
                 -- Time series summary
                 CREATE TABLE IF NOT EXISTS {output_schema}.entise_summary

@@ -11,6 +11,7 @@ from src import (
     census2022_2011,
     dwd,
     gebaeude_neuburg,
+    import_revision,
     infdb_fdw_setup,
     kwp_nrw,
     kwp_nrw_oberhausen,
@@ -32,7 +33,7 @@ from src import (
 
 
 def _run_loader(load_fn: Callable[[InfDB], None]) -> None:
-    infdb = InfDB(tool_name="infdb-import", config_path="../configs/config-infdb-import.yml")
+    infdb = InfDB(tool_name="infdb-import", config_path="configs/config-infdb-import.yml")
     try:
         load_fn(infdb)
     except Exception as e:
@@ -55,7 +56,7 @@ def _run_loader(load_fn: Callable[[InfDB], None]) -> None:
         gc.collect()
 
 
-def main() -> None:
+def _run_import(infdb: InfDB, log) -> None:
     """Bootstraps loader, drops dev schema, and spawns data-loading processes.
 
     Behavior preserved:
@@ -63,14 +64,8 @@ def main() -> None:
     - Optionally downloads the 'opendata' package when active.
     - Drops schema 'opendata' for clean development runs.
     - Launches the original set of processes; respects utils.if_multiprocesing() to serialize.
-    - Stops the queue listener at the end.
+    - Reports failure if any loader process fails.
     """
-
-    # Bootstrap InfDB (provides package config + central logging)
-    infdb = InfDB(tool_name="infdb-import", config_path="../configs/config-infdb-import.yml")
-
-    # Root logger and the running QueueListener (started by InfdbLogger internally)
-    log = infdb.get_logger()
 
     log.info("Starting loader.............................................")
     log.info("-------------------------------------------------------------")
@@ -100,15 +95,33 @@ def main() -> None:
         log.error(f"Database preflight failed: {str(e)}")
         raise
 
-    # Set up Foreign Data Wrapper (FDW) if active
-    if utils.if_active("fdw", infdb):
-        log.info("Setting up Foreign Data Wrapper (FDW)...")
+    # Set up and verify Foreign Data Wrapper (FDW) BEFORE dropping any local
+    # schemas, so an unreachable or misconfigured central database never wipes
+    # existing local opendata/tmp_bld tables.
+    # FDW is configured alongside "sources", not inside it, so it cannot use
+    # utils.if_active(), which only checks source status values.
+    fdw_active = infdb.get_config_value([infdb.get_toolname(), "fdw", "status"]) == "active"
+    if fdw_active:
+        fdw_config = infdb.get_config_value([infdb.get_toolname(), "fdw"]) or {}
+        fdw_local_schemas = {local for _, local in infdb_fdw_setup._get_fdw_schema_mappings(fdw_config)}
+        colliding = sorted(fdw_local_schemas & {"opendata", "tmp_bld"})
+        if colliding:
+            raise RuntimeError(
+                "FDW local_schema must be separate from local importer schemas that are recreated on import: "
+                + ", ".join(colliding)
+            )
+        log.info("FDW mode is active; setting up and verifying foreign schemas before local schema cleanup...")
         try:
             infdb_fdw_setup.setup_fdw(infdb)
             log.info("FDW setup completed successfully")
         except Exception as e:
             log.error(f"FDW setup failed: {str(e)}")
             raise
+
+        log.info(
+            "FDW mode is active; continuing with local downloads. "
+            "FDW relations remain available in configured FDW schemas for provider resolution."
+        )
 
     # Drop schema "opendata" and "tmp_bld" for clean development runs
     log.info("Terminating other connections to avoid deadlocks during schema drop...")
@@ -189,9 +202,10 @@ def main() -> None:
     else:
         log.info("No processes failed.")
 
-    # Stop the central listener explicitly
     log.info("Processes done")
-    infdb.stop_logger()
+
+    if failed:
+        raise RuntimeError("Import run had failed loader processes: " + ", ".join(failed))
 
     # Clean up remaining multiprocessing resources
     import gc
@@ -205,6 +219,29 @@ def main() -> None:
 
     if failed:
         sys.exit(1)
+
+
+def main() -> None:
+    """Run the importer and persist the resulting source revision status."""
+    infdb = InfDB(tool_name="infdb-import", config_path="configs/config-infdb-import.yml")
+    log = infdb.get_logger()
+    import_run_id = None
+    try:
+        import_run_id = import_revision.begin_import_run(infdb)
+        log.info("Starting source import revision %s", import_run_id)
+        _run_import(infdb, log)
+    except BaseException as exc:
+        if import_run_id is not None:
+            try:
+                import_revision.finish_import_run(infdb, import_run_id, "failed", str(exc)[:4000])
+            except Exception:
+                log.exception("Could not mark import revision %s as failed", import_run_id)
+        raise
+    else:
+        import_revision.finish_import_run(infdb, import_run_id, "succeeded")
+        log.info("Source import revision %s completed successfully", import_run_id)
+    finally:
+        infdb.stop_logger()
 
 
 if __name__ == "__main__":
