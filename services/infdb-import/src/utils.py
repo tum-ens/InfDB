@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable, List, Optional, Union
 from urllib.parse import urljoin, urlparse
@@ -19,6 +20,8 @@ import requests
 from bs4 import BeautifulSoup
 from pyinfdb import InfDB
 from pySmartDL import SmartDL
+
+from .shared_files import cached_download, shared_file_lock
 
 # ============================== Constants ==============================
 HTTP_TIMEOUT_SECONDS: int = 60
@@ -192,54 +195,55 @@ def _requests_download(
     # filename from URL path
     filename = os.path.basename(urlparse(url).path) or "download"
     dest = os.path.join(dest_dir, filename)
-    log = infdb.get_worker_logger()
+    with shared_file_lock(dest):
+        log = infdb.get_worker_logger()
 
-    auth = (username, access_token)
-    session = requests.Session()
-    session.auth = auth
+        auth = (username, access_token)
+        session = requests.Session()
+        session.auth = auth
 
-    # HEAD: get size if available
-    size = None
-    try:
-        with session.head(url, allow_redirects=True, timeout=timeout) as r:
-            if r.ok and "content-length" in r.headers:
-                size = int(r.headers["content-length"])
-    except Exception as exc:
-        log.exception("Exception occurred during _requests_download(): %s", exc)
-
-    # short-circuit if already present with same size
-    if size and os.path.exists(dest) and os.path.getsize(dest) == size:
-        log.info("File %s already exists (size match).", dest)
-        return dest
-    if os.path.exists(dest):
-        log.info("File %s already exists (size unknown); skipping re-download.", dest)
-        return dest
-
-    # GET with retries
-    for attempt in range(max_retries + 1):
+        # HEAD: get size if available
+        size = None
         try:
-            with session.get(url, stream=True, timeout=timeout) as resp:
-                resp.raise_for_status()
-                tmp = dest + ".part"
-                with open(tmp, "wb") as f:
-                    for b in resp.iter_content(chunk_size=chunk):
-                        if b:
-                            f.write(b)
-                if size and os.path.getsize(tmp) != size:
-                    raise IOError(f"Size mismatch: expected {size}, got {os.path.getsize(tmp)}")
-                os.replace(tmp, dest)
-                log.info("Downloaded %s", dest)
-                return dest
-        except Exception as e:
-            if attempt >= max_retries:
-                # don’t leak creds in logs
-                log.error("Download failed for %s: %s", url, e.__class__.__name__)
-                raise
-            sleep_s = (backoff_base**attempt) + random.uniform(0, 0.25 * backoff_base)
-            log.warning("Retry %d/%d for %s in %.1fs", attempt + 1, max_retries, url, sleep_s)
-            time.sleep(sleep_s)
+            with session.head(url, allow_redirects=True, timeout=timeout) as r:
+                if r.ok and "content-length" in r.headers:
+                    size = int(r.headers["content-length"])
+        except Exception as exc:
+            log.exception("Exception occurred during _requests_download(): %s", exc)
 
-    session.close()
+        # short-circuit if already present with same size
+        if size and os.path.exists(dest) and os.path.getsize(dest) == size:
+            log.info("File %s already exists (size match).", dest)
+            return dest
+        if os.path.exists(dest):
+            log.info("File %s already exists (size unknown); skipping re-download.", dest)
+            return dest
+
+        # GET with retries
+        for attempt in range(max_retries + 1):
+            try:
+                with session.get(url, stream=True, timeout=timeout) as resp:
+                    resp.raise_for_status()
+                    tmp = dest + ".part"
+                    with open(tmp, "wb") as f:
+                        for b in resp.iter_content(chunk_size=chunk):
+                            if b:
+                                f.write(b)
+                    if size and os.path.getsize(tmp) != size:
+                        raise IOError(f"Size mismatch: expected {size}, got {os.path.getsize(tmp)}")
+                    os.replace(tmp, dest)
+                    log.info("Downloaded %s", dest)
+                    return dest
+            except Exception as e:
+                if attempt >= max_retries:
+                    # don’t leak creds in logs
+                    log.error("Download failed for %s: %s", url, e.__class__.__name__)
+                    raise
+                sleep_s = (backoff_base**attempt) + random.uniform(0, 0.25 * backoff_base)
+                log.warning("Retry %d/%d for %s in %.1fs", attempt + 1, max_retries, url, sleep_s)
+                time.sleep(sleep_s)
+
+        session.close()
 
 
 def download_files(
@@ -278,24 +282,31 @@ def download_files(
             results.append(_requests_download(url, base_path, infdb, username=username, access_token=access_token))
         return results
 
-    # Original SmartDL path (no auth)
-    objs = []
-    files = []
-    for url in url_list:
-        obj = SmartDL(url, file_path, progress_bar=WGET_PROGRESS_BAR)
-        target_path = obj.get_dest()
-        if os.path.exists(target_path):
-            log.info("File %s already exists.", target_path)
-        else:
-            log.info("File %s downloading ...", target_path)
-            obj.start(blocking=False)
+    def download_one(url: str) -> str:
+        target = SmartDL(url, file_path, progress_bar=WGET_PROGRESS_BAR).get_dest()
 
-        objs.append(obj)
+        def fetch(temporary: Path) -> None:
+            downloader = SmartDL(url, str(temporary), progress_bar=WGET_PROGRESS_BAR)
+            downloader.start(blocking=False)
+            downloader.wait()
+            if not downloader.isSuccessful():
+                raise RuntimeError("Download provider reported failure")
 
+        return cached_download(target, fetch)
+
+    if not url_list:
+        return []
     files: list[str] = []
-    for obj in objs:
-        obj.wait()
-        files.append(obj.get_dest())
+    failures: list[str] = []
+    with ThreadPoolExecutor(max_workers=min(8, len(url_list))) as downloads:
+        pending = [downloads.submit(download_one, url) for url in url_list]
+        for url, future in zip(url_list, pending, strict=True):
+            try:
+                files.append(future.result())
+            except Exception:
+                failures.append(os.path.basename(urlparse(url).path))
+    if failures:
+        raise RuntimeError(f"{len(failures)} download(s) failed; first file: {failures[0]}")
     return files
 
 
@@ -308,18 +319,27 @@ def unzip(zip_files, unzip_dir: str, infdb: InfDB) -> None:
     """
     log = infdb.get_worker_logger()
     os.makedirs(unzip_dir, exist_ok=True)
-    for zip_file in _ensure_list(zip_files):
-        try:
-            with ZipFile(zip_file, "r") as zf:
-                members = zf.namelist()
-                all_exist = all(os.path.exists(os.path.join(unzip_dir, m)) for m in members)
-                if all_exist:
-                    log.info("Skipping %s — all files already extracted.", zip_file)
-                    continue
-                log.info("Unzipping %s", zip_file)
-                zf.extractall(unzip_dir)
-        except BadZipFile as e:
-            log.error("Error unzipping %s: %s", zip_file, e)
+    with shared_file_lock(Path(unzip_dir) / ".extract"):
+        for zip_file in _ensure_list(zip_files):
+            try:
+                with ZipFile(zip_file, "r") as zf:
+                    members = zf.infolist()
+                    all_exist = all(
+                        info.is_dir()
+                        or (
+                            os.path.isfile(os.path.join(unzip_dir, info.filename))
+                            and os.path.getsize(os.path.join(unzip_dir, info.filename)) == info.file_size
+                        )
+                        for info in members
+                    )
+                    if all_exist:
+                        log.info("Skipping %s — all files already extracted.", zip_file)
+                        continue
+                    log.info("Unzipping %s", zip_file)
+                    zf.extractall(unzip_dir)
+            except BadZipFile as e:
+                log.error("Error unzipping %s: %s", zip_file, e)
+                raise
 
 
 def download_aria2c_many(
@@ -338,39 +358,43 @@ def download_aria2c_many(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # write URL list
-    url_file = output_dir / "_aria2_urls.txt"
-    with open(url_file, "w", encoding="utf-8") as f:
-        for u in urls:
-            f.write(u.strip() + "\n")
+    with shared_file_lock(output_dir / ".aria2-download"):
+        # write URL list
+        url_file = output_dir / "_aria2_urls.txt"
+        with open(url_file, "w", encoding="utf-8") as f:
+            for u in urls:
+                f.write(u.strip() + "\n")
 
-    cmd_parts: list[str] = ["aria2c"]
+        cmd_parts: list[str] = ["aria2c"]
 
-    if continue_download:
-        # Plain -c treats an older local file as a partial download and appends the
-        # server's tail to it (corrupted hybrid) or saves the new version as X.1.gml.
-        # Instead, re-download a file only when the server copy changed:
-        #   --remote-time     sets the local mtime to the server's Last-Modified
-        #   --conditional-get sends If-Modified-Since (304 -> skipped, 200 -> replaced)
-        # Interrupted downloads still resume through aria2's .aria2 control file.
-        cmd_parts.extend(
-            [
-                "--conditional-get=true",
-                "--remote-time=true",
-                "--allow-overwrite=true",
-                "--auto-file-renaming=false",
-            ]
-        )
-    cmd_parts.extend(["-x", str(connections), "-s", str(max_connection_per_server)])
+        if continue_download:
+            # Plain -c treats an older local file as a partial download and appends the
+            # server's tail to it (corrupted hybrid) or saves the new version as X.1.gml.
+            # Instead, re-download a file only when the server copy changed:
+            #   --remote-time     sets the local mtime to the server's Last-Modified
+            #   --conditional-get sends If-Modified-Since (304 -> skipped, 200 -> replaced)
+            # Interrupted downloads still resume through aria2's .aria2 control file.
+            cmd_parts.extend(
+                [
+                    "--conditional-get=true",
+                    "--remote-time=true",
+                    "--allow-overwrite=true",
+                    "--auto-file-renaming=false",
+                ]
+            )
+        else:
+            # Never overwrite or rename an existing complete file.
+            cmd_parts.extend(["--allow-overwrite=false", "--auto-file-renaming=false"])
+        cmd_parts.extend(["-x", str(connections), "-s", str(max_connection_per_server)])
 
-    if quiet:
-        cmd_parts.extend(["--summary-interval=60", "--console-log-level=warn"])
+        if quiet:
+            cmd_parts.extend(["--summary-interval=60", "--console-log-level=warn"])
 
-    cmd_parts.extend(["-d", str(output_dir), "-i", str(url_file)])
+        cmd_parts.extend(["-d", str(output_dir), "-i", str(url_file)])
 
-    # Non-zero is expected when some tiles do not exist on the server (e.g. grid cells
-    # without data), so it is returned instead of raised. do_cmd already logs it.
-    return do_cmd(infdb, cmd_parts)
+        # Non-zero is expected when some tiles do not exist on the server (e.g. grid cells
+        # without data), so it is returned instead of raised. do_cmd already logs it.
+        return do_cmd(infdb, cmd_parts)
 
 
 def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False) -> int:
