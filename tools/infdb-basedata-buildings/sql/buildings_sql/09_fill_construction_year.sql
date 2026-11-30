@@ -199,10 +199,11 @@ BEGIN
             SUM(COALESCE(z.a2001bis2010, 0))       AS s_a2001bis2010,
             SUM(COALESCE(z.a2011bis2019, 0))       AS s_a2011bis2019,
             SUM(COALESCE(z.a2020undspaeter, 0))    AS s_a2020undspaeter
-        FROM {input_schema}.zensus_2022_100m_gebaeude_baujahr_mikrozensus z
+        FROM {input_schema}.zensus_2022_gebaeude_baujahr_mikrozensus z
         JOIN {input_schema}.bkg_vg5000_gem bkg
             ON bkg.ags LIKE LEFT('{ags}', 2) || '%%'
-            AND ST_Intersects(z.geom, bkg.geom)
+            AND ST_Intersects(ST_Centroid(z.geom), bkg.geom)
+        WHERE z.resolution_meters = 100
     ) state_agg
     WHERE b.construction_year IS NULL;
 END $$;

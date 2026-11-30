@@ -15,7 +15,8 @@ infdb-basedata-buildings:
         input_schema: opendata
         input_schemas: [opendata, opendata_fdw]
         output_schema: basedata
-        census_building_type_resolution: 1km #1km, 100m
+        census_building_type_resolution_label: 1km #1km, 100m
+        census_building_type_resolution_meters: 1000 #1000, 100
         # census (default), or synthetic probabilities followed by census fallback.
         # BUILDINGS_CONSTRUCTION_YEAR_SOURCE and SYNTHETIC_DB_SCHEMA override these values.
         construction_year_source: census

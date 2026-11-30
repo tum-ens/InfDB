@@ -56,6 +56,17 @@ def filter_ags_by_state(ags_codes, state_prefix=None):
     return [ags for ags in normalized_codes if ags.startswith(state_prefix)]
 
 
+def _default_host_db_endpoint(override_env: str) -> str:
+    """Resolve the host-side DB endpoint, mapping Docker's host.docker.internal to localhost."""
+    explicit = os.getenv(override_env)
+    if explicit:
+        return explicit
+    env_host = os.getenv("SERVICES_POSTGRES_HOST")
+    if not env_host or env_host == "host.docker.internal":
+        return "localhost"
+    return env_host
+
+
 def parse_arguments(argv=None):
     """
     Parse and return command-line arguments for AGS processing.
@@ -97,8 +108,8 @@ def parse_arguments(argv=None):
     parser.add_argument("-n", type=int, default=5, dest="num_workers", help="Number of parallel workers (default: 5)")
     parser.add_argument(
         "--db-host",
-        default=os.getenv("INFDB_BENCHMARK_DB_HOST") or os.getenv("SERVICES_POSTGRES_HOST"),
-        help="Database endpoint used by this host-side orchestrator (no local default)",
+        default=_default_host_db_endpoint("INFDB_BENCHMARK_DB_HOST"),
+        help="Database endpoint used by this host-side orchestrator (maps host.docker.internal to localhost)",
     )
     parser.add_argument(
         "--db-port",
@@ -119,7 +130,7 @@ def parse_arguments(argv=None):
     parser.add_argument(
         "--use-active-stage", action="store_true", help="Pin each AGS run to its validated active staged build"
     )
-    parser.add_argument("--source-host", default=os.getenv("INFDB_SOURCE_HOST") or os.getenv("SERVICES_POSTGRES_HOST"))
+    parser.add_argument("--source-host", default=_default_host_db_endpoint("INFDB_SOURCE_HOST"))
     parser.add_argument(
         "--source-port", type=int, default=os.getenv("INFDB_SOURCE_PORT") or os.getenv("SERVICES_POSTGRES_EXPOSED_PORT")
     )

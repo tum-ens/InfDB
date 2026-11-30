@@ -64,3 +64,15 @@ def test_empty_state_selection_checked_before_clean_drops_schemas() -> None:
     check_pos = source.index("if not todo_ags:")
     drop_pos = source.index("DROP SCHEMA IF EXISTS basedata CASCADE;")
     assert check_pos < drop_pos
+
+
+def test_host_db_default_maps_docker_bridge_alias_to_localhost(monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = _load_tools_module()
+    monkeypatch.delenv("INFDB_BENCHMARK_DB_HOST", raising=False)
+    monkeypatch.setenv("SERVICES_POSTGRES_HOST", "host.docker.internal")
+    args = tools.parse_arguments(["-p", "linear", "-a", "09185149"])
+    assert args.db_host == "localhost"
+
+    monkeypatch.setenv("INFDB_BENCHMARK_DB_HOST", "db.example.org")
+    args_override = tools.parse_arguments(["-p", "linear", "-a", "09185149"])
+    assert args_override.db_host == "db.example.org"

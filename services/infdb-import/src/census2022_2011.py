@@ -107,6 +107,19 @@ def load(infdb: InfDB) -> None:
         sys.exit(1)
 
 
+def _parse_resolution(entry: Any) -> tuple[str, int]:
+    """Normalize a resolution entry from either {'label', 'resolution_meters'} or legacy '100m'/'1km' string."""
+    if isinstance(entry, dict):
+        return str(entry["label"]).strip(), int(entry["resolution_meters"])
+    label = str(entry).strip()
+    lower = label.lower()
+    if lower.endswith("km"):
+        return label, int(float(lower[:-2]) * 1000)
+    if lower.endswith("m"):
+        return label, int(float(lower[:-1]))
+    raise ValueError(f"Unsupported census resolution specification: {entry!r}")
+
+
 def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
     """Downloads, unzips, transforms, and loads one dataset to PostGIS.
 
@@ -148,7 +161,7 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
         utils.unzip(zip_file, folder_path, infdb)
         # Export to PostGIS for each configured resolution
         benchmark_resolutions = os.getenv("INFDB_BENCHMARK_ZENSUS_RESOLUTIONS")
-        resolutions: List[str] = (
+        resolutions: List[Any] = (
             [item.strip() for item in benchmark_resolutions.split(",") if item.strip()]
             if benchmark_resolutions
             else infdb.get_config_value([infdb.get_toolname(), "sources", "zensus_2022", "resolutions"])
@@ -159,25 +172,16 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
         epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")  # target DB SRID
 
         # Export to PostGIS
+        drop_existing = True
         for resolution in resolutions:
-            log.info("Processing %s with %s ...", dataset["name"], resolution)
+            res_label, res_meters = _parse_resolution(resolution)
+            log.info("Processing %s with %s ...", dataset["name"], res_label)
 
             # Search for corresponding CSV within the unzipped folder
-            csv_path = utils.get_file(folder_path, resolution, ".csv", infdb)
+            csv_path = utils.get_file(folder_path, res_label, ".csv", infdb)
             if not csv_path:
-                log.warning(f"No file for {dataset['name']} with resolution {resolution} found")
+                log.warning("No file for %s with resolution %s found", dataset["name"], res_label)
                 continue
-
-            # -------------------------
-            # FAST LOAD (NEW): COPY + server-side geometry creation
-            # This replaces: read CSV -> build GeoDataFrame -> gdf.to_postgis(...)
-            # Benefits:
-            #   * COPY is much faster than per-row inserts
-            #   * ST_MakePoint + ST_Transform happen inside PostGIS (C), not Python
-            # -------------------------
-            x_col = f"x_mp_{resolution}"  # Zensus CSV columns for X/Y per resolution
-            y_col = f"y_mp_{resolution}"
-            table_name = f"{prefix}_{dataset['year']}_{resolution}_{dataset['table_name']}"
 
             pivot = CENSUS_2011_PIVOTS.get(dataset["table_name"])
             if pivot:
@@ -187,13 +191,14 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                 # the pivoting sibling of fast_copy_points_csv instead of a
                 # straight column cast.
                 # -------------------------
+                pivot_table_name = f"{prefix}_{dataset['year']}_{res_label}_{dataset['table_name']}"
                 utils.fast_copy_pivoted_grid_csv(
                     infdb,
                     csv_path=csv_path,
                     schema=schema,
-                    table_name=table_name,
-                    x_col=x_col,
-                    y_col=y_col,
+                    table_name=pivot_table_name,
+                    x_col=f"x_mp_{res_label}",
+                    y_col=f"y_mp_{res_label}",
                     id_col="Gitter_ID_100m_neu",  # e.g. CRS3035RES100mN2686500E4335700
                     merkmal_col="Merkmal",
                     code_col="Auspraegung_Code",
@@ -215,6 +220,9 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                 #   * COPY is much faster than per-row inserts
                 #   * ST_MakePoint + ST_Transform happen inside PostGIS (C), not Python
                 # -------------------------
+                x_col = "x_mp"  # Zensus CSV columns for X/Y (suffix stripped in fast_copy_points_csv)
+                y_col = "y_mp"
+                table_name = f"{prefix}_{dataset['year']}_{dataset['table_name']}"
                 # column types from config
                 column_types = dataset.get("types", {}) or {}
                 # normalize keys to lowercase (safe)
@@ -227,17 +235,19 @@ def process_dataset(dataset: Dict[str, Any], tool_name: str) -> bool:
                     table_name=table_name,
                     x_col=x_col,
                     y_col=y_col,
+                    resolution_label=res_label,
+                    resolution_meters=res_meters,
                     srid_src=3035,  # source X/Y are in EPSG:3035 in the Zensus CSV
                     epsg=epsg,  # target SRID from DB config
-                    drop_existing=True,  # matches old 'replace' behavior
+                    drop_existing=drop_existing,  # matches old 'replace' behavior
                     create_spatial_index=True,  # gives you good query perf right away
                     clip_to_scope=True,  # Explicit clipping (default anyway)
                     column_types=column_types,  # custom column types from config
                 )
+                drop_existing = False
 
-            log.info(f"Processed successfully {csv_path}")
+            log.info("Processed successfully %s", csv_path)
 
-        # if we reach here without exceptions, this dataset was processed OK
         return True
 
     except Exception as err:
