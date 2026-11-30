@@ -36,6 +36,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolve the same dependency versions. CI runs `uv sync --locked` and fails when the lock file is out of date.
 
 ### Fixed
+- `linear-heat-density`: rerunning an AGS replaces its rows in a single transaction so vanished street segments do not remain, and parallel AGS workers serialize output table creation via `pg_advisory_xact_lock` (`tests/unit/test_lhd_rerun_and_init.py`).
+- `ro-heat`: added unit test coverage for TABULA kJ-to-J conversion (#179, `tests/unit/test_ro_heat_tabula_units.py`).
 - Leftovers of the package rename to `pyinfdb` (#121): `pgrstwatch` and `pygeowatch` require `pyinfdb`, the demo notebook imports `pyinfdb` (stored without outputs), and `gen_api_docs.py` reads `pyinfdb/` (`tests/unit/test_pyinfdb_name.py`).
 - `tools/infdb-metadata`: fixed table-metadata tuple unpacking, `run()` logger handling, non-zero exit on export failure, IRI `None` fallback, password masking in connection logs, and pointed the tracked `.env` at the local InfDB stack (`tests/unit/test_infdb_metadata.py`).
 - Sunpot core (`#19`): mounts the tracked `tools/sunpot/sunpotConfig.xml` read-only and propagates core run failures instead of reporting success (`tests/unit/test_sunpot_compose.py`).
