@@ -56,7 +56,20 @@ def _run_loader(load_fn: Callable[[InfDB], None]) -> None:
         gc.collect()
 
 
-def _run_import(infdb: InfDB, log) -> None:
+def _run_step(name: str, step: Callable[[InfDB], None], infdb: InfDB) -> tuple[str, int]:
+    """Runs an import step in the main process and returns (name, exit code) for the summary.
+
+    A failed step is logged and reported as failed; the import continues with the remaining steps.
+    """
+    try:
+        step(infdb)
+    except Exception:
+        infdb.get_logger().error("Step %s failed (see error above); continuing with the remaining steps", name)
+        return name, 1
+    return name, 0
+
+
+def _run_import(infdb: InfDB, log) -> list[str]:
     """Bootstraps loader and spawns data-loading processes.
 
     Behavior preserved:
@@ -75,10 +88,7 @@ def _run_import(infdb: InfDB, log) -> None:
     # if utils.if_active("package", infdb):00
     #     package.load(infdb)
 
-    # Check whether the database is available before continuing.
-    log.info("Database parameters: %s", mask_db_params(infdb.get_db_parameters_dict() or {}))
-    log.info("Checking database availability...")
-    utils.wait_for_database(infdb)
+    # Verify database stack compatibility before modifying schemas or importing.
     try:
         with infdb.connect() as db:
             compat = verify_server_stack(db)
@@ -142,8 +152,9 @@ def _run_import(infdb: InfDB, log) -> None:
     # Loaders write into these schemas; without bkg nothing else created "opendata" (#174).
     utils.ensure_source_schemas(infdb)
 
-    # Ensure that administrative areas are loaded for scope
-    bkg.load(infdb)
+    # Ensure that administrative areas are loaded for scope. A failure is reported in the
+    # summary; the loaders still run with the boundaries already in the database.
+    bkg_result = _run_step("bkg", bkg.load, infdb)
 
     # Launch data loading in parallel
     mp.freeze_support()
@@ -188,26 +199,24 @@ def _run_import(infdb: InfDB, log) -> None:
 
     # Create flat building tables (building_view + building_surface) directly
     # from citydb using the fortiss method.
-    utils.create_building_tables(infdb=infdb)
+    building_tables_result = _run_step("building_tables", utils.create_building_tables, infdb)
 
     # Summarize successes and failures using stored results
-    successful = [name for name, exitcode in process_results if exitcode == 0]
-    failed = [name for name, exitcode in process_results if exitcode != 0]
+    results = [bkg_result, *process_results, building_tables_result]
+    successful = [name for name, exitcode in results if exitcode == 0]
+    failed = [name for name, exitcode in results if exitcode != 0]
 
     if successful:
-        log.info("Successful processes (%d/%d): %s", len(successful), len(processes), ", ".join(successful))
+        log.info("Successful processes (%d/%d): %s", len(successful), len(results), ", ".join(successful))
     else:
         log.warning("No processes completed successfully.")
 
     if failed:
-        log.error("Failed processes (%d/%d): %s", len(failed), len(processes), ", ".join(failed))
+        log.error("Failed processes (%d/%d): %s", len(failed), len(results), ", ".join(failed))
     else:
         log.info("No processes failed.")
 
     log.info("Processes done")
-
-    if failed:
-        raise RuntimeError("Import run had failed loader processes: " + ", ".join(failed))
 
     # Clean up remaining multiprocessing resources
     import gc
@@ -219,8 +228,7 @@ def _run_import(infdb: InfDB, log) -> None:
 
     time.sleep(0.1)
 
-    if failed:
-        sys.exit(1)
+    return failed
 
 
 def main() -> None:
@@ -228,10 +236,24 @@ def main() -> None:
     infdb = InfDB(tool_name="infdb-import", config_path="configs/config-infdb-import.yml")
     log = infdb.get_logger()
     import_run_id = None
+    failed: list[str] = []
     try:
+        log.info("Database parameters: %s", mask_db_params(infdb.get_db_parameters_dict() or {}))
+        log.info("Checking database availability...")
+        utils.wait_for_database(infdb)
         import_run_id = import_revision.begin_import_run(infdb)
         log.info("Starting source import revision %s", import_run_id)
-        _run_import(infdb, log)
+        failed = _run_import(infdb, log)
+        if failed:
+            import_revision.finish_import_run(
+                infdb,
+                import_run_id,
+                "failed",
+                ("Import run had failed loader processes: " + ", ".join(failed))[:4000],
+            )
+        else:
+            import_revision.finish_import_run(infdb, import_run_id, "succeeded")
+            log.info("Source import revision %s completed successfully", import_run_id)
     except BaseException as exc:
         if import_run_id is not None:
             try:
@@ -239,11 +261,11 @@ def main() -> None:
             except Exception:
                 log.exception("Could not mark import revision %s as failed", import_run_id)
         raise
-    else:
-        import_revision.finish_import_run(infdb, import_run_id, "succeeded")
-        log.info("Source import revision %s completed successfully", import_run_id)
     finally:
         infdb.stop_logger()
+
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

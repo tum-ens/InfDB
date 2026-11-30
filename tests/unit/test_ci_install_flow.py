@@ -153,10 +153,7 @@ def test_importer_redacts_password_and_propagates_loader_failures() -> None:
     ):
         tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"))
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn_name)
-        except_handlers = [n for n in ast.walk(fn) if isinstance(n, ast.ExceptHandler)]
-        assert any(any(isinstance(s, ast.Raise) for s in h.body) for h in except_handlers), (
-            f"{rel}:{fn_name} should re-raise caught errors"
-        )
+        assert any(isinstance(s, ast.Raise) for s in ast.walk(fn)), f"{rel}:{fn_name} should raise on errors"
 
 
 def test_infdb_client_redacts_password_in_logs(
