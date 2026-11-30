@@ -119,14 +119,14 @@ case "$1" in
         # Start the specified profile
         docker compose -f "$(dirname "$0")/compose.yml" \
             -p "$PROJECT" \
-            --profile "$NAME" up\
-            --remove-orphans
+            --profile "$NAME" up \
+            --remove-orphans --abort-on-container-failure
         UP_STATUS=$?
 
         # Stop and remove containers, networks, images, and volumes created by up
         docker compose -f "$(dirname "$0")/compose.yml" \
             -p "$PROJECT" \
-            --profile "$NAME" down\
+            --profile "$NAME" down \
             --volumes --remove-orphans  # --rmi all
         exit "$UP_STATUS"
         ;;
@@ -134,7 +134,7 @@ case "$1" in
         echo "Running tool: $NAME"
 
         # Start the specified tool without dependencies
-        docker compose -f "$(dirname "$0")/compose.yml" -p "$PROJECT" up --no-deps --remove-orphans $OPTIONS "$NAME"
+        docker compose -f "$(dirname "$0")/compose.yml" -p "$PROJECT" up --no-deps --remove-orphans --exit-code-from "$NAME" $OPTIONS "$NAME"
         UP_STATUS=$?
 
         # Stop and remove containers, networks, images, and volumes created by up
