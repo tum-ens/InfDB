@@ -740,6 +740,8 @@ def fast_copy_points_csv(
     table_name: str,
     x_col: str,
     y_col: str,
+    resolution_label: str,
+    resolution_meters: int,
     srid_src: int = 3035,
     epsg: int = None,
     drop_existing: bool = True,
@@ -754,10 +756,14 @@ def fast_copy_points_csv(
     # Read CSV header
     with open(csv_path, "r", encoding="utf-8", errors="replace", newline="") as f:
         reader = csv.reader(f, delimiter=";")
-        header = [h.strip().lower() for h in next(reader)]
+        header_res = [h.strip().lower() for h in next(reader)]
+        header = [h.removesuffix("_" + resolution_label) for h in header_res]
 
-    if x_col.lower() not in header or y_col.lower() not in header:
-        raise ValueError(f"Missing coordinate columns: {x_col}, {y_col}")
+    x_col_res = x_col + "_" + resolution_label
+    y_col_res = y_col + "_" + resolution_label
+
+    if x_col_res.lower() not in header_res or y_col_res.lower() not in header_res:
+        raise ValueError(f"Missing coordinate columns: {x_col_res}, {y_col_res}")
 
     # Connect to database
     conn = psycopg2.connect(
@@ -792,17 +798,14 @@ def fast_copy_points_csv(
             )
 
         # Step 4: Build SELECT with type casts (x/y + YAML-driven types)
-        x_l = x_col.lower()
-        y_l = y_col.lower()
-
         column_types = column_types or {}
         # make keys lowercase and types lowercase
         column_types = {k.strip().lower(): v.strip().lower() for k, v in column_types.items()}
 
         def cast_expr(c: str) -> str:
             # Always cast coordinates (usually safe)
-            if c in (x_l, y_l):
-                return f'"{c}"::double precision AS "{c}"'
+            if c in (x_col, y_col):
+                return f'"{c}"::integer AS "{c}"'
 
             t = column_types.get(c)
             if not t:
@@ -830,7 +833,14 @@ def fast_copy_points_csv(
 
             return f'"{c}"::{t} AS "{c}"'
 
-        select_cols = ", ".join(cast_expr(c) for c in header)
+        select_cols_cast = ", ".join(cast_expr(c) for c in header)
+
+        # Step 4.5 Create a second staging table with the cast values
+        cur.execute(f'DROP TABLE IF EXISTS "{schema}"."{staging}_2" CASCADE;')
+        cur.execute(f"""
+            CREATE TABLE "{schema}"."{staging}_2" AS
+            SELECT {select_cols_cast} FROM "{schema}"."{staging}"
+        """)
 
         # Step 5: Get clipping WHERE clause
         where_clause = ""
@@ -855,37 +865,53 @@ def fast_copy_points_csv(
                 """
                 log.info(f"Clipping enabled: {clip_method} method")
 
-        # Step 6: Create final table with geometry + clipping in one SQL
-        log.info(f"Creating final table{' with clipping' if where_clause else ''}...")
+        # Step 6: Create or modify final table with geometry + clipping in one SQL
+        if drop_existing:
+            log.info(f"Creating final table{' with clipping' if where_clause else ''}...")
+            table = f'CREATE TABLE "{schema}"."{table_name}" AS'
+        else:
+            log.info(f"Appending to existing table{' with clipping' if where_clause else ''}...")
+            table = f'INSERT INTO "{schema}"."{table_name}"'
+
+        resolution_meters = int(resolution_meters)
+        filter_clause = (
+            f"{where_clause}\nAND gc.resolution_meters = {resolution_meters}"
+            if where_clause.strip()
+            else f"WHERE gc.resolution_meters = {resolution_meters}"
+        )
+
         cur.execute(f"""
-            CREATE TABLE "{schema}"."{table_name}" AS
+            {table}
             SELECT
-                {select_cols},
-                ST_Transform(
-                    ST_SetSRID(
-                        ST_MakePoint(
-                            "{x_col}"::double precision,
-                            "{y_col}"::double precision
-                        ),
-                        {srid_src}
-                    ),
-                    {epsg}
-                )::geometry(Point, {epsg}) AS geom
-            FROM "{schema}"."{staging}"
-            {where_clause};
+                cs.*,
+                {resolution_meters} as resolution_meters,
+                gc.geom
+            FROM "{schema}"."{staging}_2" cs
+            JOIN {schema}.grid_cells gc
+                USING (x_mp, y_mp)
+            {filter_clause};
         """)
 
         # Step 8: Create spatial index
         if create_spatial_index:
-            log.info("Creating spatial index...")
-            cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
+            if drop_existing:
+                log.info("Creating spatial index...")
+                cur.execute(f'CREATE INDEX "{table_name}_geom_gix" ON "{schema}"."{table_name}" USING GIST (geom);')
+            else:
+                log.info("Updating spatial index...")
+                cur.execute(f'REINDEX TABLE "{schema}"."{table_name}"')
 
         # Step 9: Index the grid coordinates, which is how downstream tools join these tables
-        cur.execute(f'CREATE INDEX "{table_name}_mp_idx" ON "{schema}"."{table_name}" ("{x_col}", "{y_col}");')
+        if drop_existing:
+            cur.execute(
+                f'CREATE INDEX IF NOT EXISTS "{table_name}_mp_idx" '
+                f'ON "{schema}"."{table_name}" ("{x_col}", "{y_col}", resolution_meters);'
+            )
 
     finally:
-        # Cleanup: Drop staging table
+        # Cleanup: Drop staging tables
         cur.execute(f'DROP TABLE IF EXISTS "{schema}"."{staging}" CASCADE;')
+        cur.execute(f'DROP TABLE IF EXISTS "{schema}"."{staging}_2" CASCADE;')
         cur.close()
         conn.close()
 
@@ -1037,6 +1063,7 @@ def fast_copy_pivoted_grid_csv(
     finally:
         # Cleanup: Drop staging table
         cur.execute(f'DROP TABLE IF EXISTS "{schema}"."{staging}" CASCADE;')
+        cur.execute(f'DROP TABLE IF EXISTS "{schema}"."{staging}_2" CASCADE;')
         cur.close()
         conn.close()
 

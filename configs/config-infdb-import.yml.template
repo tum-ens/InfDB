@@ -256,9 +256,12 @@ infdb-import:
         zensus_2022:
             status: active
             resolutions:
-                - 10km
-                - 1km
-                - 100m
+              - label: 10km
+                resolution_meters: 10000
+              - label: 1km
+                resolution_meters: 1000
+              - label: 100m
+                resolution_meters: 100
             years:
                 - 2022
                 - 2011

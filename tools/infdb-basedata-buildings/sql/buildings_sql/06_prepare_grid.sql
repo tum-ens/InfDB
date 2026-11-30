@@ -55,17 +55,19 @@ ANALYZE temp_buildings_grid_100m;
 -- Update with population data
 UPDATE temp_buildings_grid_100m
 SET einwohner = pop.einwohner
-FROM {input_schema}.zensus_2022_100m_bevoelkerungszahl pop
-WHERE temp_buildings_grid_100m.x_mp = pop.x_mp_100m
-  AND temp_buildings_grid_100m.y_mp = pop.y_mp_100m;
+FROM {input_schema}.zensus_2022_bevoelkerungszahl pop
+WHERE temp_buildings_grid_100m.x_mp = pop.x_mp
+  AND temp_buildings_grid_100m.y_mp = pop.y_mp
+  AND pop.resolution_meters = 100;
 
 -- Update with household size data
 UPDATE temp_buildings_grid_100m
 SET durchschnhhgroesse = hh.durchschnhhgroesse,
     werterlaeuternde_zeichen = hh.werterlaeuternde_zeichen
-FROM {input_schema}.zensus_2022_100m_durchschn_haushaltsgroesse hh
-WHERE temp_buildings_grid_100m.x_mp = hh.x_mp_100m
-  AND temp_buildings_grid_100m.y_mp = hh.y_mp_100m;
+FROM {input_schema}.zensus_2022_durchschn_haushaltsgroesse hh
+WHERE temp_buildings_grid_100m.x_mp = hh.x_mp
+  AND temp_buildings_grid_100m.y_mp = hh.y_mp
+  AND hh.resolution_meters = 100;
 
 -- Update with construction year data
 UPDATE temp_buildings_grid_100m
@@ -77,12 +79,13 @@ SET vor1919 = bauj.vor1919,
   a2001bis2010 = bauj.a2001bis2010,
   a2011bis2019 = bauj.a2011bis2019,
   a2020undspaeter = bauj.a2020undspaeter
-FROM {input_schema}.zensus_2022_100m_gebaeude_baujahr_mikrozensus bauj
-WHERE temp_buildings_grid_100m.x_mp = bauj.x_mp_100m
-  AND temp_buildings_grid_100m.y_mp = bauj.y_mp_100m;
+FROM {input_schema}.zensus_2022_gebaeude_baujahr_mikrozensus bauj
+WHERE temp_buildings_grid_100m.x_mp = bauj.x_mp
+  AND temp_buildings_grid_100m.y_mp = bauj.y_mp
+  AND bauj.resolution_meters = 100;
 
 -- Update with building type data conditional on the resolution variable
-UPDATE temp_buildings_grid_{census_building_type_resolution}
+UPDATE temp_buildings_grid_{census_building_type_resolution_label}
 SET insgesamt_gebaeude = bld.insgesamt_gebaeude,
   freiefh = bld.freiefh,
   efh_dhh = bld.efh_dhh,
@@ -94,6 +97,7 @@ SET insgesamt_gebaeude = bld.insgesamt_gebaeude,
   mfh_7bis12wohnungen = bld.mfh_7bis12wohnungen,
   mfh_13undmehrwohnungen = bld.mfh_13undmehrwohnungen,
   anderergebaeudetyp = bld.anderergebaeudetyp
-FROM {input_schema}.zensus_2022_{census_building_type_resolution}_gebaeude_typ_groesse bld
-WHERE temp_buildings_grid_{census_building_type_resolution}.x_mp = bld.x_mp_{census_building_type_resolution}
-  AND temp_buildings_grid_{census_building_type_resolution}.y_mp = bld.y_mp_{census_building_type_resolution};
+FROM {input_schema}.zensus_2022_gebaeude_typ_groesse bld
+WHERE temp_buildings_grid_{census_building_type_resolution_label}.x_mp = bld.x_mp
+  AND temp_buildings_grid_{census_building_type_resolution_label}.y_mp = bld.y_mp
+  AND bld.resolution_meters = {census_building_type_resolution_meters};
