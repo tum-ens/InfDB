@@ -457,6 +457,66 @@ def _resolve_source_revision(args: argparse.Namespace) -> tuple[str, str]:
     return "import_run", _latest_source_import(args)
 
 
+def _verify_destination_fdw_sources(
+    prefix: list[str],
+    env: dict[str, str],
+    args: argparse.Namespace,
+    relations: list[StageRelation],
+) -> None:
+    """Verify destination FDW relations exist, are readable, and target the expected source database."""
+    unique_sources = sorted({(spec.source_schema, spec.source_relation) for spec in relations})
+    missing_sources: list[str] = []
+    for schema, relation in unique_sources:
+        fq = f'"{schema}"."{relation}"'
+        check_sql = (
+            "SELECT COALESCE(("
+            "  SELECT s.srvname || '|' || COALESCE(array_to_string(s.srvoptions, ','), '')"
+            "  FROM pg_class c"
+            "  JOIN pg_namespace n ON n.oid = c.relnamespace"
+            "  LEFT JOIN pg_foreign_table ft ON ft.ftrelid = c.oid"
+            "  LEFT JOIN pg_foreign_server s ON s.oid = ft.ftserver"
+            f"  WHERE n.nspname = {_quote_literal(schema)} AND c.relname = {_quote_literal(relation)}"
+            "  LIMIT 1"
+            "), '');"
+        )
+        proc = subprocess.run(
+            prefix + ["-v", "ON_ERROR_STOP=1", "-At", "-c", check_sql],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+        if proc.returncode:
+            raise RuntimeError(f"Could not inspect destination source relation {fq}: {proc.stderr.strip()}")
+        info = proc.stdout.strip()
+        if not info:
+            missing_sources.append(f"{schema}.{relation}")
+            continue
+        srvname, raw_opts = (info.split("|", 1) + [""])[:2]
+        if srvname:
+            opts = dict(item.split("=", 1) for item in raw_opts.split(",") if "=" in item)
+            fdw_dbname = opts.get("dbname")
+            if fdw_dbname and fdw_dbname != args.source_database:
+                raise RuntimeError(
+                    f"Destination FDW server {srvname!r} for {schema}.{relation} targets database "
+                    f"{fdw_dbname!r}, which does not match --source-database {args.source_database!r}; "
+                    "refusing to stage data under a mismatched source revision"
+                )
+        probe = subprocess.run(
+            prefix + ["-v", "ON_ERROR_STOP=1", "-At", "-c", f"SELECT 1 FROM {fq} LIMIT 1;"],
+            text=True,
+            capture_output=True,
+            env=env,
+        )
+        if probe.returncode:
+            raise RuntimeError(
+                f"Destination source relation {fq} is not readable before staging: {probe.stderr.strip()}"
+            )
+    if missing_sources:
+        raise RuntimeError(
+            "Destination is missing required source relations before staging: " + ", ".join(missing_sources)
+        )
+
+
 def prepare(args: argparse.Namespace) -> dict:
     prefix = [
         "psql",
@@ -512,6 +572,7 @@ def prepare(args: argparse.Namespace) -> dict:
         raise RuntimeError(
             "Preflight estimate exceeds --max-stage-bytes with 3x headroom; no stage tables were created"
         )
+    _verify_destination_fdw_sources(prefix, env, args, relations)
 
     def run(sql: str) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(prefix + ["-v", "ON_ERROR_STOP=1", "-c", sql], text=True, capture_output=True, env=env)
