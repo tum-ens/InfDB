@@ -823,3 +823,29 @@ infdb-import:
                 - "Gebaeude_Fortschreibung_moderat"
                 - "Gebaeude_Fortschreibung_hoch"
                 - "Gebaeude_Fortschreibung_erhoeht"
+        open_mastr:
+            status: not-active
+            path: "{infdb-import/path/opendata}/open_mastr/"
+            schema: open_mastr
+            # date: "latest"
+            date: "20261001"              # <--- new snapshot every 3 Months (10. Sep 2026) (e.g. 20260701, 20260401, 20260101)
+            number_of_processes: 0        # 0 means use recommended amount
+            data:
+              - "biomass"                 #  < 10s
+              - "hydro"                   #  < 10s
+              - "balancing_area"          #  < 10s
+              - "electricity_consumer"    #  < 10s
+              - "permit"                  #  < 10s
+              - "deleted_units"           #  < 15s
+              - "deleted_market_actors"   #  < 15s
+              - "retrofit_units"          #  < 10s
+              - "nuclear"                 #  < 10s
+              - "gas"                     #  < 10s
+              - "gsgk"                    #  < 10s
+              - "wind"                    #  < 30s
+              # - "combustion"              #  < 1m
+              # - "location"                #  < 5m
+              # - "market"                  #  < 5m
+              # - "grid"                    #  < 5m
+              # - "storage"                 #  < 15m
+              # - "solar"                   #  < 20m
