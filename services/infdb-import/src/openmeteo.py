@@ -3,9 +3,9 @@ import os
 import sys
 from typing import Any, Dict
 
-import pyinfdb as InfDB
 import openmeteo_requests
 import pandas as pd
+import pyinfdb as InfDB
 import requests_cache
 from retry_requests import retry
 
@@ -199,7 +199,7 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                             log.debug("Metadata record for %s, grid %s: id=%s", variable_name, grid_id, ts_metadata_id)
                 except Exception as e:
                     log.error("Failed to insert/retrieve metadata record for %s: %s", variable_name, e)
-                    continue
+                    raise
 
                 # Prepare COPY buffer
                 hourly_data["value"] = variable_data
@@ -236,6 +236,7 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                     except Exception:
                         pass
                     log.error("Failed to COPY hourly data for %s to Postgres: %s", variable_name, e)
+                    raise
 
 
 def load(infdb: InfDB) -> bool:

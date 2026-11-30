@@ -1,4 +1,5 @@
 # .gitlab-ci.yml
+# All jobs run on the self-hosted project runner (shell executor).
 
 # Global variables
 variables:
@@ -8,14 +9,13 @@ variables:
 # Default tags for all jobs
 default:
   tags:
-    - infdb-feature
-    - docker
-    - python
+    - infdb-proxmox
 
 # Ensure uv is available on shell runners (installs to ~/.local/bin if missing)
 before_script:
-  - which uv || curl -LsSf https://astral.sh/uv/install.sh | sh
   - export PATH="$HOME/.local/bin:$PATH"
+  - command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
+  - uv sync --locked --group test
 
 
 # Cache configuration
@@ -23,7 +23,6 @@ cache:
   paths:
     - .cache/pip
     - .cache/uv
-    - .venv/
 
 # Stages
 stages:
@@ -32,27 +31,34 @@ stages:
   - lint
   - docs
 
-# Setup job
+# Verify the environment before running the checks. Each job recreates its own venv.
 setup:
   stage: setup
   script:
-    - uv sync --group=test
-  artifacts:
-    paths:
-      - .venv/
-    expire_in: 1 hour
+    - uv pip check
+
+# services/infdb-import/uv.lock references pyinfdb by its container path, so it is checked inside the uv image.
+import-lock:
+  stage: setup
+  before_script: []
+  script:
+    - >-
+      docker run --rm -e UV_CACHE_DIR=/tmp/uv
+      -v "$CI_PROJECT_DIR/services/infdb-import:/workspaces/infdb-import:ro"
+      -v "$CI_PROJECT_DIR/src/infdb_package:/workspaces/infdb_package:ro"
+      -w /workspaces/infdb-import ghcr.io/astral-sh/uv:python3.12-trixie-slim uv lock --check
 
 ## Test job
 test:
   stage: test
-  dependencies:
-    - setup
   script:
     - source .venv/bin/activate
-    - pytest --cov=src --cov-report=xml --cov-report=html
+    - pytest --cov=src --cov-report=xml --cov-report=html --junitxml=junit.xml
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   artifacts:
+    when: always
     reports:
+      junit: junit.xml
       coverage_report:
         coverage_format: cobertura
         path: coverage.xml
@@ -60,32 +66,45 @@ test:
       - htmlcov/
     expire_in: 1 week
 
+# End-to-end README installation, PostgreSQL 18 / 3DCityDB 5.1.4 stack verification,
+# multi-package imports against running/stopped DBs, and shared import volume survival.
+readme-install-e2e:
+  stage: test
+  timeout: 45m
+  variables:
+    RUNNER_SCRIPT_TIMEOUT: "35m"
+    RUNNER_AFTER_SCRIPT_TIMEOUT: "5m"
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+  script:
+    - source .venv/bin/activate
+    - bash tests/ci/readme_install_e2e.sh
+  after_script:
+    - bash tests/ci/readme_install_e2e.sh --cleanup-only || true
+
 pre-commit-hook:
   stage: lint
-  dependencies:
-    - setup
   script:
-    - apt-get update && apt-get install -y git
+    - git --version  # Provision Git on the runner host, not from an unprivileged job.
     - source .venv/bin/activate
     - pre-commit run --all-files
-  allow_failure: true
 
 # Linting job
 lint:
   stage: lint
-  dependencies:
-    - setup
   script:
     - source .venv/bin/activate
-    - ruff check .
-    - ruff format --check .
-  allow_failure: true
+    - |
+      result=0
+      ruff check . || result=$?
+      ruff format --check . || result=$?
+      exit "$result"
 
 # Type checking
 type-check:
   stage: lint
-  dependencies:
-    - setup
   script:
     - source .venv/bin/activate
     - mypy src
@@ -93,7 +112,8 @@ type-check:
     - mypy services/infdb-api/fastapi
     - mypy services/infdb-api/postgrest
     - mypy services/infdb-api/pygeoapi
-    - mypy tools/infdb-basedata
+    - mypy tools/infdb-basedata-buildings
+    - mypy tools/infdb-basedata-ways
     #- mypy tools/infdb-import
     #- mypy tools/infdb-metadata
     #- mypy tools/buildings-to-street
@@ -102,36 +122,44 @@ type-check:
     - mypy tools/linear-heat-density
     #- mypy tools/sunpot
 
-  allow_failure: true
-
-# Security check
-# Bandit:
-#  - Low level issues should not block but can  .
- # - Some options only exist in CLI, thus not stored in pyprojct.toml
+# Security checks block the pipeline.
 # B608: SQL strings in Python is used a lot, ideally should be refactored: https://bandit.readthedocs.io/en/latest/plugins/b608_hardcoded_sql_expressions.html
+# pip-audit checks both uv.lock files against PyPI/OSV advisories without requiring an account.
+# If an upstream advisory has no fix yet, pass `--ignore-vuln <ID>` with a documented justification and follow-up issue.
 
 security:
   stage: lint
-  dependencies:
-    - setup
   script:
     - source .venv/bin/activate
-    - bandit -r **/*.py --severity-level medium --exclude build --skip "B608"
-    - safety scan
-  allow_failure: true
+    # Scan this repository's tracked Python sources. Submodule repositories need separate scans.
+    - |
+      result=0
+      git ls-files -z -- '*.py' | xargs -0 bandit --severity-level medium --skip B608 -- || result=$?
+      for project in . services/infdb-import; do
+        req_file="$(mktemp)"
+        if ! (cd "$project" && uv export --frozen --all-groups --no-emit-project --no-emit-local \
+          --format requirements-txt --quiet) > "$req_file"; then
+          echo "uv export failed for $project/uv.lock" >&2
+          result=1
+          rm -f "$req_file"
+          continue
+        fi
+        echo "pip-audit: $project/uv.lock"
+        pip-audit --disable-pip --require-hashes --progress-spinner off -r "$req_file" || result=$?
+        rm -f "$req_file"
+      done
+      exit "$result"
 
 
 pages:
   stage: docs
-  dependencies:
-    - setup
   script:
     - source .venv/bin/activate
     - mkdocs build -f docs/mkdocs/mkdocs.yml --site-dir ../../public
   cache:
     key: ${CI_COMMIT_REF_SLUG}
     paths:
-      - ~/.cache/ 
+      - .cache/uv/
   artifacts:
     paths:
       - public

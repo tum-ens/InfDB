@@ -1,7 +1,9 @@
 import multiprocessing as mp
+import sys
 from typing import Callable, List
 
 from pyinfdb import InfDB
+from pyinfdb.db_compatibility import verify_server_stack
 
 from src import (
     basemap,
@@ -78,17 +80,24 @@ def main() -> None:
     #     package.load(infdb)
 
     # Check whether the database is available before continuing.
-    log.info(f"Database parameters: {infdb.get_db_parameters_dict()}")
+    safe_db_params = {k: ("***" if k == "password" else v) for k, v in (infdb.get_db_parameters_dict() or {}).items()}
+    log.info("Database parameters: %s", safe_db_params)
     log.info("Checking database availability...")
     try:
         with infdb.connect() as db:
             db.execute_query("SELECT 1;")
-        log.info("Database is available.")
+            compat = verify_server_stack(db)
+            if not compat.compatible:
+                details = "; ".join(compat.issues)
+                raise RuntimeError(
+                    f"Incompatible database stack ({details}). "
+                    "Refusing to drop schemas or import into an incompatible database. "
+                    "See docs/mkdocs/docs/usage/services/infdb-db.md for upgrade steps."
+                )
+        log.info("Database is available and compatible (PostgreSQL %s).", compat.pg_major)
     except Exception as e:
-        log.error(f"Database is not available: {str(e)}")
+        log.error(f"Database preflight failed: {str(e)}")
         raise
-
-    
 
     # Set up Foreign Data Wrapper (FDW) if active
     if utils.if_active("fdw", infdb):
@@ -191,6 +200,9 @@ def main() -> None:
     import time
 
     time.sleep(0.1)
+
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

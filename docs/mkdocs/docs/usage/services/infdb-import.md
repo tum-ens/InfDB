@@ -62,7 +62,7 @@ infdb-import:
     scope:
         - "09162000"  # Municipality Key (AGS)
     config-infdb: "config-infdb.yml"
-    
+
     # Database Connection (uses defaults if None)
     hosts:
         postgres:
@@ -71,8 +71,8 @@ infdb-import:
             db: None
             host: None
             exposed_port: None
-            epsg: None 
-            
+            epsg: None
+
     sources:
         zensus_2022:
             status: active
@@ -86,7 +86,7 @@ infdb-import:
 ```
 
 ## Data Storage
-The downloaded and processed raw data files are stored in a dedicated volume within the Docker environment (`infdb-import-data`). This ensures persistence between runs while allowing easy removal without enhanced privileges.
+The downloaded and processed raw data files are stored in a shared external Docker volume (`IMPORT_DATA_VOLUME`, default `infdb-import-data`). `infdb.sh start` and `infdb.sh import` create this volume on demand if it does not exist yet, while `infdb.sh remove` leaves it intact so other installations on the same host keep their cached downloads. To delete the shared cache explicitly, run `docker volume rm infdb-import-data`. When running services without `infdb.sh` (e.g., `services/infdb-http`), create the volume once via `docker volume create infdb-import-data`.
 
 ## Developer Guide: Registering New Data Sources
 

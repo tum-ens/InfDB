@@ -23,7 +23,7 @@ RUN install -d /usr/share/postgresql-common/pgdg && \
     bash -c "echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg main' > /etc/apt/sources.list.d/pgdg.list" && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
-      postgresql-client-17 \
+      postgresql-client-18 \
       postgis \
     && rm -rf /var/lib/apt/lists/*
 
@@ -33,7 +33,8 @@ RUN sh /uv-installer.sh && rm /uv-installer.sh
 ENV PATH="/root/.local/bin/:$PATH"
 
 # Project files in WORKDIR so uv and InfDB can see them
-COPY pyproject.toml pyproject.toml
+# uv.lock pins the resolved dependency versions; `uv run` keeps them unless pyproject.toml changes
+COPY pyproject.toml uv.lock ./
 
 # Source code in WORKDIR
 COPY src src
