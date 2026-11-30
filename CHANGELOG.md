@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- `linear-heat-density`: the result column is now `linear_heat_density_residential`, since the default heat demand
+  input only covers residential demand. Existing tables are migrated on initialization; `linear_heat_density` stays
+  readable as a read-only generated column and in the rounded view (#138).
 - **Default import config (`configs/config-infdb-import.yml.template`):** Set `dwd` to `status: not-active` by default because it requires project credentials; public demo imports work out of the box and users with credentials can re-enable `dwd`.
 - **CI quality gates are now blocking:** Removed `allow_failure: true` from `pre-commit-hook`, `lint`, `type-check`,
   and `security`, replaced `safety scan` (which required an interactive account login in CI) with `pip-audit` across
@@ -24,6 +27,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database, then restore or re-import your data before removing the old volume.
 
 ### Added
+- ro-heat: ventilation losses and internal gains after TABULA/DIN EN 12831 for the EnTiSe methods (1R0C, 1R1C),
+  configurable via `air_change_rate` (shipped config 0.5 1/h, as decided in #158) and `internal_gains` (3 W/m²
+  reference floor area). Based on the original change by Martin Neumayer (!128), which used a fixed 0.25 1/h.
+- ro-heat: configurable heating season (`heating_season_start`/`heating_season_end`, MM-DD) sets heating outside
+  the season to zero for all methods, and a configurable cooling setpoint (`cooling_setpoint`, default 24 °C) (#156).
+  Based on the original change by Martin Neumayer (!125). The shipped config enables the season 10-01 to 04-30 and
+  a cooling setpoint of 26 °C, so results change compared to earlier runs. With 1R0C_internal a rerun now writes 0
+  for buildings without heating hours instead of keeping their previous result.
+- Read-only building geometry checks for basedata-buildings (invalid or empty geometries, SRID mismatch, implausible
+  shapes) in the data-quality check format (#136).
+- Rounded output views (`basedata.buildings_rounded`, `ro_heat.*_rounded`, `linear_heat_density.<table>_rounded`)
+  for display and export; stored values keep full precision (#137).
 - Optional Zenodo synthetic building probability importer (`tools/synthetic-building-import`) with municipality scope,
   verified caching, transactional region updates, coverage reports, and public token-free downloads (`infdb.sh import --synthetic` / `--synthetic-only`).
 - Optional synthetic construction-period assignment in `infdb-basedata-buildings`, using
@@ -42,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolve the same dependency versions. CI runs `uv sync --locked` and fails when the lock file is out of date.
 
 ### Fixed
+- `ro-heat`: the EnTiSe methods (1R0C, 1R1C) now also write `annual_heating_demand` (kWh, peak W), so
+  linear-heat-density works with them; existing schemas gain the table on the next run (#172).
+- `tools/tools.sh` usage now shows the required AGS argument, propagates `docker compose up` exit codes (`--abort-on-container-failure` / `--exit-code-from`), and drops the unused fourth `OPTIONS` argument (it could never be set because the script requires exactly three arguments).
+- `tools/tools.py` exits with code 130 instead of 0 when cancelled with Ctrl+C, so scripts and CI no longer treat a
+  cancelled run as successful (#181).
 - `linear-heat-density`: rerunning an AGS replaces its rows in a single transaction so vanished street segments do not remain, and parallel AGS workers serialize output table creation via `pg_advisory_xact_lock` (`tests/unit/test_lhd_rerun_and_init.py`).
 - `ro-heat`: added unit test coverage for TABULA kJ-to-J conversion (#179, `tests/unit/test_ro_heat_tabula_units.py`).
 - Leftovers of the package rename to `pyinfdb` (#121): `pgrstwatch` and `pygeowatch` require `pyinfdb`, the demo notebook imports `pyinfdb` (stored without outputs), and `gen_api_docs.py` reads `pyinfdb/` (`tests/unit/test_pyinfdb_name.py`).

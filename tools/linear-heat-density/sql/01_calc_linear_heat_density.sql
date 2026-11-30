@@ -42,8 +42,12 @@ street_heat_demand AS (
     GROUP BY
         bts.{buildings_to_streets_ways_id_column}
 )
--- Insert or update records with calculated linear heat density
-INSERT INTO {output_schema}.{output_table}
+-- Insert or update records with calculated linear heat density.
+-- linear_heat_density is a generated alias (#138) and is not written.
+INSERT INTO {output_schema}.{output_table} (
+    street_id, geom, total_heat_demand, street_length,
+    linear_heat_density_residential, gemeindeschluessel, changelog_id
+)
 SELECT
     sl.street_id,
     sl.geom,
@@ -64,7 +68,7 @@ ON CONFLICT (street_id) DO UPDATE SET
     geom = EXCLUDED.geom,
     total_heat_demand = EXCLUDED.total_heat_demand,
     street_length = EXCLUDED.street_length,
-    linear_heat_density = EXCLUDED.linear_heat_density,
+    linear_heat_density_residential = EXCLUDED.linear_heat_density_residential,
     gemeindeschluessel = EXCLUDED.gemeindeschluessel,
     changelog_id = EXCLUDED.changelog_id;
 

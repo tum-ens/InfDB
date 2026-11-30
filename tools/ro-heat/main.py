@@ -8,10 +8,22 @@ from entise.core.generator import Generator  # type: ignore
 from entise.io.storage import PostgresTimescaleStorage, StorageConfig  # type: ignore
 from pyinfdb import InfDB
 
-from src import refurbishment, tabula_handling, timedata
+from src import heating_season, refurbishment, tabula_handling, timedata, ventilation_gains
 
 # Parameters
 construction_year_col = "construction_year"
+default_cooling_setpoint = 24.0  # °C, used when the config has no cooling_setpoint
+
+
+class SeasonalGenerator(Generator):
+    """EnTiSe generator that drops heating loads outside the configured heating season (#156)."""
+
+    def __init__(self, season):
+        super().__init__()
+        self.season = season
+
+    def _process_object(self, obj, data):
+        return heating_season.mask_heating(super()._process_object(obj, data), self.season)
 
 
 def main():
@@ -48,7 +60,16 @@ def main():
     method = infdbhandler.get_config_value(["ro-heat", "data", "input", "method"])
     random_seed = infdbhandler.get_config_value(["ro-heat", "data", "input", "random_seed"])
     heating_setpoint = infdbhandler.get_config_value(["ro-heat", "data", "input", "heating_setpoint"])
+    cooling_setpoint = infdbhandler.get_config_value(["ro-heat", "data", "input", "cooling_setpoint"])
+    if cooling_setpoint is None:
+        cooling_setpoint = default_cooling_setpoint
+    season = heating_season.parse_season(
+        infdbhandler.get_config_value(["ro-heat", "data", "input", "heating_season_start"]),
+        infdbhandler.get_config_value(["ro-heat", "data", "input", "heating_season_end"]),
+    )
     heated_area_ratio = infdbhandler.get_config_value(["ro-heat", "data", "input", "Heated_Area_Ratio"])
+    air_change_rate = infdbhandler.get_config_value(["ro-heat", "data", "input", "air_change_rate"])
+    internal_gains = infdbhandler.get_config_value(["ro-heat", "data", "input", "internal_gains"])
     rng = np.random.default_rng(seed=random_seed)
 
     try:
@@ -180,6 +201,7 @@ def main():
                 "start_time": start_time,
                 "end_time": end_time,
                 "temp_in": heating_setpoint,
+                "heating_season": heating_season.sql_condition(season, "ts.time"),
                 "tool_name": infdbhandler.get_toolname(),
                 "process_id": os.getpid(),
             }
@@ -215,10 +237,11 @@ def main():
             )
             entise_input["hvac"] = method
             entise_input["min_temperature[C]"] = heating_setpoint
-            entise_input["max_temperature[C]"] = 24.0
+            entise_input["max_temperature[C]"] = cooling_setpoint
             entise_input["init_temperature[C]"] = heating_setpoint
             entise_input["gains_solar"] = 0.0
-            entise_input["ventilation[W K-1]"] = 0.0
+            # Ventilation and internal gains according to TABULA/DIN EN 12831 (#158)
+            ventilation_gains.add_ventilation_and_gains(entise_input, harmonized_df, air_change_rate, internal_gains)
 
             entise_input = entise_input.merge(
                 bld2ts[["bld_objectid", "ts_metadata_id"]].rename(columns={"ts_metadata_id": "weather"}),
@@ -228,7 +251,8 @@ def main():
             ).drop(columns=["bld_objectid"])
 
             # Initialize the generator
-            gen = Generator()
+            # Outside the heating season the heating load is set to zero before storing and summarising
+            gen = Generator() if season is None else SeasonalGenerator(season)
             gen.add_objects(entise_input)
 
             # Storage configuration: ro-heat injects the domain-specific mapping
@@ -277,6 +301,11 @@ def main():
             infdblog.info(summary.head())
         else:
             raise ValueError("Method must be 1R0C or 1R1C")
+
+        # Rounded views for display; the tables keep full precision (#137)
+        infdbclient_citydb.execute_sql_file(
+            os.path.join("sql", "04_output_views.sql"), {"output_schema": output_schema}
+        )
 
     except Exception as e:
         infdblog.exception("Error while running ro-heat tool")
