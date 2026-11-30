@@ -14,6 +14,7 @@ from psycopg2 import sql
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "infdb-basedata-buildings"
 spec = importlib.util.spec_from_file_location("basedata_construction_year", TOOL / "src/construction_year.py")
+assert spec is not None and spec.loader is not None
 construction = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(construction)
 CENSUS = (
@@ -54,28 +55,25 @@ class ConstructionPeriodSQLTests(unittest.TestCase):
     def setUp(self) -> None:
         """Create minimal spatial/census inputs and one synthetic prediction."""
         self.database = psycopg2.connect(
-            **{
-                key: os.environ["SERVICES_POSTGRES_" + name]
-                for key, name in {
-                    "host": "HOST",
-                    "port": "EXPOSED_PORT",
-                    "dbname": "DB",
-                    "user": "USER",
-                    "password": "PASSWORD",
-                }.items()
-            }
+            host=os.environ["SERVICES_POSTGRES_HOST"],
+            port=os.environ["SERVICES_POSTGRES_EXPOSED_PORT"],
+            dbname=os.environ["SERVICES_POSTGRES_DB"],
+            user=os.environ["SERVICES_POSTGRES_USER"],
+            password=os.environ["SERVICES_POSTGRES_PASSWORD"],
         )
         self.schema = "construction_review_" + uuid.uuid4().hex[:12]
         self.identifier = sql.Identifier(self.schema)
         with self.database.cursor() as cursor:
             cursor.execute(sql.SQL("CREATE SCHEMA {}").format(self.identifier))
             original = (TOOL / "sql/buildings_sql/00_initalization.sql").read_text()
-            function = re.search(
+            function_match = re.search(
                 r"CREATE OR REPLACE FUNCTION \{output_schema\}\.assign_weighted_year\(.*?"
                 r"\$func\$ LANGUAGE plpgsql;",
                 original,
                 re.S,
-            ).group()
+            )
+            assert function_match is not None
+            function = function_match.group()
             cursor.execute(function.format(output_schema=self.schema))
             columns = sql.SQL(", ").join(sql.SQL("{} double precision").format(sql.Identifier(col)) for col in CENSUS)
             cursor.execute(
@@ -201,11 +199,15 @@ class ConstructionPeriodSQLTests(unittest.TestCase):
                     construction.prepare_predictions(self.database, "synthetic", self.schema, "09185149")
                 with self.database.cursor() as cursor:
                     cursor.execute("SELECT count(*) FROM temp_buildings WHERE construction_year IS NOT NULL")
-                    self.assertEqual(cursor.fetchone()[0], 0)
+                    row = cursor.fetchone()
+                    assert row is not None
+                    self.assertEqual(row[0], 0)
 
     def test_run_changelog_records_source_versions_and_seed(self) -> None:
         original = (TOOL / "sql/buildings_sql/15_flush_temp_tables.sql").read_text()
-        call = re.search(r"SELECT public\.fn_begin_changelog\(.*?INTO v_changelog_id;", original, re.S).group()
+        call_match = re.search(r"SELECT public\.fn_begin_changelog\(.*?INTO v_changelog_id;", original, re.S)
+        assert call_match is not None
+        call = call_match.group()
         call = call.format(
             tool_name="infdb-basedata-buildings",
             construction_year_source="synthetic",
@@ -226,8 +228,10 @@ class ConstructionPeriodSQLTests(unittest.TestCase):
             )
             cursor.execute("DO $$ DECLARE v_changelog_id bigint; BEGIN " + call + " END $$")
             cursor.execute(sql.SQL("SELECT description FROM {}.run_comments").format(self.identifier))
+            row = cursor.fetchone()
+            assert row is not None
             self.assertEqual(
-                cursor.fetchone()[0],
+                row[0],
                 "construction_year_source=synthetic; prediction_schema="
                 + self.schema
                 + "; dataset_versions=7,8; seed=0.98",

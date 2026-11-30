@@ -14,6 +14,8 @@ def main() -> None:
     # Logger
     log = infdb.get_logger()
     ags = infdb.get_env_variable("AGS")
+    if ags is None:
+        raise ValueError("AGS environment variable is required")
     log.info("Starting %s tool", infdb.get_toolname())
     log.info("AGS environment variable: %s", ags)
 

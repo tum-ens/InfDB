@@ -12,6 +12,7 @@ import unittest
 import zipfile
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock, patch
 
 TOOL = Path(__file__).resolve().parents[2] / "tools" / "synthetic-building-import"
@@ -23,7 +24,7 @@ Settings = settings_module.Settings
 COLUMNS = settings_module.COLUMNS
 
 
-def settings(directory: Path) -> Settings:
+def settings(directory: Path) -> Any:
     """Return isolated settings without using credentials from the host."""
     return Settings(
         "123",
@@ -273,7 +274,7 @@ class CommandTests(unittest.TestCase):
     def test_normal_import_keeps_compose_arguments(self) -> None:
         result, calls, _ = self.run_wrapper(["--build"])
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("up --remove-orphans --build", calls)
+        self.assertIn("--exit-code-from infdb-import --build infdb-import", calls)
         self.assertNotIn("synthetic-building-import", calls)
 
     def test_ambiguous_compose_arguments_rejected(self) -> None:
