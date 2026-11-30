@@ -78,6 +78,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the new data is complete (openmeteo, the census COPY). `import_layers` now overwrites every distinct target table once instead
   of appending all layers after the first. Tables of sources that were switched off are no longer removed automatically.
 - Exit codes: `tools/tools.sh` and `tools/tools.py` now exit non-zero when a tool container or AGS fails.
+- Import with `bkg` inactive (#174): the `opendata` schema was only created by the bkg loader, so e.g. a LoD2-only run
+  failed. The import now creates the schemas of all active sources before the loaders start. Resolving the scope
+  without `opendata.bkg_vg5000_gem` stops with a message that names the table and the `bkg` source.
 
 ### Security
 - Logs no longer contain the database password or the WebDAV token: the import service masks them in the

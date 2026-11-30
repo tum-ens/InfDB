@@ -3,6 +3,7 @@ import json
 import multiprocessing
 import os
 import random
+import re
 import shlex
 import subprocess
 import tempfile
@@ -139,6 +140,48 @@ def if_multiprocesing(infdb: InfDB) -> bool:
     """Returns True if multiprocessing is enabled via config (original spelling/API)."""
     status = infdb.get_config_value([infdb.get_toolname(), "multiproccesing", "status"])
     return status == "active"
+
+
+SCOPE_BOUNDARY_TABLE = "opendata.bkg_vg5000_gem"
+# Unquoted PostgreSQL identifier (letters incl. non-ASCII, digits, _ and $); the SQL files use the names unquoted.
+_SCHEMA_NAME = re.compile(r"^[^\W\d][\w$]*$")
+
+
+def _active_sources(infdb: InfDB) -> dict:
+    sources = infdb.get_config_value([infdb.get_toolname(), "sources"]) or {}
+    return {
+        name: config
+        for name, config in sources.items()
+        if isinstance(config, dict) and config.get("status") == "active"
+    }
+
+
+def active_source_schemas(infdb: InfDB) -> List[str]:
+    """Returns the target schemas of all active sources, always including "opendata"."""
+    schemas = {"opendata"}
+    for config in _active_sources(infdb).values():
+        for key in ("schema", "staging_schema"):
+            if config.get(key):
+                schemas.add(str(config[key]))
+    return sorted(schemas)
+
+
+def ensure_source_schemas(infdb: InfDB) -> List[str]:
+    """Creates the target schemas of active sources before any loader runs (#174).
+
+    Names that are not plain identifiers are skipped with a warning; a loader that really uses one reports it itself.
+    """
+    log = infdb.get_worker_logger()
+    schemas = []
+    for name in active_source_schemas(infdb):
+        if _SCHEMA_NAME.match(name):
+            schemas.append(name)
+        else:
+            log.warning("Not creating schema %r from the import config: not a plain identifier.", name)
+    with infdb.connect() as db:
+        for name in schemas:
+            db.execute_query(f"CREATE SCHEMA IF NOT EXISTS {name};")
+    return schemas
 
 
 def if_active(service: str, infdb: InfDB) -> bool:
@@ -496,6 +539,13 @@ def fetch_scope_ags_from_db(infdb: InfDB) -> List[str]:
     )
     try:
         with conn.cursor() as cur:
+            # Every scope reader starts here; say what is missing instead of failing with UndefinedTable (#174).
+            cur.execute("SELECT to_regclass(%s) IS NOT NULL;", (SCOPE_BOUNDARY_TABLE,))
+            if not cur.fetchone()[0]:
+                raise RuntimeError(
+                    f"{SCOPE_BOUNDARY_TABLE} is missing: resolving the import scope needs the municipality "
+                    "boundaries. Set sources.bkg.status to 'active' for at least one import run."
+                )
             cur.execute(sql, patterns)
             rows = cur.fetchall()
             return [str(r[0]) for r in rows]
