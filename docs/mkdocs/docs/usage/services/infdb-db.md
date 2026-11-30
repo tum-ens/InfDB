@@ -53,19 +53,21 @@ By default the database has one login, the administrator `SERVICES_POSTGRES_USER
 SERVICES_POSTGRES_ROLES_ENABLED=true    # (1)
 SERVICES_POSTGRES_FDW_USER=central_reader   # (2)
 SERVICES_POSTGRES_FDW_PASSWORD=<secret>
-SERVICES_POSTGRES_TOOL_USER=tool_runner     # (3)
+SERVICES_POSTGRES_FDW_SCHEMAS=          # (3)
+SERVICES_POSTGRES_TOOL_USER=tool_runner     # (4)
 SERVICES_POSTGRES_TOOL_PASSWORD=<secret>
-SERVICES_POSTGRES_TOOL_SCHEMAS=basedata,ro_heat     # (4)
+SERVICES_POSTGRES_TOOL_SCHEMAS=basedata,ro_heat     # (5)
 ```
 
 1.  **Switch**: `false` (default) creates no logins and changes no rights.
-2.  **FDW login**: may read all tables in `opendata`, including tables created later by the administrator, and nothing else. Use it as `fdw.central_db.user`/`password` in `configs/config-infdb-import.yml` of instances that read this database as their central database.
-3.  **Tool login**: may read `opendata`, create schemas (tools create their output schemas themselves and own them) and add runs to `public.changelog`.
-4.  **Tool schemas**: comma-separated existing schemas, e.g. outputs that the administrator created before, which the tool login may read and write. `opendata`, `public` and the 3DCityDB schemas are not allowed.
+2.  **FDW login**: may read all tables in `opendata` and `citydb` (plus `citydb_pkg` functions), including tables created later by the administrator, and nothing else by default. Use it as `fdw.central_db.user`/`password` in `configs/config-infdb-import.yml` of instances that read this database as their central database.
+3.  **FDW extra schemas**: optional comma-separated additional schemas (e.g. `basedata`) that the FDW login may read (read-only). Set `SERVICES_POSTGRES_FDW_SCHEMAS=basedata` if your FDW consumer maps `basedata` in `fdw.schemas`, or omit `basedata` from `fdw.schemas`.
+4.  **Tool login**: may read `opendata` and `citydb` (plus `citydb_pkg` functions), create schemas (tools create their output schemas themselves and own them) and add runs to `public.changelog`.
+5.  **Tool schemas**: comma-separated existing schemas, e.g. outputs that the administrator created before, which the tool login may read and write. `opendata`, `public` and the 3DCityDB schemas are not allowed.
 
 A login is created only if its user name is set; it then needs a password. The administrator cannot be used as one of these logins, and an existing role with elevated rights (superuser, create role, create database, replication) is refused. The setup runs in one transaction and can be repeated: it updates passwords and grants, but never removes logins or rights. Revoking rights stays a manual administrator task.
 
-The script `services/infdb-db/030_init-roles.sh` runs automatically only when a new database volume is initialized. For an existing database, and after every import that recreates `public.changelog`, run it again. An image built before this option existed does not contain the script yet, so rebuild it once and let `./infdb.sh start` recreate the container with the new `.env` values:
+The script `services/infdb-db/030_init-roles.sh` runs automatically only when a new database volume is initialized. For an existing database, or once after the first import creates `public.changelog`, run it again (subsequent imports keep `public.changelog` and its grants intact). An image built before this option existed does not contain the script yet, so rebuild it once and let `./infdb.sh start` recreate the container with the new `.env` values:
 
 ```bash
 docker compose build postgres

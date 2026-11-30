@@ -66,7 +66,13 @@ class InitScriptSwitchTest(unittest.TestCase):
     def test_compose_passes_the_switch_with_default_off(self):
         compose = (DB_SERVICE / "compose.yml").read_text()
         self.assertIn("SERVICES_POSTGRES_ROLES_ENABLED: ${SERVICES_POSTGRES_ROLES_ENABLED:-false}", compose)
+        self.assertIn("SERVICES_POSTGRES_FDW_SCHEMAS: ${SERVICES_POSTGRES_FDW_SCHEMAS:-}", compose)
         self.assertIn("SERVICES_POSTGRES_ROLES_ENABLED=false", (ROOT / ".env.template").read_text())
+
+    def test_changelog_sql_is_non_destructive(self):
+        changelog_sql = (ROOT / "services" / "infdb-import" / "sql" / "changelog.sql").read_text()
+        self.assertNotIn("DROP TABLE", changelog_sql.upper())
+        self.assertIn("CREATE TABLE IF NOT EXISTS public.changelog", changelog_sql)
 
 
 @unittest.skipUnless(DSN and CONTAINER, "Set INFDB_TEST_POSTGIS_DSN and INFDB_TEST_POSTGIS_CONTAINER")
@@ -88,8 +94,14 @@ class RolesInContainerTest(unittest.TestCase):
             CREATE SCHEMA opendata;
             CREATE TABLE opendata.buildings (id INT);
             INSERT INTO opendata.buildings VALUES (1);
+            CREATE SCHEMA citydb;
+            CREATE TABLE citydb.feature (id INT);
+            INSERT INTO citydb.feature VALUES (10);
+            CREATE SCHEMA citydb_pkg;
+            CREATE FUNCTION citydb_pkg.citydb_version() RETURNS TEXT LANGUAGE SQL AS 'SELECT ''5.1.4''::text';
             CREATE SCHEMA basedata;
             CREATE TABLE basedata.buildings (id INT);
+            INSERT INTO basedata.buildings VALUES (7);
             CREATE SCHEMA private_data;
             CREATE TABLE private_data.secret (id INT);
             """,
@@ -142,24 +154,38 @@ class RolesInContainerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.roles(), [])
 
-    def test_fdw_login_only_reads_opendata(self):
+    def test_fdw_login_only_reads_opendata_and_citydb_by_default(self):
         result = self.init_roles()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.init_roles().returncode, 0)  # rerun is repeatable
 
         fdw = self.login(self.fdw, "fdw-pw")
         self.assertEqual(query(fdw, "SELECT id FROM opendata.buildings"), [(1,)])
+        self.assertEqual(query(fdw, "SELECT id FROM citydb.feature"), [(10,)])
+        self.assertEqual(query(fdw, "SELECT citydb_pkg.citydb_version()"), [("5.1.4",)])
         # Tables the importer creates later are readable as well.
         execute(self.admin, "CREATE TABLE opendata.later (id INT); INSERT INTO opendata.later VALUES (2)")
+        execute(self.admin, "CREATE TABLE citydb.later (id INT); INSERT INTO citydb.later VALUES (11)")
         self.assertEqual(query(fdw, "SELECT id FROM opendata.later"), [(2,)])
+        self.assertEqual(query(fdw, "SELECT id FROM citydb.later"), [(11,)])
         for sql in (
             "INSERT INTO opendata.buildings VALUES (3)",
             "CREATE TABLE opendata.own (id INT)",
+            "INSERT INTO citydb.feature VALUES (12)",
+            "CREATE TABLE citydb.own (id INT)",
             "SELECT * FROM basedata.buildings",
+            "SELECT * FROM private_data.secret",
             "CREATE SCHEMA own",
         ):
             with self.subTest(sql=sql), self.assertRaises(psycopg2.errors.InsufficientPrivilege):
                 execute(fdw, sql)
+
+        # Opting into extra read-only schemas via SERVICES_POSTGRES_FDW_SCHEMAS allows SELECT only.
+        extra = self.init_roles(SERVICES_POSTGRES_FDW_SCHEMAS="basedata")
+        self.assertEqual(extra.returncode, 0, extra.stderr)
+        self.assertEqual(query(fdw, "SELECT id FROM basedata.buildings"), [(7,)])
+        with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+            execute(fdw, "INSERT INTO basedata.buildings VALUES (8)")
 
     def test_tool_login_reads_inputs_writes_outputs_and_logs(self):
         result = self.init_roles()
@@ -167,6 +193,8 @@ class RolesInContainerTest(unittest.TestCase):
 
         tool = self.login(self.tool, "tool-pw")
         self.assertEqual(query(tool, "SELECT id FROM opendata.buildings"), [(1,)])
+        self.assertEqual(query(tool, "SELECT id FROM citydb.feature"), [(10,)])
+        self.assertEqual(query(tool, "SELECT citydb_pkg.citydb_version()"), [("5.1.4",)])
         execute(tool, "INSERT INTO basedata.buildings VALUES (5)")
         execute(
             tool,
@@ -179,20 +207,28 @@ class RolesInContainerTest(unittest.TestCase):
             """,
         )
         self.assertEqual(query(self.admin, "SELECT count(*) FROM public.changelog"), [(1,)])
+        # Re-running importer changelog.sql (e.g. via INFDB_IMPORT_ON_START) keeps history and grants.
+        changelog_sql = (ROOT / "services" / "infdb-import" / "sql" / "changelog.sql").read_text()
+        execute(self.admin, changelog_sql)
+        execute(tool, "INSERT INTO ro_heat.result SELECT 2, public.fn_begin_changelog('ro-heat')")
+        self.assertEqual(query(self.admin, "SELECT count(*) FROM public.changelog"), [(2,)])
         # A trigger on an administrator-owned table would run with the administrator's rights.
         execute(tool, "CREATE FUNCTION ro_heat.noop() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$")
         admin_user = parse_dsn(DSN)["user"]
         for sql in (
             "INSERT INTO opendata.buildings VALUES (3)",
+            "INSERT INTO citydb.feature VALUES (13)",
             "SELECT * FROM private_data.secret",
             "DROP TABLE basedata.buildings",
             "CREATE TRIGGER t BEFORE INSERT ON basedata.buildings FOR EACH ROW EXECUTE FUNCTION ro_heat.noop()",
             f'CREATE TABLE "{admin_user}".shadow_fn (id INT)',
+            f'CREATE TABLE "{self.fdw}".shadow_fn (id INT)',
         ):
             with self.subTest(sql=sql), self.assertRaises(psycopg2.errors.InsufficientPrivilege):
                 execute(tool, sql)
-        with self.assertRaises(psycopg2.errors.DuplicateSchema):
-            execute(tool, f'CREATE SCHEMA "{admin_user}"')
+        for protected_schema in (admin_user, self.fdw):
+            with self.subTest(schema=protected_schema), self.assertRaises(psycopg2.errors.DuplicateSchema):
+                execute(tool, f'CREATE SCHEMA "{protected_schema}"')
 
     def test_administrator_and_missing_passwords_are_refused(self):
         admin_user = parse_dsn(DSN)["user"]
