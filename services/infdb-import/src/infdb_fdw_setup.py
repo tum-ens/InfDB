@@ -193,7 +193,9 @@ def _validate_required_tables(db: Any, schema_mappings: List[Tuple[str, str]]) -
 
         for relation in probe_relations:
             try:
-                db.execute_query(f"SELECT 1 FROM {_quote_identifier(local_schema)}.{_quote_identifier(relation)} LIMIT 0;")
+                db.execute_query(
+                    f"SELECT 1 FROM {_quote_identifier(local_schema)}.{_quote_identifier(relation)} LIMIT 0;"
+                )
             except Exception as probe_err:
                 raise RuntimeError(
                     f"FDW foreign table {local_schema}.{relation} is not readable from the remote server "

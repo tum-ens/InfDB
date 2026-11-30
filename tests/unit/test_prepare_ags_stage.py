@@ -94,7 +94,9 @@ def test_index_names_are_unique_per_index():
 
 
 def test_prepare_linear_benchmark_inputs_references_existing_census_module():
-    source = (Path(__file__).parents[2] / "services" / "infdb-import" / "prepare_linear_benchmark_inputs.py").read_text()
+    source = (
+        Path(__file__).parents[2] / "services" / "infdb-import" / "prepare_linear_benchmark_inputs.py"
+    ).read_text()
     assert "census2022_2011" in source
     assert "census2022," not in source
     assert "census2022.load" not in source
