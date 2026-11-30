@@ -188,7 +188,10 @@ def _check_citydb_version(
     if not cdb_rows or not cdb_rows[0]:
         return None, ["citydb_pkg.citydb_version() returned no rows"]
 
-    citydb_version = parse_semver_tuple(str(cdb_rows[0][0]))
+    try:
+        citydb_version = parse_semver_tuple(str(cdb_rows[0][0]))
+    except ValueError as exc:
+        return None, [f"3DCityDB version check failed: {exc}"]
     if citydb_version < min_citydb:
         got = ".".join(map(str, citydb_version))
         want = ".".join(map(str, min_citydb))

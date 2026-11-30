@@ -53,7 +53,7 @@ PostgreSQL major versions are not binary-compatible on disk. Starting the Postgr
 
 Do **not** delete your PostgreSQL 17 volume until you have restored and verified the new PostgreSQL 18 database.
 
-1. **Quiesce writers and back up while PostgreSQL 17 is still running** (executing inside the running `postgres` service container so `$POSTGRES_USER` and `$POSTGRES_DB` are already in scope):
+1. **Quiesce writers and back up while PostgreSQL 17 is still running** (if you already pulled the PG18 update and hit the startup guard, first run `bash infdb.sh stop` and temporarily restart PG17 via `INFDB_DB_IMAGE=infdb/db:latest bash infdb.sh start` if the local PG17 image is still cached, or check out the previous commit before backing up):
    ```bash
    # Optional: back up custom roles/grants (if you created roles beyond the default user)
    docker compose exec -T postgres bash -lc 'pg_dumpall --globals-only -U "$POSTGRES_USER"' > infdb_pg17_globals.sql
@@ -69,11 +69,12 @@ Do **not** delete your PostgreSQL 17 volume until you have restored and verified
    bash infdb.sh stop
    # Edit BASE_NAME in .env to a new name, e.g. BASE_NAME=infdb-pg18
    ```
-3. **Rebuild the PostgreSQL 18 database and client images, then start InfDB** (note: `infdb.sh start` reuses an existing `infdb/db:latest` image unless rebuilt first, and `infdb-import` is only included when the `import` profile is enabled):
+3. **Start InfDB with the PostgreSQL 18 images** (`services/infdb-db/compose.yml` and `services/infdb-import/compose.yml` use the `:pg18` tags `infdb/db:pg18` and `infdb/infdb-import:pg18`, so `infdb.sh start` / `infdb.sh import` build them automatically on first run instead of reusing an old `:latest` PostgreSQL 17 image):
    ```bash
-   docker compose -f services/infdb-db/compose.yml build postgres
-   docker compose -f services/infdb-import/compose.yml build infdb-import
    bash infdb.sh start
+   # Optional: pre-build both images explicitly before starting
+   # docker build -t infdb/db:pg18 services/infdb-db
+   # docker build -t infdb/infdb-import:pg18 services/infdb-import
    ```
    Wait until PostgreSQL 18 finishes initializing 3DCityDB 5.1.4 and accepts TCP connections (verify via `docker compose exec -T postgres bash -lc 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT version(), (SELECT version FROM citydb_pkg.citydb_version())"'`).
 4. **Restore your data** — choose the path that matches your data:

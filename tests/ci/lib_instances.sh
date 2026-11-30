@@ -102,10 +102,19 @@ wait_healthy() {  # name
     return 1
 }
 
+workdir_owned() {
+    validate_workdir 2>/dev/null \
+        && [ -d "${WORK:-}" ] \
+        && [ -f "$WORK/.infdb-ci-e2e-owner" ] \
+        && [ "$(cat "$WORK/.infdb-ci-e2e-owner" 2>/dev/null)" = "$RUN_ID" ]
+}
+
 remove_instances() {
     local name project cid net
     for name in "$@"; do
-        [ -d "$WORK/$name" ] && instance "$name" bash infdb.sh remove db >/dev/null 2>&1 || true
+        if workdir_owned && [ -d "$WORK/$name" ]; then
+            instance "$name" bash infdb.sh remove db >/dev/null 2>&1 || true
+        fi
         # A regenerated DB-only compose file can omit exited importer containers and the importer's
         # `<project>_default` network; remove all containers and networks owned by this project.
         project="ci-${RUN_ID}-${name}"
@@ -120,10 +129,28 @@ remove_instances() {
     done
 }
 
+validate_workdir() {
+    case "${WORK:-}" in
+        /tmp/infdb-ci-e2e-*)
+            ;;
+        *)
+            echo "FAIL: Refusing unsafe WORK path '${WORK:-}' (must start with /tmp/infdb-ci-e2e-)" >&2
+            return 1
+            ;;
+    esac
+    case "$WORK" in
+        *..*)
+            echo "FAIL: Refusing WORK path containing '..': '$WORK'" >&2
+            return 1
+            ;;
+    esac
+}
+
 remove_workdir() {
     # The import container runs as root and may create root-owned files in bind mounts.
-    # Reuse the already-built local DB image so cleanup never depends on pulling external images.
-    if [ -d "$WORK" ]; then
+    # Only delete a validated /tmp/infdb-ci-e2e-* directory whose ownership marker matches RUN_ID,
+    # reusing the locally built DB image so cleanup never pulls external images.
+    if workdir_owned; then
         if [ -n "${INFDB_DB_IMAGE:-}" ] && docker image inspect "$INFDB_DB_IMAGE" >/dev/null 2>&1; then
             docker run --rm --user 0 --entrypoint "" -v "$WORK:/work" "$INFDB_DB_IMAGE" \
                 sh -c 'rm -rf /work/* /work/.[!.]*' >/dev/null 2>&1 || true

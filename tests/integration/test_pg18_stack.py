@@ -46,6 +46,10 @@ def pg18_client(monkeypatch: pytest.MonkeyPatch):
             raise
         pytest.skip(f"PostgreSQL not reachable — skipping PG18 stack tests ({exc})")
     with client:
+        if os.environ.get("INFDB_REQUIRE_PG18_STACK_TESTS") != "1":
+            has_citydb = client.execute_query("SELECT to_regnamespace('citydb_pkg') IS NOT NULL")
+            if not has_citydb or not has_citydb[0][0]:
+                pytest.skip("Connected PostgreSQL is not an InfDB 3DCityDB stack — skipping PG18 stack tests")
         yield client
 
 

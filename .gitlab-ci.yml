@@ -1,5 +1,5 @@
 # .gitlab-ci.yml
-# All jobs run on the Proxmox project runner (tag infdb-proxmox, shell executor).
+# All jobs run on the self-hosted project runner (tag infdb-proxmox, shell executor).
 
 # Global variables
 variables:
@@ -78,7 +78,6 @@ readme-install-e2e:
     max: 1
     when:
       - runner_system_failure
-      - stuck_or_timeout_failure
   script:
     - source .venv/bin/activate
     - bash tests/ci/readme_install_e2e.sh
@@ -91,7 +90,6 @@ pre-commit-hook:
     - git --version  # Provision Git on the runner host, not from an unprivileged job.
     - source .venv/bin/activate
     - pre-commit run --all-files
-  allow_failure: true
 
 # Linting job
 lint:
@@ -103,7 +101,6 @@ lint:
       ruff check . || result=$?
       ruff format --check . || result=$?
       exit "$result"
-  allow_failure: true
 
 # Type checking
 type-check:
@@ -125,10 +122,10 @@ type-check:
     - mypy tools/linear-heat-density
     #- mypy tools/sunpot
 
-  allow_failure: true
-
-# Security checks remain advisory pending the documented baseline review.
+# Security checks block the pipeline.
 # B608: SQL strings in Python is used a lot, ideally should be refactored: https://bandit.readthedocs.io/en/latest/plugins/b608_hardcoded_sql_expressions.html
+# pip-audit checks both uv.lock files against PyPI/OSV advisories without requiring an account.
+# If an upstream advisory has no fix yet, pass `--ignore-vuln <ID>` with a documented justification and follow-up issue.
 
 security:
   stage: lint
@@ -138,9 +135,15 @@ security:
     - |
       result=0
       git ls-files -z -- '*.py' | xargs -0 bandit --severity-level medium --skip B608 -- || result=$?
-      safety scan || result=$?
+      for project in . services/infdb-import; do
+        req_file="$(mktemp)"
+        (cd "$project" && uv export --frozen --all-groups --no-emit-project --no-emit-local \
+          --format requirements-txt --quiet) > "$req_file"
+        echo "pip-audit: $project/uv.lock"
+        pip-audit --disable-pip --require-hashes --progress-spinner off -r "$req_file" || result=$?
+        rm -f "$req_file"
+      done
       exit "$result"
-  allow_failure: true
 
 
 pages:

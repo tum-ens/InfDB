@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end README installation, PostgreSQL 18 stack, multi-package import, and shared-volume
-# regression test for the Proxmox CI runner (or local Docker).
+# regression test for the self-hosted CI runner (or local Docker).
 #
 # Pass `--cleanup-only` (used by GitLab `after_script`) to tear down all disposable Docker
 # resources and the deterministic scratch directory for the current CI_JOB_ID even after a timeout.
@@ -59,25 +59,37 @@ assert_positive_count() {  # instance schema.table
     fi
 }
 
+VOLUME_OWNED=0
+
 cleanup() {
     echo "=== Cleaning up CI E2E resources (RUN_ID=${RUN_ID}) ==="
     remove_instances a b
     remove_workdir
-    docker volume rm -f "$VOLUME" "$UV_CACHE_VOLUME" >/dev/null 2>&1 || true
+    if [ "${VOLUME_OWNED}" -eq 1 ]; then
+        docker volume rm -f "$VOLUME" "$UV_CACHE_VOLUME" >/dev/null 2>&1 || true
+    fi
     docker rmi -f "$INFDB_DB_IMAGE" "$INFDB_IMPORT_IMAGE" >/dev/null 2>&1 || true
 }
 
 if [ "${1:-}" = "--cleanup-only" ]; then
+    if workdir_owned; then
+        VOLUME_OWNED=1
+    fi
     cleanup
     exit 0
 fi
 
-trap cleanup EXIT
-
+validate_workdir || exit 1
+if [ -e "$WORK" ] && ! workdir_owned; then
+    fail "Refusing to reuse non-owned existing directory $WORK"
+fi
 if volume_exists "$VOLUME"; then
     fail "Disposable volume $VOLUME already exists before test"
 fi
 mkdir -p "$WORK"
+printf '%s\n' "$RUN_ID" > "$WORK/.infdb-ci-e2e-owner"
+VOLUME_OWNED=1
+trap cleanup EXIT
 
 print_versions
 echo "RUN_ID=${RUN_ID} SCOPE=${SCOPE} VOLUME=${VOLUME}"

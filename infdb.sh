@@ -82,18 +82,18 @@ cmd_import() {
     generate_compose "${selected_profiles[@]}" "import"
 
     echo "=== Importing data ==="
-    # Start the selected background services (e.g. postgres) and wait until healthy,
-    # then run only the importer in the foreground so its exit code is propagated and
-    # already-running services remain running afterwards.
-    local background_profiles
+    # Start any non-running background services (e.g. postgres) and wait until healthy without
+    # recreating already-running services, then run only the importer in the foreground so its
+    # exit code is propagated and compose.yml is always restored afterwards.
+    local background_profiles exit_code=0
     background_profiles=$(printf '%s\n' "${selected_profiles[@]}" | { grep -vx "import" || true; } | paste -sd, -)
     if [[ -n "$background_profiles" ]]; then
-        COMPOSE_PROFILES="$background_profiles" docker compose pull --ignore-buildable
-        COMPOSE_PROFILES="$background_profiles" docker compose up --pull never -d --wait --remove-orphans
+        COMPOSE_PROFILES="$background_profiles" docker compose up --pull missing --no-recreate -d --wait --remove-orphans || exit_code=$?
     fi
 
-    local exit_code=0
-    docker compose --profile "import" up --pull never --exit-code-from infdb-import "$@" infdb-import || exit_code=$?
+    if [ "$exit_code" -eq 0 ]; then
+        docker compose --profile "import" up --pull never --exit-code-from infdb-import "$@" infdb-import || exit_code=$?
+    fi
 
     generate_compose "${selected_profiles[@]}"
     return "$exit_code"

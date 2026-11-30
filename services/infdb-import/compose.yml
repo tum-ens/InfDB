@@ -2,7 +2,7 @@ services:
     infdb-import:
         profiles:
             - import
-        image: ${INFDB_IMPORT_IMAGE:-infdb/infdb-import:latest}
+        image: ${INFDB_IMPORT_IMAGE:-infdb/infdb-import:pg18}
         build:
             context: .
             dockerfile: Dockerfile

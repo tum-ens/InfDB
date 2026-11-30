@@ -64,14 +64,23 @@ check_pgdata_major_version() {
     pgdata="$(resolve_pgdata "$@")"
     local version_file="${pgdata}/PG_VERSION"
 
-    if [ ! -f "$version_file" ] || [ ! -s "$version_file" ]; then
+    if [ ! -f "$version_file" ]; then
         return 0
     fi
 
     local data_major
     data_major="$(tr -d '[:space:]' < "$version_file")"
     if ! [[ "$data_major" =~ ^[0-9]+$ ]]; then
-        return 0
+        cat >&2 <<EOF
+========================================================================
+ERROR: Corrupt or empty PG_VERSION file in ${pgdata}
+  File: ${version_file}
+
+Refusing to start PostgreSQL against an unreadable PG_VERSION file.
+Your existing data was NOT modified.
+========================================================================
+EOF
+        exit 64
     fi
 
     local server_major
@@ -92,7 +101,9 @@ different major version. Your existing data was NOT modified.
 To migrate from PostgreSQL ${data_major} to PostgreSQL ${server_major}:
   1. Stop the container (bash infdb.sh stop) to prevent restart loops.
   2. Back up the existing database while running the PostgreSQL ${data_major} image
-     (e.g. pg_dump / pg_dumpall).
+     (if you already pulled PG${server_major}, temporarily start PG${data_major} via
+      INFDB_DB_IMAGE=infdb/db:latest bash infdb.sh start if still cached, or check out
+      the previous commit, then run pg_dump / pg_dumpall).
   3. Start PostgreSQL ${server_major} on a fresh volume (e.g. via a new BASE_NAME
      in .env, keeping the PostgreSQL ${data_major} volume untouched as a rollback).
   4. Restore and verify the backup before retiring the old volume.

@@ -253,6 +253,19 @@ def test_verify_server_stack_handles_empty_and_errors() -> None:
     assert any("schema citydb_pkg missing" in i for i in report_err.issues)
     assert any("relation database_srs missing" in i for i in report_err.issues)
 
+    executor_bad_ver = FakeExecutor(
+        {
+            "SHOW server_version": [("18.7",)],
+            "pg_available_extensions": [("postgis",), ("timescaledb",), ("pgrouting",)],
+            "citydb_version": [("not-a-semver",)],
+            "database_srs": [(25832,)],
+        }
+    )
+    report_bad_ver = verify_server_stack(executor_bad_ver)
+    assert report_bad_ver.compatible is False
+    assert report_bad_ver.citydb_version is None
+    assert any("not-a-semver" in i for i in report_bad_ver.issues)
+
 
 def test_dockerfiles_and_docs_aligned_to_pg18_and_citydb_5_1_4() -> None:
     db_df = (REPO_ROOT / "services" / "infdb-db" / "Dockerfile").read_text(encoding="utf-8")
@@ -320,6 +333,14 @@ def test_entrypoint_guard_respects_dash_d_override(tmp_path: Path) -> None:
     )
     assert proc.returncode == 64
     assert str(alt_pgdata) in proc.stderr
+
+
+@pytest.mark.parametrize("bad_pg_ver", ["", "   \n", "corrupt\n"])
+def test_entrypoint_guard_rejects_empty_or_corrupt_pg_version(tmp_path: Path, bad_pg_ver: str) -> None:
+    env, _ = _setup_fake_entrypoint_env(tmp_path, bad_pg_ver)
+    proc = subprocess.run(["bash", str(ENTRYPOINT), "postgres"], env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 64
+    assert "Corrupt or empty PG_VERSION" in proc.stderr
 
 
 @pytest.mark.parametrize(

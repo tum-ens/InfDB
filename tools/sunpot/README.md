@@ -1,8 +1,16 @@
 # Setup Solar Potential Analysis
 The instructions on how to use the tool can be found [here](https://advanced-gis-for-ee.netlify.app/software-lab-2/solar-potential-analysis)
 
+## Credentials
+Copy `config-sunpot.yml.template` to `config-sunpot.yml` and enter your own LRZ GitLab user and a personal access
+token with `read_registry` scope. `config-sunpot.yml` and the generated `.env` are ignored by git; never commit them.
+`python generate-env.py` logs in to the registry and writes `.env`.
+
+Known gap: `exporter.py`, `importer.py` and the `Dockerfile` still import `src/core`, which no longer exists in this
+repository, so the export-and-import step does not run yet.
+
 ```bash
-docker login gitlab.lrz.de:5005 --username ge82buj --password *--*
+docker login gitlab.lrz.de:5005 --username <lrz-user> --password-stdin
 docker pull gitlab.lrz.de:5005/sunpot/sunpot-core
 ```
 

@@ -2,7 +2,7 @@ services:
     postgres:
         profiles:
             - db
-        image: ${INFDB_DB_IMAGE:-infdb/db:latest}
+        image: ${INFDB_DB_IMAGE:-infdb/db:pg18}
         build:
             context: .
             dockerfile: Dockerfile

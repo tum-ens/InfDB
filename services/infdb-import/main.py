@@ -79,7 +79,8 @@ def main() -> None:
     #     package.load(infdb)
 
     # Check whether the database is available before continuing.
-    log.info(f"Database parameters: {infdb.get_db_parameters_dict()}")
+    safe_db_params = {k: ("***" if k == "password" else v) for k, v in (infdb.get_db_parameters_dict() or {}).items()}
+    log.info("Database parameters: %s", safe_db_params)
     log.info("Checking database availability...")
     try:
         with infdb.connect() as db:
