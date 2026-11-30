@@ -91,6 +91,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   failing with the failed variables and grid ids. OSM fails, instead
   of reporting success, when its staging schema stays empty after the pgosm-flex import or any error occurs
   (#155, #173). `tests/unit/test_import_failure_reporting.py` covers each case.
+- `fdw.status: active` in `config-infdb-import.yml` now sets up the Foreign Data Wrapper: the import read the
+  wrong config path (`sources.fdw.status`) and never ran the FDW setup. The template default is now `not-active`
+  (was `not-inactive`).
 
 ### Security
 - Logs no longer contain the database password or the WebDAV token: the import service masks them in the
