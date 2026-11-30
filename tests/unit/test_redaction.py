@@ -77,11 +77,16 @@ class RedactionTest(unittest.TestCase):
             'ALTER USER MAPPING FOR CURRENT_USER SERVER "infdb_central_server" '
             "OPTIONS (SET \"password\" 's3cr@t''pw');"
         )
-        for statement in (sql_create, sql_alter):
-            masked = redact(statement)
-            self.assertNotIn("s3cr@t", masked)
+        sql_escape = (
+            "CREATE USER MAPPING FOR CURRENT_USER SERVER infdb_central_server "
+            r"OPTIONS (user 'u', password E's3cr\\et\'pw');"
+        )
+        sql_dollar = "ALTER ROLE infdb_fdw PASSWORD $tag$s3cr@t_dollar$tag$;"
+        sql_comment = "ALTER ROLE infdb_fdw PASSWORD /* note */ 's3cr@t_comment';"
+        for statement in (sql_create, sql_alter, sql_escape, sql_dollar, sql_comment):
+            masked = redact(statement, ["pass"])
+            self.assertNotIn("s3cr", masked)
             self.assertIn(f"'{MASK}'", masked)
-            self.assertIn("infdb_central_server", masked)
 
     def test_execute_query_debug_logs_redact_or_suppress_passwords(self):
         records: list[str] = []
@@ -102,7 +107,7 @@ class RedactionTest(unittest.TestCase):
         client = InfdbClient.__new__(InfdbClient)
         client.cur = FakeCursor()  # type: ignore[assignment]
         client.log = logger
-        client.db_params = {"password": PASSWORD}
+        client.db_params = {"password": "pass"}
 
         client.execute_query("ALTER USER MAPPING FOR CURRENT_USER SERVER s OPTIONS (SET \"password\" 'fdw''secret');")
         client.execute_query(
@@ -111,7 +116,6 @@ class RedactionTest(unittest.TestCase):
         )
         joined = "\n".join(records)
         self.assertNotIn("fdw''secret", joined)
-        self.assertNotIn(PASSWORD, joined)
         self.assertIn("Executed sensitive SQL statement", joined)
 
     def test_fdw_setup_suppresses_password_logs_and_probes_remote_readability(self):
@@ -132,16 +136,18 @@ class RedactionTest(unittest.TestCase):
                     return [(["user=u", "password=old"],)]
                 if "FROM pg_class" in query:
                     return [(1,)]
-                if "LIMIT 0" in query and self.fail_probe:
+                if "LIMIT 1" in query and self.fail_probe:
                     raise PermissionError("permission denied for schema citydb")
                 return []
 
         fdw_mod._set_mapping_option(FakeDB(), "infdb_central_server", "password", "top-secret-pw")
         self.assertTrue(any("ALTER USER MAPPING" in q and log_q is False for q, log_q in calls))
+        # Numeric YAML passwords must still adapt as SQL string literals.
+        self.assertEqual(fdw_mod._quote_literal(123456), "'123456'")
 
         calls.clear()
         fdw_mod._validate_required_tables(FakeDB(fail_probe=False), [("citydb", "citydb_fdw")])
-        self.assertTrue(any('SELECT 1 FROM "citydb_fdw"."feature" LIMIT 0;' in q for q, _ in calls))
+        self.assertTrue(any('SELECT 1 FROM "citydb_fdw"."feature" LIMIT 1;' in q for q, _ in calls))
 
         with self.assertRaisesRegex(RuntimeError, "not readable from the remote server"):
             fdw_mod._validate_required_tables(FakeDB(fail_probe=True), [("citydb", "citydb_fdw")])

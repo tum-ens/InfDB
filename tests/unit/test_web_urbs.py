@@ -43,13 +43,18 @@ def test_compose_includes_tracked_web_urbs_compose() -> None:
     assert "depends_on" not in svc
     env = svc["environment"]
     env_keys = {item.split("=", 1)[0] for item in env} if isinstance(env, list) else set(env)
-    assert {
+    required_db_keys = {
         "SERVICES_POSTGRES_HOST",
         "SERVICES_POSTGRES_EXPOSED_PORT",
         "SERVICES_POSTGRES_DB",
         "SERVICES_POSTGRES_USER",
         "SERVICES_POSTGRES_PASSWORD",
-    } <= env_keys
+    }
+    assert required_db_keys <= env_keys
+    # Bare pass-through keys must not assign empty defaults that clobber env_file on standalone runs.
+    if isinstance(env, list):
+        for key in required_db_keys:
+            assert key in env
 
 
 def test_no_junk_or_hardcoded_demo_files_present() -> None:

@@ -324,7 +324,7 @@ if __name__ == "__main__":
         os.environ["INFDB_BENCHMARK_DB_USER"] = args.db_user
         os.environ["SERVICES_POSTGRES_USER"] = args.db_user
     benchmark_password = os.getenv("INFDB_BENCHMARK_DB_PASSWORD")
-    if benchmark_password is not None:
+    if benchmark_password:
         os.environ["SERVICES_POSTGRES_PASSWORD"] = benchmark_password
 
     # Initialize InfDB handler

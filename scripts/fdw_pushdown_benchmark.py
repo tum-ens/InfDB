@@ -19,12 +19,14 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import inspect
 import statistics
 import time
 import uuid
 from typing import Iterable, Tuple
 
 from pyinfdb import InfDB
+from pyinfdb.redaction import redact
 
 
 def _quote_identifier(identifier: str) -> str:
@@ -118,9 +120,10 @@ def _ensure_fdw_server(
         f"CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER SERVER {quoted_server} "
         f"OPTIONS (user {_quote_literal(username)}, password {_quote_literal(password)});"
     )
-    try:
+    params = inspect.signature(db.execute_query).parameters
+    if "log_query" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
         db.execute_query(mapping_sql, log_query=False)
-    except TypeError:
+    else:
         db.execute_query(mapping_sql)
     if enable_pushdown:
         try:
@@ -160,7 +163,7 @@ def _import_fdw_schema(db, server_name: str, remote_schema: str, local_schema: s
     db.execute_query(f"CREATE SCHEMA {_quote_identifier(local_schema)};")
     db.execute_query(
         f"IMPORT FOREIGN SCHEMA {_quote_identifier(remote_schema)} "
-        f"FROM SERVER {server_name} INTO {_quote_identifier(local_schema)};"
+        f"FROM SERVER {_quote_identifier(server_name)} INTO {_quote_identifier(local_schema)};"
     )
 
 
@@ -476,7 +479,10 @@ def main() -> None:
                         )
                         schema_results.append(no_pushdown_result)
                     except Exception as e:
-                        print(f"⚠ FDW without pushdown not available for schema '{remote_schema}' ({e}); skipping.")
+                        safe_err = redact(str(e), [remote_password])
+                        print(
+                            f"⚠ FDW without pushdown not available for schema '{remote_schema}' ({safe_err}); skipping."
+                        )
 
                 # Pushdown is independent of the no-pushdown case. This allows
                 # a pushdown-only run when geometry transfer is prohibitively slow.

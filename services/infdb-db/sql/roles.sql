@@ -7,7 +7,12 @@
 --               logs to public.changelog
 -- Repeatable: rerun after changing .env or after the first import creates public.changelog.
 \set QUIET on
+\set fdw_user ''
+\set fdw_password ''
 \set fdw_schemas ''
+\set tool_user ''
+\set tool_password ''
+\set tool_schemas ''
 \getenv fdw_user SERVICES_POSTGRES_FDW_USER
 \getenv fdw_password SERVICES_POSTGRES_FDW_PASSWORD
 \getenv fdw_schemas SERVICES_POSTGRES_FDW_SCHEMAS
@@ -32,6 +37,9 @@ DECLARE
     login_name text;
     login_password text;
     schema_name text;
+    protected_schema text;
+    schema_owner text;
+    changelog_seq text;
 BEGIN
     PERFORM pg_advisory_xact_lock(99999166);
 
@@ -83,9 +91,10 @@ BEGIN
         END IF;
 
         FOREACH schema_name IN ARRAY string_to_array(current_setting('infdb.fdw_schemas'), ',') LOOP
-            schema_name := btrim(schema_name);
+            schema_name := btrim(schema_name, E' \t\r\n');
             CONTINUE WHEN schema_name = '';
-            IF schema_name IN ('public', 'information_schema', current_user, 'postgres', fdw_user)
+            IF strpos(schema_name, '"') > 0
+               OR schema_name IN ('public', 'information_schema', current_user, 'postgres', fdw_user)
                OR (tool_user <> '' AND schema_name = tool_user)
                OR schema_name LIKE 'pg\_%' THEN
                 RAISE EXCEPTION 'Schema % cannot be an FDW schema', schema_name;
@@ -95,6 +104,10 @@ BEGIN
             EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO %I', schema_name, fdw_user);
             EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT ON TABLES TO %I',
                            schema_name, fdw_user);
+            IF tool_user <> '' THEN
+                EXECUTE format('ALTER DEFAULT PRIVILEGES FOR ROLE %I IN SCHEMA %I GRANT SELECT ON TABLES TO %I',
+                               tool_user, schema_name, fdw_user);
+            END IF;
         END LOOP;
     END IF;
 
@@ -108,6 +121,17 @@ BEGIN
         IF fdw_user <> '' THEN
             EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION %I', fdw_user, current_user);
         END IF;
+        -- Verify existing protected "$user" schemas are not owned by or writable by tool_user on upgrades.
+        FOREACH protected_schema IN ARRAY ARRAY[current_user, 'postgres', fdw_user] LOOP
+            CONTINUE WHEN protected_schema = '' OR to_regnamespace(format('%I', protected_schema)) IS NULL;
+            SELECT pg_get_userbyid(nspowner) INTO schema_owner
+            FROM pg_namespace
+            WHERE nspname = protected_schema;
+            IF schema_owner NOT IN (current_user, 'postgres') THEN
+                RAISE EXCEPTION 'Protected schema % is owned by untrusted role %', protected_schema, schema_owner;
+            END IF;
+            EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', protected_schema, tool_user);
+        END LOOP;
         -- Tools run CREATE SCHEMA IF NOT EXISTS for their outputs and own what they create.
         EXECUTE format('GRANT CREATE ON DATABASE %I TO %I', current_database(), tool_user);
         EXECUTE format('GRANT USAGE ON SCHEMA opendata TO %I', tool_user);
@@ -124,9 +148,10 @@ BEGIN
         END IF;
 
         FOREACH schema_name IN ARRAY string_to_array(current_setting('infdb.tool_schemas'), ',') LOOP
-            schema_name := btrim(schema_name);
+            schema_name := btrim(schema_name, E' \t\r\n');
             CONTINUE WHEN schema_name = '';
-            IF schema_name IN ('opendata', 'public', 'citydb', 'citydb_pkg', 'information_schema', current_user, 'postgres')
+            IF strpos(schema_name, '"') > 0
+               OR schema_name IN ('opendata', 'public', 'citydb', 'citydb_pkg', 'information_schema', current_user, 'postgres')
                OR (fdw_user <> '' AND schema_name = fdw_user)
                OR schema_name LIKE 'pg\_%' THEN
                 RAISE EXCEPTION 'Schema % cannot be a tool schema', schema_name;
@@ -145,8 +170,10 @@ BEGIN
         -- Tools log their runs with public.fn_begin_changelog().
         IF to_regclass('public.changelog') IS NOT NULL THEN
             EXECUTE format('GRANT SELECT, INSERT, REFERENCES ON public.changelog TO %I', tool_user);
-            EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I',
-                           pg_get_serial_sequence('public.changelog', 'id'), tool_user);
+            changelog_seq := pg_get_serial_sequence('public.changelog', 'id');
+            IF changelog_seq IS NOT NULL THEN
+                EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I', changelog_seq, tool_user);
+            END IF;
         END IF;
     END IF;
 END

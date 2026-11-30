@@ -6,6 +6,7 @@ INFDB_TEST_POSTGIS_DSN (see postgis_scratch.py) and INFDB_TEST_POSTGIS_CONTAINER
 (the name of that server's Docker container) are set.
 """
 
+import importlib.util
 import os
 import subprocess
 import sys
@@ -180,12 +181,69 @@ class RolesInContainerTest(unittest.TestCase):
             with self.subTest(sql=sql), self.assertRaises(psycopg2.errors.InsufficientPrivilege):
                 execute(fdw, sql)
 
-        # Opting into extra read-only schemas via SERVICES_POSTGRES_FDW_SCHEMAS allows SELECT only.
+        # Opting into extra read-only schemas via SERVICES_POSTGRES_FDW_SCHEMAS allows SELECT only,
+        # including tables subsequently created by tool_user in that shared schema.
         extra = self.init_roles(SERVICES_POSTGRES_FDW_SCHEMAS="basedata")
         self.assertEqual(extra.returncode, 0, extra.stderr)
         self.assertEqual(query(fdw, "SELECT id FROM basedata.buildings"), [(7,)])
+        tool = self.login(self.tool, "tool-pw")
+        execute(tool, "CREATE TABLE basedata.tool_created (id INT); INSERT INTO basedata.tool_created VALUES (42)")
+        self.assertEqual(query(fdw, "SELECT id FROM basedata.tool_created"), [(42,)])
         with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
             execute(fdw, "INSERT INTO basedata.buildings VALUES (8)")
+
+    def test_untrusted_existing_protected_schema_owner_is_refused(self):
+        # Tool role created earlier could have claimed the future FDW role's "$user" schema.
+        first = self.init_roles(SERVICES_POSTGRES_FDW_USER="", SERVICES_POSTGRES_FDW_PASSWORD="")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        tool = self.login(self.tool, "tool-pw")
+        execute(tool, f'CREATE SCHEMA "{self.fdw}"')
+        second = self.init_roles()
+        self.assertNotEqual(second.returncode, 0)
+        self.assertIn("owned by untrusted role", second.stderr)
+
+    def test_real_postgres_fdw_probe_catches_missing_remote_select_privileges(self):
+        result = self.init_roles()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        spec = importlib.util.spec_from_file_location(
+            "infdb_fdw_setup_live", ROOT / "services" / "infdb-import" / "src" / "infdb_fdw_setup.py"
+        )
+        assert spec is not None and spec.loader is not None
+        fdw_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fdw_mod)
+
+        execute(
+            self.admin,
+            f"""
+            CREATE EXTENSION IF NOT EXISTS postgres_fdw;
+            CREATE SERVER loop_srv FOREIGN DATA WRAPPER postgres_fdw
+                OPTIONS (host '127.0.0.1', port '5432', dbname '{self.dbname}');
+            CREATE USER MAPPING FOR CURRENT_USER SERVER loop_srv
+                OPTIONS (user '{self.fdw}', password 'fdw-pw');
+            CREATE SCHEMA basedata_fdw;
+            IMPORT FOREIGN SCHEMA basedata FROM SERVER loop_srv INTO basedata_fdw;
+            """,
+        )
+
+        class AdminDB:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def execute_query(self, sql_text, params=None):
+                with self.conn.cursor() as cur:
+                    cur.execute(sql_text, params)
+                    return [] if cur.description is None else cur.fetchall()
+
+        admin_db = AdminDB(self.admin)
+        # IMPORT FOREIGN SCHEMA succeeded via pg_catalog, but fdw_user lacks SELECT on basedata.
+        with self.assertRaisesRegex(RuntimeError, "not readable from the remote server"):
+            fdw_mod._validate_required_tables(admin_db, [("basedata", "basedata_fdw")])
+
+        # Granting read-only access via SERVICES_POSTGRES_FDW_SCHEMAS makes the real LIMIT 1 probe pass.
+        granted = self.init_roles(SERVICES_POSTGRES_FDW_SCHEMAS="basedata")
+        self.assertEqual(granted.returncode, 0, granted.stderr)
+        fdw_mod._validate_required_tables(admin_db, [("basedata", "basedata_fdw")])
 
     def test_tool_login_reads_inputs_writes_outputs_and_logs(self):
         result = self.init_roles()

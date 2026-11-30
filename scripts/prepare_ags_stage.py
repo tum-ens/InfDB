@@ -153,7 +153,7 @@ def _build_linear_relations(ags: str, simulation_year: int = 2023) -> list[Stage
                 relation,
                 relation,
                 "opendata_stage",
-                indexes=("(resolution_meters)",),
+                indexes=("(x_mp, y_mp, resolution_meters)", "USING GIST (geom)"),
             )
         )
 

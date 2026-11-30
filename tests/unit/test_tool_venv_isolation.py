@@ -28,7 +28,7 @@ def tool_compose_files():
 def environment(service):
     env = service.get("environment") or {}
     if isinstance(env, list):
-        env = dict(item.split("=", 1) for item in env)
+        env = dict(item.split("=", 1) for item in env if "=" in item)
     return env
 
 
