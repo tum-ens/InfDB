@@ -81,6 +81,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Import with `bkg` inactive (#174): the `opendata` schema was only created by the bkg loader, so e.g. a LoD2-only run
   failed. The import now creates the schemas of all active sources before the loaders start. Resolving the scope
   without `opendata.bkg_vg5000_gem` stops with a message that names the table and the `bkg` source.
+- `./infdb.sh import` right after a fresh start (#163): the importer checked the database once and failed while
+  PostgreSQL was still initialising. It now retries for about two minutes (`INFDB_DB_WAIT_ATTEMPTS`, default 60,
+  2 s apart). The infdb-db healthcheck uses TCP (`pg_isready -h 127.0.0.1`), because the temporary initdb server
+  answers only on the Unix socket, and has a 60 s start period.
 
 ### Security
 - Logs no longer contain the database password or the WebDAV token: the import service masks them in the

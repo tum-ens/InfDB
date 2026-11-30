@@ -78,9 +78,9 @@ def _run_import(infdb: InfDB, log) -> None:
     # Check whether the database is available before continuing.
     log.info("Database parameters: %s", mask_db_params(infdb.get_db_parameters_dict() or {}))
     log.info("Checking database availability...")
+    utils.wait_for_database(infdb)
     try:
         with infdb.connect() as db:
-            db.execute_query("SELECT 1;")
             compat = verify_server_stack(db)
             if not compat.compatible:
                 details = "; ".join(compat.issues)
