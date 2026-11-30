@@ -497,23 +497,33 @@ def _verify_destination_fdw_sources(
             fdw_dbname = opts.get("dbname")
             fdw_port = opts.get("port")
             fdw_host = opts.get("host")
-            local_aliases = {"localhost", "127.0.0.1", "host.docker.internal", "::1"}
-            if fdw_dbname and fdw_dbname != args.source_database:
+            fdw_hostaddr = opts.get("hostaddr")
+            loopback_hosts = {"localhost", "127.0.0.1", "::1"}
+            docker_local_aliases = loopback_hosts | {"host.docker.internal"}
+            if fdw_hostaddr:
+                if fdw_hostaddr != args.source_host and not (
+                    fdw_hostaddr in loopback_hosts and args.source_host in loopback_hosts
+                ):
+                    raise RuntimeError(
+                        f"Destination FDW server {srvname!r} for {schema}.{relation} sets hostaddr "
+                        f"{fdw_hostaddr!r}, which does not match --source-host {args.source_host!r}; "
+                        "refusing to stage data under a mismatched source revision"
+                    )
+            if not fdw_dbname or fdw_dbname != args.source_database:
                 raise RuntimeError(
                     f"Destination FDW server {srvname!r} for {schema}.{relation} targets database "
                     f"{fdw_dbname!r}, which does not match --source-database {args.source_database!r}; "
                     "refusing to stage data under a mismatched source revision"
                 )
-            if fdw_port and str(fdw_port) != str(args.source_port):
+            if not fdw_port or str(fdw_port) != str(args.source_port):
                 raise RuntimeError(
                     f"Destination FDW server {srvname!r} for {schema}.{relation} targets port "
                     f"{fdw_port!r}, which does not match --source-port {args.source_port!r}; "
                     "refusing to stage data under a mismatched source revision"
                 )
-            if (
-                fdw_host
-                and fdw_host != args.source_host
-                and not (fdw_host in local_aliases and args.source_host in local_aliases)
+            if not fdw_host or (
+                fdw_host != args.source_host
+                and not (fdw_host in docker_local_aliases and args.source_host in docker_local_aliases)
             ):
                 raise RuntimeError(
                     f"Destination FDW server {srvname!r} for {schema}.{relation} targets host "

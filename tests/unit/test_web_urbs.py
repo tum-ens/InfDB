@@ -51,10 +51,13 @@ def test_compose_includes_tracked_web_urbs_compose() -> None:
         "SERVICES_POSTGRES_PASSWORD",
     }
     assert required_db_keys <= env_keys
-    # Bare pass-through keys must not assign empty defaults that clobber env_file on standalone runs.
-    if isinstance(env, list):
-        for key in required_db_keys:
-            assert key in env
+    # Container DB host must default to host.docker.internal via SERVICES_POSTGRES_HOST and
+    # never inherit the host-side INFDB_BENCHMARK_DB_HOST (which may be localhost).
+    assert isinstance(env, dict)
+    assert env["SERVICES_POSTGRES_HOST"] == "${SERVICES_POSTGRES_HOST:-host.docker.internal}"
+    assert "INFDB_BENCHMARK_DB_HOST" not in env["SERVICES_POSTGRES_HOST"]
+    readme_text = (ROOT / "tools/web-urbs/README.md").read_text(encoding="utf-8")
+    assert "--env-file .env" in readme_text
 
 
 def test_no_junk_or_hardcoded_demo_files_present() -> None:

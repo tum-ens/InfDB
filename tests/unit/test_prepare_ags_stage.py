@@ -101,3 +101,39 @@ def test_prepare_linear_benchmark_inputs_references_existing_census_module():
     assert "census2022," not in source
     assert "census2022.load" not in source
     assert (Path(__file__).parents[2] / "services" / "infdb-import" / "src" / "census2022_2011.py").is_file()
+
+
+def test_verify_destination_fdw_sources_rejects_conflicting_hostaddr_and_omitted_options(monkeypatch):
+    import types
+
+    args = types.SimpleNamespace(
+        source_host="central.example.org",
+        source_port=5432,
+        source_database="infdb",
+    )
+
+    def _fake_run(stdout_value: str):
+        def _runner(*_args, **_kwargs):
+            return types.SimpleNamespace(returncode=0, stdout=stdout_value, stderr="")
+
+        return _runner
+
+    monkeypatch.setattr(
+        MODULE.subprocess,
+        "run",
+        _fake_run("central_srv|host=central.example.org,hostaddr=192.0.2.99,port=5432,dbname=infdb\n"),
+    )
+    import pytest
+
+    relations = [types.SimpleNamespace(source_schema="opendata_fdw", source_relation="building_view")]
+
+    with pytest.raises(RuntimeError, match="sets hostaddr"):
+        MODULE._verify_destination_fdw_sources(["psql"], {}, args, relations)
+
+    monkeypatch.setattr(
+        MODULE.subprocess,
+        "run",
+        _fake_run("central_srv|host=central.example.org,port=5432\n"),
+    )
+    with pytest.raises(RuntimeError, match="targets database"):
+        MODULE._verify_destination_fdw_sources(["psql"], {}, args, relations)

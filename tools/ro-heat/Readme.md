@@ -36,8 +36,10 @@ Once you adjusted the configuration files with the command above, you need to fi
 ## Calculcate RC and heat
 From the root project folder you can start the processor by executing these commands via bash:
 ```bash
-    # on linux and macos
-    docker compose -f tools/ro-heat/compose.yml up
+    # on linux and macos (via tools/compose.yml so basedata-buildings dependency resolves)
+    docker compose --env-file .env -f tools/compose.yml --profile heat up
+    # or for a single municipality (AGS):
+    bash tools/tools.sh -t ro-heat 09780139
 
     # on windows
 ```

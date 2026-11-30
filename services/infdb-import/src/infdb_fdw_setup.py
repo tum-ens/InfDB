@@ -112,6 +112,19 @@ def _set_server_option(db: Any, server_name: str, name: str, value: str) -> None
     )
 
 
+def _drop_server_option(db: Any, server_name: str, name: str) -> None:
+    """Drop a foreign-server option if present so stale overrides (e.g. hostaddr) cannot persist."""
+    rows = db.execute_query(
+        "SELECT srvoptions FROM pg_foreign_server WHERE srvname = %s;",
+        (server_name,),
+    )
+    if not rows:
+        return
+    options = rows[0][0] or []
+    if _option_value(options, name) is not None:
+        db.execute_query(f"ALTER SERVER {_quote_identifier(server_name)} OPTIONS (DROP {_quote_identifier(name)});")
+
+
 def _supports_log_query(execute_fn: Any) -> bool:
     """Return True when execute_query accepts a log_query keyword argument."""
     try:
@@ -122,7 +135,7 @@ def _supports_log_query(execute_fn: Any) -> bool:
 
 
 def _suppress_server_statement_logging(db: Any) -> None:
-    """Best-effort suppression of PostgreSQL statement/duration/error logging for credential SQL."""
+    """Suppress PostgreSQL statement/duration/sampling/error logging before credential SQL."""
     conn = getattr(db, "conn", None)
     if conn is None or getattr(conn, "autocommit", True):
         return
@@ -132,13 +145,17 @@ def _suppress_server_statement_logging(db: Any) -> None:
         db.execute_query("SET LOCAL log_min_error_statement = 'panic';")
         db.execute_query("SET LOCAL log_min_duration_statement = -1;")
         db.execute_query("SET LOCAL log_min_duration_sample = -1;")
+        db.execute_query("SET LOCAL log_transaction_sample_rate = 0;")
         db.execute_query("RELEASE SAVEPOINT infdb_fdw_log_suppress;")
-    except Exception:
+    except Exception as exc:
         try:
             db.execute_query("ROLLBACK TO SAVEPOINT infdb_fdw_log_suppress;")
             db.execute_query("RELEASE SAVEPOINT infdb_fdw_log_suppress;")
         except Exception:
             pass
+        raise RuntimeError(
+            f"Refusing to send FDW credentials because PostgreSQL statement/sampling log suppression failed: {exc}"
+        ) from None
 
 
 def _execute_sensitive(db: Any, query: str) -> Any:
@@ -191,32 +208,34 @@ def _reconcile_read_only_options(
             raise
     if not read_only:
         return
-    for _, local_schema in schema_mappings:
-        rows = db.execute_query(
-            """
-            SELECT c.relname, ft.ftoptions
-            FROM pg_class c
-            JOIN pg_namespace n ON n.oid = c.relnamespace
-            JOIN pg_foreign_table ft ON ft.ftrelid = c.oid
-            WHERE n.nspname = %s;
-            """,
-            (local_schema,),
-        )
-        for relname, ftoptions in rows:
-            options = ftoptions or []
-            for opt_name in ("updatable", "truncatable"):
-                if _option_value(options, opt_name) is not None:
-                    db.execute_query(
-                        f"ALTER FOREIGN TABLE {_quote_identifier(local_schema)}.{_quote_identifier(str(relname))} "
-                        f"OPTIONS (DROP {_quote_identifier(opt_name)});"
-                    )
+    # Reconcile every foreign table bound to this server (including tables in schemas removed
+    # from the current YAML) so stale table-level updatable/truncatable overrides cannot survive.
+    rows = db.execute_query(
+        """
+        SELECT n.nspname, c.relname, ft.ftoptions
+        FROM pg_foreign_table ft
+        JOIN pg_foreign_server s ON s.oid = ft.ftserver
+        JOIN pg_class c ON c.oid = ft.ftrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE s.srvname = %s;
+        """,
+        (server_name,),
+    )
+    for nspname, relname, ftoptions in rows:
+        options = ftoptions or []
+        for opt_name in ("updatable", "truncatable"):
+            if _option_value(options, opt_name) is not None:
+                db.execute_query(
+                    f"ALTER FOREIGN TABLE {_quote_identifier(str(nspname))}.{_quote_identifier(str(relname))} "
+                    f"OPTIONS (DROP {_quote_identifier(opt_name)});"
+                )
 
 
 def _schema_is_ready(db: Any, local_schema: str, server_name: str, foreign_schema: Optional[str] = None) -> bool:
     """Return whether an existing schema contains foreign tables from server_name and foreign_schema."""
     rows = db.execute_query(
         """
-        SELECT c.relkind, s.srvname, ft.ftoptions
+        SELECT c.relkind, s.srvname, ft.ftoptions, c.relname
         FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
         LEFT JOIN pg_foreign_table ft ON ft.ftrelid = c.oid
@@ -240,6 +259,17 @@ def _schema_is_ready(db: Any, local_schema: str, server_name: str, foreign_schem
                 f"Schema {local_schema!r} contains foreign tables targeting remote schema(s) "
                 f"{sorted(remote_schemas)!r}, expected {foreign_schema!r}."
             )
+        required_tables = set(DEFAULT_REQUIRED_TABLES.get(foreign_schema, ()))
+        for row in rows:
+            if len(row) <= 3:
+                continue
+            local_rel = str(row[3])
+            remote_table = _option_value(row[2] or [], "table_name") or local_rel
+            if (local_rel in required_tables or not required_tables) and remote_table != local_rel:
+                raise RuntimeError(
+                    f"Foreign table {local_schema}.{local_rel} targets remote table {remote_table!r} "
+                    f"instead of {local_rel!r}."
+                )
     return True
 
 
@@ -400,9 +430,16 @@ def setup_fdw(infdb: InfDB) -> None:
         conn = getattr(db, "conn", None)
         transactional = conn is not None and hasattr(conn, "autocommit") and hasattr(conn, "commit")
         prev_autocommit: Optional[bool] = None
+        sampling_disabled = False
         try:
             if transactional:
                 prev_autocommit = conn.autocommit
+                # Disable transaction sampling BEFORE starting the credential transaction so
+                # PostgreSQL cannot sample the transaction containing USER MAPPING credentials.
+                if not prev_autocommit:
+                    conn.autocommit = True
+                db.execute_query("SET log_transaction_sample_rate = 0;")
+                sampling_disabled = True
                 conn.autocommit = False
 
             # 1. Enable required extensions inside the transaction for full first-run atomicity
@@ -427,6 +464,8 @@ def setup_fdw(infdb: InfDB) -> None:
                 );
                 """
                 db.execute_query(create_server_sql)
+            # Drop any legacy hostaddr override so libpq always connects to the configured host.
+            _drop_server_option(db, server_name, "hostaddr")
             _set_server_option(db, server_name, "host", str(central_host))
             _set_server_option(db, server_name, "port", str(central_port))
             _set_server_option(db, server_name, "dbname", str(central_db))
@@ -567,5 +606,10 @@ def setup_fdw(infdb: InfDB) -> None:
             if transactional and prev_autocommit is not None:
                 try:
                     conn.autocommit = prev_autocommit
+                except Exception:
+                    pass
+            if sampling_disabled and transactional:
+                try:
+                    db.execute_query("RESET log_transaction_sample_rate;")
                 except Exception:
                     pass

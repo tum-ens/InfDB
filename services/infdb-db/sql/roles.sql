@@ -20,13 +20,21 @@
 \getenv tool_password SERVICES_POSTGRES_TOOL_PASSWORD
 \getenv tool_schemas SERVICES_POSTGRES_TOOL_SCHEMAS
 
+-- Disable statement, duration, transaction-sampling, and error-statement logging on this
+-- session before opening the credential transaction so passwords never reach PostgreSQL logs.
+-- With ON_ERROR_STOP=1, failing to establish suppression aborts before sending credentials.
+SET log_statement = 'none';
+SET log_min_error_statement = 'panic';
+SET log_min_duration_statement = -1;
+SET log_min_duration_sample = -1;
+SET log_transaction_sample_rate = 0;
+
 BEGIN;
--- Suppress statement, duration, sampling, and error-statement logging in this transaction
--- so passwords passed via set_config / ALTER ROLE never appear in PostgreSQL server logs.
 SET LOCAL log_statement = 'none';
 SET LOCAL log_min_error_statement = 'panic';
 SET LOCAL log_min_duration_statement = -1;
 SET LOCAL log_min_duration_sample = -1;
+SET LOCAL log_transaction_sample_rate = 0;
 
 -- psql does not substitute variables inside DO bodies; pass them as transaction-local settings.
 SELECT set_config('infdb.fdw_user', :'fdw_user', true),
@@ -48,6 +56,7 @@ DECLARE
     schema_owner text;
     changelog_seq text;
     writable_rel text;
+    pgrouting_schema text;
     tool_schema_list text[] := ARRAY[]::text[];
     raw_tool_schema text;
 BEGIN
@@ -55,6 +64,9 @@ BEGIN
 
     IF fdw_user <> '' AND fdw_user = tool_user THEN
         RAISE EXCEPTION 'FDW and tool login must be different roles';
+    END IF;
+    IF fdw_user = 'infdb_changelog_owner' OR tool_user = 'infdb_changelog_owner' THEN
+        RAISE EXCEPTION 'Role name infdb_changelog_owner is reserved for internal changelog ownership';
     END IF;
 
     -- Parse and validate configured tool schemas up front so FDW schema creation knows
@@ -67,11 +79,25 @@ BEGIN
 
     -- Ensure pgRouting is installed in public (not citydb, which 3DCityDB prepends to search_path)
     -- when available on this server so non-superuser tool_user can run basedata-buildings.
-    BEGIN
-        CREATE EXTENSION IF NOT EXISTS pgrouting SCHEMA public CASCADE;
-    EXCEPTION WHEN undefined_file OR feature_not_supported THEN
-        NULL;
-    END;
+    SELECT n.nspname INTO pgrouting_schema
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'pgrouting';
+    IF pgrouting_schema IS NULL THEN
+        BEGIN
+            CREATE EXTENSION IF NOT EXISTS pgrouting SCHEMA public CASCADE;
+        EXCEPTION WHEN undefined_file OR feature_not_supported THEN
+            NULL;
+        END;
+    ELSIF pgrouting_schema <> 'public' THEN
+        BEGIN
+            EXECUTE 'ALTER EXTENSION pgrouting SET SCHEMA public';
+        EXCEPTION WHEN feature_not_supported THEN
+            RAISE EXCEPTION
+                'Extension pgrouting is installed in schema % instead of public and cannot be relocated automatically; reinstall it in public (DROP EXTENSION pgrouting; CREATE EXTENSION pgrouting SCHEMA public CASCADE;)',
+                pgrouting_schema;
+        END;
+    END IF;
 
     FOR login_name, login_password IN
         VALUES (fdw_user, current_setting('infdb.fdw_password')),
@@ -127,7 +153,7 @@ BEGIN
             schema_name := btrim(schema_name, E' \t\r\n');
             CONTINUE WHEN schema_name = '';
             IF strpos(schema_name, '"') > 0
-               OR schema_name IN ('public', 'information_schema', current_user, 'postgres', fdw_user)
+               OR schema_name IN ('public', 'information_schema', current_user, 'postgres', fdw_user, 'infdb_changelog_owner')
                OR (tool_user <> '' AND schema_name = tool_user)
                OR schema_name LIKE 'pg\_%' THEN
                 RAISE EXCEPTION 'Schema % cannot be an FDW schema', schema_name;
@@ -190,10 +216,11 @@ BEGIN
               OR has_any_column_privilege(fdw_user, c.oid, 'UPDATE')
               OR has_table_privilege(fdw_user, c.oid, 'DELETE')
               OR has_table_privilege(fdw_user, c.oid, 'TRUNCATE')
+              OR has_table_privilege(fdw_user, c.oid, 'TRIGGER')
           )
         LIMIT 1;
         IF writable_rel IS NOT NULL THEN
-            RAISE EXCEPTION 'FDW login % retains write privileges on relation %; revoke legacy write grants first',
+            RAISE EXCEPTION 'FDW login % retains write or trigger privileges on relation %; revoke legacy grants first',
                 fdw_user, writable_rel;
         END IF;
     END IF;
@@ -225,7 +252,7 @@ BEGIN
             END IF;
         END LOOP;
         -- Also verify tool_user cannot create shadowing objects in public, opendata, citydb, or citydb_pkg
-        -- (catches upgraded clusters that retained legacy PUBLIC CREATE grants).
+        -- or retain legacy write/trigger privileges on read-only input schemas.
         FOREACH protected_schema IN ARRAY ARRAY['public', 'opendata', 'citydb', 'citydb_pkg'] LOOP
             CONTINUE WHEN to_regnamespace(format('%I', protected_schema)) IS NULL;
             EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', protected_schema, tool_user);
@@ -235,6 +262,25 @@ BEGIN
                     tool_user, protected_schema, protected_schema;
             END IF;
         END LOOP;
+        writable_rel := NULL;
+        SELECT format('%I.%I', n.nspname, c.relname) INTO writable_rel
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm')
+          AND n.nspname IN ('opendata', 'citydb', 'citydb_pkg')
+          AND (
+              has_any_column_privilege(tool_user, c.oid, 'INSERT')
+              OR has_any_column_privilege(tool_user, c.oid, 'UPDATE')
+              OR has_table_privilege(tool_user, c.oid, 'DELETE')
+              OR has_table_privilege(tool_user, c.oid, 'TRUNCATE')
+              OR has_table_privilege(tool_user, c.oid, 'TRIGGER')
+          )
+        LIMIT 1;
+        IF writable_rel IS NOT NULL THEN
+            RAISE EXCEPTION
+                'Tool login % retains write or trigger privileges on read-only relation %; revoke legacy grants first',
+                tool_user, writable_rel;
+        END IF;
         -- Tools run CREATE SCHEMA IF NOT EXISTS for their outputs and own what they create.
         EXECUTE format('GRANT CREATE ON DATABASE %I TO %I', current_database(), tool_user);
         EXECUTE format('GRANT USAGE ON SCHEMA opendata TO %I', tool_user);
@@ -252,7 +298,10 @@ BEGIN
 
         FOREACH schema_name IN ARRAY tool_schema_list LOOP
             IF strpos(schema_name, '"') > 0
-               OR schema_name IN ('opendata', 'public', 'citydb', 'citydb_pkg', 'information_schema', current_user, 'postgres')
+               OR schema_name IN (
+                   'opendata', 'public', 'citydb', 'citydb_pkg', 'information_schema',
+                   current_user, 'postgres', 'infdb_changelog_owner'
+               )
                OR (fdw_user <> '' AND schema_name = fdw_user)
                OR schema_name LIKE 'pg\_%' THEN
                 RAISE EXCEPTION 'Schema % cannot be a tool schema', schema_name;
@@ -300,10 +349,23 @@ BEGIN
             END;
             $fn$ LANGUAGE plpgsql;
         END IF;
-        -- Tools log their runs with public.fn_begin_changelog().
+        -- Assign public.changelog to an unprivileged NOLOGIN owner so granting REFERENCES to
+        -- tool_user cannot trigger FK-check casts/operators under superuser privileges.
+        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'infdb_changelog_owner') THEN
+            CREATE ROLE infdb_changelog_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+        ELSIF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'infdb_changelog_owner'
+                      AND (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls OR rolcanlogin)) THEN
+            RAISE EXCEPTION 'Existing role infdb_changelog_owner has elevated rights and is left unchanged';
+        ELSIF EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member
+                      WHERE r.rolname = 'infdb_changelog_owner') THEN
+            RAISE EXCEPTION 'Existing role infdb_changelog_owner is a member of other roles and is left unchanged';
+        END IF;
+        ALTER TABLE public.changelog OWNER TO infdb_changelog_owner;
+        -- Tools log their runs with public.fn_begin_changelog() and reference public.changelog(id).
         EXECUTE format('GRANT SELECT, INSERT, REFERENCES ON public.changelog TO %I', tool_user);
         changelog_seq := pg_get_serial_sequence('public.changelog', 'id');
         IF changelog_seq IS NOT NULL THEN
+            EXECUTE format('ALTER SEQUENCE %s OWNER TO infdb_changelog_owner', changelog_seq);
             EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I', changelog_seq, tool_user);
         END IF;
     END IF;

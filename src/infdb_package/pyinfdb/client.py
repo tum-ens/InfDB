@@ -305,14 +305,10 @@ class InfdbClient:
             secrets = [str(db_params["password"])] if db_params.get("password") else None
             safe_query = redact(query, secrets)
             if params is None:
-                safe_params = None
-            elif isinstance(params, dict):
-                safe_params = {k: redact(v, secrets) for k, v in params.items()}
-            elif isinstance(params, (list, tuple)):
-                safe_params = type(params)(redact(v, secrets) for v in params)
+                self.log.debug("Executed query: %s", safe_query)
             else:
-                safe_params = redact(params, secrets)
-            self.log.debug("Executed query: %s with params: %s", safe_query, safe_params)
+                param_count = len(params) if isinstance(params, (dict, list, tuple)) else 1
+                self.log.debug("Executed query: %s with %d param(s) (values suppressed: ***)", safe_query, param_count)
         else:
             self.log.debug("Executed sensitive SQL statement (query text suppressed)")
         if self.cur.description is None:

@@ -287,6 +287,17 @@ class RolesInContainerTest(unittest.TestCase):
         for protected_schema in (admin_user, self.fdw):
             with self.subTest(schema=protected_schema), self.assertRaises(psycopg2.errors.DuplicateSchema):
                 execute(tool, f'CREATE SCHEMA "{protected_schema}"')
+        # public.changelog must be owned by the dedicated unprivileged NOLOGIN owner so
+        # granting REFERENCES to tool_user cannot execute FK checks as a superuser.
+        self.assertEqual(
+            query(
+                self.admin,
+                "SELECT t.tableowner, r.rolsuper, r.rolcanlogin FROM pg_tables t "
+                "JOIN pg_roles r ON r.rolname = t.tableowner "
+                "WHERE t.schemaname = 'public' AND t.tablename = 'changelog'",
+            ),
+            [("infdb_changelog_owner", False, False)],
+        )
 
     def test_administrator_and_missing_passwords_are_refused(self):
         admin_user = parse_dsn(DSN)["user"]
@@ -325,13 +336,28 @@ class RolesInContainerTest(unittest.TestCase):
         self.assertIn("REVOKE CREATE ON SCHEMA", legacy.stderr)
         execute(self.admin, "REVOKE CREATE ON SCHEMA public FROM PUBLIC")
 
-        # Simulate a reused FDW role that retained legacy write privileges on opendata.buildings.
+        # Simulate a reused FDW role that retained legacy write or TRIGGER privileges on opendata.buildings.
         execute(self.admin, f'CREATE ROLE "{self.fdw}" NOLOGIN')
         execute(self.admin, f'GRANT INSERT (id) ON opendata.buildings TO "{self.fdw}"')
         reused = self.init_roles()
         self.assertNotEqual(reused.returncode, 0)
-        self.assertIn("retains write privileges", reused.stderr)
+        self.assertIn("retains write or trigger privileges", reused.stderr)
         execute(self.admin, f'REVOKE INSERT (id) ON opendata.buildings FROM "{self.fdw}"')
+
+        execute(self.admin, "GRANT TRIGGER ON opendata.buildings TO PUBLIC")
+        fdw_trigger = self.init_roles()
+        self.assertNotEqual(fdw_trigger.returncode, 0)
+        self.assertIn("retains write or trigger privileges", fdw_trigger.stderr)
+        execute(self.admin, "REVOKE TRIGGER ON opendata.buildings FROM PUBLIC")
+
+        # Simulate a reused tool role that retained write privileges on read-only opendata.buildings.
+        execute(self.admin, f'CREATE ROLE "{self.tool}" NOLOGIN')
+        execute(self.admin, f'GRANT UPDATE (id) ON opendata.buildings TO "{self.tool}"')
+        tool_write = self.init_roles()
+        self.assertNotEqual(tool_write.returncode, 0)
+        self.assertIn("Tool login", tool_write.stderr)
+        self.assertIn("retains write or trigger privileges", tool_write.stderr)
+        execute(self.admin, f'REVOKE UPDATE (id) ON opendata.buildings FROM "{self.tool}"')
 
         # Simulate PUBLIC CREATE on a configured extra FDW schema (basedata).
         execute(self.admin, "GRANT CREATE ON SCHEMA basedata TO PUBLIC")
@@ -416,6 +442,34 @@ class RolesInContainerTest(unittest.TestCase):
         # read_only=True must block INSERT even though the remote mapping uses the writable admin user.
         with self.assertRaises(psycopg2.Error):
             execute(self.admin, "INSERT INTO basedata_r3_fdw.buildings VALUES (999)")
+
+        # A stale hostaddr override and a retained foreign table override in a schema removed from YAML
+        # must both be cleaned up when setup_fdw() runs again with read_only=True.
+        execute(
+            self.admin,
+            "ALTER SERVER r3_test_srv OPTIONS (ADD hostaddr '127.0.0.1');"
+            "CREATE SCHEMA legacy_r3_fdw;"
+            "IMPORT FOREIGN SCHEMA basedata FROM SERVER r3_test_srv INTO legacy_r3_fdw;"
+            "ALTER FOREIGN TABLE legacy_r3_fdw.buildings OPTIONS (ADD updatable 'true');",
+        )
+        fdw_mod.setup_fdw(_InfDB(good_cfg, self.admin))
+        srv_opts = query(self.admin, "SELECT srvoptions FROM pg_foreign_server WHERE srvname = 'r3_test_srv'")[0][0]
+        self.assertIsNone(fdw_mod._option_value(srv_opts or [], "hostaddr"))
+        with self.assertRaises(psycopg2.Error):
+            execute(self.admin, "INSERT INTO legacy_r3_fdw.buildings VALUES (1000)")
+
+        # Redirecting a foreign table's table_name within the same remote schema must be rejected.
+        execute(
+            self.admin,
+            "CREATE TABLE basedata.other_tbl (id INT);"
+            "ALTER FOREIGN TABLE basedata_r3_fdw.buildings OPTIONS (SET table_name 'other_tbl');",
+        )
+        with self.assertRaisesRegex(RuntimeError, "targets remote table"):
+            fdw_mod.setup_fdw(_InfDB(good_cfg, self.admin))
+        execute(
+            self.admin,
+            "ALTER FOREIGN TABLE basedata_r3_fdw.buildings OPTIONS (SET table_name 'buildings');",
+        )
 
         # Empty unmapped schema is rejected by default.
         execute(self.admin, "CREATE SCHEMA empty_fdw_test")

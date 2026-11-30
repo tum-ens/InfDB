@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new `BASE_NAME` in `.env` to keep the PG17 volume untouched as a rollback while initializing a fresh empty PG18
   database, then restore or re-import your data before removing the old volume.
 - **Upgrade order for FDW deployments:** Zensus 2022 tables were consolidated from separate `zensus_2022_{100m,1km}_*` tables into four unified `zensus_2022_*` tables (with `resolution_meters`). Upgrade and re-import the central database before upgrading FDW consumer instances so `infdb_fdw_setup` finds the unified required tables.
+- **`basedata-buildings` `assign_weighted_year` NULL-weight fix & `--clean` FDW note:** Fixed `assign_weighted_year` to return `NULL` instead of `'2020-'` when census period weights are `NULL`; existing `basedata` schemas pick up the updated function when recreated (e.g., via `tools.py --clean`). Because `--clean` drops `basedata`, re-run `services/infdb-db/030_init-roles.sh` afterwards if `SERVICES_POSTGRES_FDW_SCHEMAS=basedata` is enabled.
 
 ### Added
 - infdb-db: optional logins with restricted rights, switched on with `SERVICES_POSTGRES_ROLES_ENABLED` (default

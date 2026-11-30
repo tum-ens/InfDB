@@ -311,12 +311,11 @@ if __name__ == "__main__":
     if source_db_password and not os.getenv("INFDB_SOURCE_PASSWORD"):
         os.environ["INFDB_SOURCE_PASSWORD"] = source_db_password
 
-    # Parse before constructing InfDB so an optional port override is used by
-    # both this process and the child Docker Compose workload.
+    # Parse before constructing InfDB so an optional port/db/user override is used by
+    # both this process and the child Docker Compose workload. Keep INFDB_BENCHMARK_DB_HOST
+    # scoped to the host-side client so a loopback value (e.g. localhost) never overrides
+    # the container-side SERVICES_POSTGRES_HOST (e.g. host.docker.internal).
     args = parse_arguments()
-    benchmark_host = os.getenv("INFDB_BENCHMARK_DB_HOST")
-    if benchmark_host:
-        os.environ["SERVICES_POSTGRES_HOST"] = benchmark_host
     if args.db_port is not None:
         os.environ["INFDB_BENCHMARK_DB_PORT"] = str(args.db_port)
         os.environ["SERVICES_POSTGRES_EXPOSED_PORT"] = str(args.db_port)
@@ -383,6 +382,10 @@ if __name__ == "__main__":
     if args.clean:
         with infdb.connect() as db:
             log.info("Dropping schemas for clean development run...")
+            log.warning(
+                "Dropping shared output schemas (including basedata) also removes schema-level FDW/tool grants; "
+                "re-run services/infdb-db/030_init-roles.sh afterwards if SERVICES_POSTGRES_FDW_SCHEMAS is enabled."
+            )
             db.execute_query("DROP SCHEMA IF EXISTS basedata CASCADE;")
             db.execute_query("DROP SCHEMA IF EXISTS buildings_to_street CASCADE;")
             db.execute_query("DROP SCHEMA IF EXISTS linear_heat_density CASCADE;")

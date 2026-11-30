@@ -49,6 +49,12 @@ def _fetch_html(url: str) -> BeautifulSoup:
     return BeautifulSoup(resp.content, "html.parser")
 
 
+def _quote_libpq_value(value: object) -> str:
+    """Quotes a libpq key=value parameter so spaces, quotes, and backslashes stay intact."""
+    escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
 def _pg_connstring_for_gdal(infdb: InfDB) -> str:
     """Builds a GDAL/OGR PostgreSQL connection string.
 
@@ -57,11 +63,11 @@ def _pg_connstring_for_gdal(infdb: InfDB) -> str:
     # use InfDB helper that returns merged DB params
     params = infdb.get_db_parameters_dict()
     return (
-        f"PG:host={params['host']} "
-        f"port={params['exposed_port']} "
-        f"dbname={params['db']} "
-        f"user={params['user']} "
-        f"password={params['password']}"
+        f"PG:host={_quote_libpq_value(params['host'])} "
+        f"port={_quote_libpq_value(params['exposed_port'])} "
+        f"dbname={_quote_libpq_value(params['db'])} "
+        f"user={_quote_libpq_value(params['user'])} "
+        f"password={_quote_libpq_value(params['password'])}"
     )
 
 

@@ -99,7 +99,11 @@ that destination database and passes the pinned stage schemas to its tool
 containers. The container network must also resolve the destination through
 `SERVICES_POSTGRES_HOST`.
 Do not pass the development `--clean` option in production; it drops the shared
-derived-output schemas before the run.
+derived-output schemas (including `basedata`) before the run, which also removes
+schema-level grants and default privileges configured via
+`SERVICES_POSTGRES_FDW_SCHEMAS`. If `--clean` is used in development on a
+database with optional roles enabled, re-run `services/infdb-db/030_init-roles.sh`
+afterwards to restore FDW/tool privileges on recreated schemas.
 
 ## Local experiment settings
 

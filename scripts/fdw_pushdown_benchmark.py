@@ -126,7 +126,12 @@ def _ensure_fdw_server(
     has_log_query = "log_query" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
     if conn is not None and hasattr(conn, "autocommit") and hasattr(conn, "commit"):
         prev_autocommit = conn.autocommit
+        sampling_disabled = False
         try:
+            if not prev_autocommit:
+                conn.autocommit = True
+            db.execute_query("SET log_transaction_sample_rate = 0;")
+            sampling_disabled = True
             conn.autocommit = False
             try:
                 db.execute_query("SAVEPOINT bench_log_suppress;")
@@ -134,10 +139,12 @@ def _ensure_fdw_server(
                 db.execute_query("SET LOCAL log_min_error_statement = 'panic';")
                 db.execute_query("SET LOCAL log_min_duration_statement = -1;")
                 db.execute_query("SET LOCAL log_min_duration_sample = -1;")
+                db.execute_query("SET LOCAL log_transaction_sample_rate = 0;")
                 db.execute_query("RELEASE SAVEPOINT bench_log_suppress;")
-            except Exception:
+            except Exception as exc:
                 db.execute_query("ROLLBACK TO SAVEPOINT bench_log_suppress;")
                 db.execute_query("RELEASE SAVEPOINT bench_log_suppress;")
+                raise RuntimeError(f"Could not suppress PostgreSQL credential logging: {exc}") from None
             if has_log_query:
                 db.execute_query(mapping_sql, log_query=False)
             else:
@@ -148,6 +155,11 @@ def _ensure_fdw_server(
             raise
         finally:
             conn.autocommit = prev_autocommit
+            if sampling_disabled:
+                try:
+                    db.execute_query("RESET log_transaction_sample_rate;")
+                except Exception:
+                    pass
     elif has_log_query:
         db.execute_query(mapping_sql, log_query=False)
     else:
@@ -477,13 +489,15 @@ def main() -> None:
                 )
                 schema_results.append(source_result)
 
-                # Unique server names also ensure a previous run's stale host/port
-                # options cannot silently route this run to a different database.
-                no_pushdown_server = f"fdw_no_{remote_schema}_{run_id}"
-                pushdown_server = f"fdw_yes_{remote_schema}_{run_id}"
+                # Put run_id before remote_schema and cap to PostgreSQL's 63-byte identifier limit
+                # so long schema names cannot truncate run_id and collide across concurrent runs.
+                no_pushdown_server = f"fdw_no_{run_id}_{remote_schema}"[:63]
+                pushdown_server = f"fdw_yes_{run_id}_{remote_schema}"[:63]
                 # Keep benchmark imports isolated from configured application schemas.
-                no_pushdown_schema = f"bench_no_{remote_schema}_{run_id}"
-                pushdown_schema = f"bench_yes_{remote_schema}_{run_id}"
+                no_pushdown_schema = f"bench_no_{run_id}_{remote_schema}"[:63]
+                pushdown_schema = f"bench_yes_{run_id}_{remote_schema}"[:63]
+                created_schemas: list[str] = []
+                created_servers: list[str] = []
                 try:
                     if args.skip_no_pushdown:
                         print("ℹ Skipping FDW without pushdown (--skip-no-pushdown).")
@@ -499,7 +513,9 @@ def main() -> None:
                                 remote_password,
                                 enable_pushdown=False,
                             )
+                            created_servers.append(no_pushdown_server)
                             _import_fdw_schema(db, no_pushdown_server, remote_schema, no_pushdown_schema)
+                            created_schemas.append(no_pushdown_schema)
                             no_pushdown_table = f"{_quote_identifier(no_pushdown_schema)}.{_quote_identifier(relation)}"
                             remote_scope_col, remote_geom_col = _get_table_info(db, no_pushdown_schema, relation)
                             _print_remote_plan(
@@ -541,6 +557,7 @@ def main() -> None:
                             remote_password,
                             enable_pushdown=True,
                         )
+                        created_servers.append(pushdown_server)
                         if not pushdown_supported:
                             print(
                                 "ℹ FDW pushdown is unsupported on this server; "
@@ -549,6 +566,7 @@ def main() -> None:
                         else:
                             # Import through this server so its extensions option is tested.
                             _import_fdw_schema(db, pushdown_server, remote_schema, pushdown_schema)
+                            created_schemas.append(pushdown_schema)
                             pushdown_table = f"{_quote_identifier(pushdown_schema)}.{_quote_identifier(relation)}"
                             pushdown_scope_col, pushdown_geom_col = _get_table_info(db, pushdown_schema, relation)
                             _print_remote_plan(
@@ -574,13 +592,13 @@ def main() -> None:
                         safe_err = redact(str(e), [remote_password])
                         print(f"⚠ FDW with pushdown not available for schema '{remote_schema}' ({safe_err}); skipping.")
                 finally:
-                    # Clean up disposable per-run benchmark schemas and servers.
-                    for tmp_schema in (no_pushdown_schema, pushdown_schema):
+                    # Clean up only disposable schemas and servers created by this run.
+                    for tmp_schema in created_schemas:
                         try:
                             db.execute_query(f"DROP SCHEMA IF EXISTS {_quote_identifier(tmp_schema)} CASCADE;")
                         except Exception:
                             pass
-                    for tmp_server in (no_pushdown_server, pushdown_server):
+                    for tmp_server in created_servers:
                         try:
                             db.execute_query(f"DROP SERVER IF EXISTS {_quote_identifier(tmp_server)} CASCADE;")
                         except Exception:

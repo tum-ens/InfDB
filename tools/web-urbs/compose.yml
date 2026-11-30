@@ -16,17 +16,17 @@ services:
         env_file:
             - ../../.env
         environment:
-            - AGS
+            AGS: ${AGS:-}
             # uv keeps the venv outside the bind-mounted tool directory, so parallel runs never share it (#180)
-            - UV_PROJECT_ENVIRONMENT=/opt/venv
+            UV_PROJECT_ENVIRONMENT: /opt/venv
             # a run rebuilds the venv from the shared package cache instead of downloading again
-            - UV_CACHE_DIR=/opt/uv-cache
-            - UV_LINK_MODE=copy
-            # Bare pass-through keys forward host overrides (e.g. tools.py --db-port) without
-            # clobbering env_file values with empty strings during standalone docker compose runs.
-            - SERVICES_POSTGRES_HOST
-            - SERVICES_POSTGRES_EXPOSED_PORT
-            - SERVICES_POSTGRES_EPSG
-            - SERVICES_POSTGRES_PASSWORD
-            - SERVICES_POSTGRES_DB
-            - SERVICES_POSTGRES_USER
+            UV_CACHE_DIR: /opt/uv-cache
+            UV_LINK_MODE: copy
+            # Match sibling tools in tools/compose.yml: tools.sh / tools.py export .env and
+            # CLI overrides; standalone docker compose runs must pass --env-file .env.
+            SERVICES_POSTGRES_HOST: ${SERVICES_POSTGRES_HOST:-host.docker.internal}
+            SERVICES_POSTGRES_EXPOSED_PORT: ${INFDB_BENCHMARK_DB_PORT:-${SERVICES_POSTGRES_EXPOSED_PORT}}
+            SERVICES_POSTGRES_EPSG: ${SERVICES_POSTGRES_EPSG:-25832}
+            SERVICES_POSTGRES_PASSWORD: ${INFDB_BENCHMARK_DB_PASSWORD:-${SERVICES_POSTGRES_PASSWORD}}
+            SERVICES_POSTGRES_DB: ${INFDB_BENCHMARK_DB_NAME:-${SERVICES_POSTGRES_DB}}
+            SERVICES_POSTGRES_USER: ${INFDB_BENCHMARK_DB_USER:-${SERVICES_POSTGRES_USER}}

@@ -204,15 +204,44 @@ class ImportLoggingTest(unittest.TestCase):
         self.assertEqual(parsed.port, 5432)
 
     def test_quoted_libpq_key_value_password_is_redacted(self):
-        text = "host=db port=5432 password='my spaced secret' dbname=infdb PGPASSWORD=\"another secret\""
+        text = "host=db port=5432 password = 'my spaced secret' dbname=infdb PGPASSWORD = \"another secret\""
         cleaned = redact(text)
         self.assertNotIn("my spaced secret", cleaned)
         self.assertNotIn("another secret", cleaned)
         self.assertIn("password=***", cleaned)
         self.assertIn("PGPASSWORD=***", cleaned)
 
-    def test_client_execute_query_redacts_param_items_before_stringifying(self):
+    def test_unquoted_passphrase_continued_sql_literal_and_gdal_quoting(self):
+        passphrase = "alpha bravo charlie"
+        cmd_line = redact_command(["ogr2ogr", f"PG:host=db password={passphrase}"], [passphrase])
+        self.assertNotIn("alpha", cmd_line)
+        self.assertNotIn("bravo", cmd_line)
+        self.assertNotIn("charlie", cmd_line)
+
+        continued_sql = "ALTER ROLE infdb_fdw PASSWORD 'first_part'\n  'second_part';"
+        masked_sql = redact(continued_sql, ["pass"])
+        self.assertNotIn("first_part", masked_sql)
+        self.assertNotIn("second_part", masked_sql)
+
+        spaced_infdb = SimpleNamespace(
+            get_db_parameters_dict=lambda: {
+                "user": "infdb",
+                "password": "alpha 'bravo' \\charlie",
+                "host": "db",
+                "exposed_port": 5432,
+                "db": "infdb",
+            }
+        )
+        gdal_dsn = self.utils._pg_connstring_for_gdal(spaced_infdb)
+        self.assertIn(r"password='alpha \'bravo\' \\charlie'", gdal_dsn)
+        masked_gdal = redact(gdal_dsn)
+        self.assertNotIn("alpha", masked_gdal)
+        self.assertNotIn("bravo", masked_gdal)
+        self.assertNotIn("charlie", masked_gdal)
+
+    def test_client_execute_query_suppresses_bound_param_values_at_debug(self):
         secret = r"pw\with'quotes"
+        other_secret = "bound-api-token-999"
         records = []
         logger = logging.getLogger("client-param-redaction-test")
         logger.handlers = []
@@ -225,10 +254,11 @@ class ImportLoggingTest(unittest.TestCase):
         client.log = logger
         client.db_params = {"password": secret}
         client.cur = MagicMock(description=None)
-        client.execute_query("SELECT %s", (secret,))
+        client.execute_query("SELECT %s, %s", (secret, other_secret))
         log = "\n".join(records)
         self.assertNotIn(secret, log)
         self.assertNotIn(repr(secret), log)
+        self.assertNotIn(other_secret, log)
         self.assertIn("***", log)
 
 
