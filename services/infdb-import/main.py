@@ -3,6 +3,7 @@ import sys
 from typing import Callable, List
 
 from pyinfdb import InfDB
+from pyinfdb.db_compatibility import verify_server_stack
 
 from src import (
     basemap,
@@ -85,9 +86,17 @@ def main() -> None:
     try:
         with infdb.connect() as db:
             db.execute_query("SELECT 1;")
-        log.info("Database is available.")
+            compat = verify_server_stack(db)
+            if not compat.compatible:
+                details = "; ".join(compat.issues)
+                raise RuntimeError(
+                    f"Incompatible database stack ({details}). "
+                    "Refusing to drop schemas or import into an incompatible database. "
+                    "See docs/mkdocs/docs/usage/services/infdb-db.md for upgrade steps."
+                )
+        log.info("Database is available and compatible (PostgreSQL %s).", compat.pg_major)
     except Exception as e:
-        log.error(f"Database is not available: {str(e)}")
+        log.error(f"Database preflight failed: {str(e)}")
         raise
 
     # Set up Foreign Data Wrapper (FDW) if active

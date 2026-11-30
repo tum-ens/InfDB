@@ -63,11 +63,13 @@ VOLUME_OWNED=0
 
 cleanup() {
     echo "=== Cleaning up CI E2E resources (RUN_ID=${RUN_ID}) ==="
+    if [ "${VOLUME_OWNED}" -ne 1 ]; then
+        echo "Skipping cleanup: RUN_ID=${RUN_ID} does not own ${WORK}"
+        return 0
+    fi
     remove_instances a b
     remove_workdir
-    if [ "${VOLUME_OWNED}" -eq 1 ]; then
-        docker volume rm -f "$VOLUME" "$UV_CACHE_VOLUME" >/dev/null 2>&1 || true
-    fi
+    docker volume rm -f "$VOLUME" "$UV_CACHE_VOLUME" >/dev/null 2>&1 || true
     docker rmi -f "$INFDB_DB_IMAGE" "$INFDB_IMPORT_IMAGE" >/dev/null 2>&1 || true
 }
 
@@ -85,6 +87,9 @@ if [ -e "$WORK" ] && ! workdir_owned; then
 fi
 if volume_exists "$VOLUME"; then
     fail "Disposable volume $VOLUME already exists before test"
+fi
+if volume_exists "$UV_CACHE_VOLUME"; then
+    fail "Disposable volume $UV_CACHE_VOLUME already exists before test"
 fi
 mkdir -p "$WORK"
 printf '%s\n' "$RUN_ID" > "$WORK/.infdb-ci-e2e-owner"

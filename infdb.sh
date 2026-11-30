@@ -88,7 +88,10 @@ cmd_import() {
     local background_profiles exit_code=0
     background_profiles=$(printf '%s\n' "${selected_profiles[@]}" | { grep -vx "import" || true; } | paste -sd, -)
     if [[ -n "$background_profiles" ]]; then
-        COMPOSE_PROFILES="$background_profiles" docker compose up --pull missing --no-recreate -d --wait --remove-orphans || exit_code=$?
+        COMPOSE_PROFILES="$background_profiles" docker compose pull --ignore-buildable || exit_code=$?
+    fi
+    if [ "$exit_code" -eq 0 ] && [[ -n "$background_profiles" ]]; then
+        COMPOSE_PROFILES="$background_profiles" docker compose up --pull never --no-recreate -d --wait --remove-orphans || exit_code=$?
     fi
 
     if [ "$exit_code" -eq 0 ]; then

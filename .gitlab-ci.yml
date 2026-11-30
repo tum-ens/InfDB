@@ -1,5 +1,5 @@
 # .gitlab-ci.yml
-# All jobs run on the self-hosted project runner (tag infdb-proxmox, shell executor).
+# All jobs run on the self-hosted project runner (shell executor).
 
 # Global variables
 variables:
@@ -137,8 +137,13 @@ security:
       git ls-files -z -- '*.py' | xargs -0 bandit --severity-level medium --skip B608 -- || result=$?
       for project in . services/infdb-import; do
         req_file="$(mktemp)"
-        (cd "$project" && uv export --frozen --all-groups --no-emit-project --no-emit-local \
-          --format requirements-txt --quiet) > "$req_file"
+        if ! (cd "$project" && uv export --frozen --all-groups --no-emit-project --no-emit-local \
+          --format requirements-txt --quiet) > "$req_file"; then
+          echo "uv export failed for $project/uv.lock" >&2
+          result=1
+          rm -f "$req_file"
+          continue
+        fi
         echo "pip-audit: $project/uv.lock"
         pip-audit --disable-pip --require-hashes --progress-spinner off -r "$req_file" || result=$?
         rm -f "$req_file"

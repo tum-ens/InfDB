@@ -104,15 +104,19 @@ wait_healthy() {  # name
 
 workdir_owned() {
     validate_workdir 2>/dev/null \
+        && [ ! -L "${WORK:-}" ] \
         && [ -d "${WORK:-}" ] \
         && [ -f "$WORK/.infdb-ci-e2e-owner" ] \
         && [ "$(cat "$WORK/.infdb-ci-e2e-owner" 2>/dev/null)" = "$RUN_ID" ]
 }
 
 remove_instances() {
+    if ! workdir_owned; then
+        return 0
+    fi
     local name project cid net
     for name in "$@"; do
-        if workdir_owned && [ -d "$WORK/$name" ]; then
+        if [ -d "$WORK/$name" ]; then
             instance "$name" bash infdb.sh remove db >/dev/null 2>&1 || true
         fi
         # A regenerated DB-only compose file can omit exited importer containers and the importer's

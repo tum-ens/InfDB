@@ -111,8 +111,17 @@ def test_shared_import_volume_and_compose_contracts() -> None:
     infdb_sh = (REPO_ROOT / "infdb.sh").read_text(encoding="utf-8")
     assert "ensure_import_data_volume" in infdb_sh
     assert "--exit-code-from infdb-import" in infdb_sh
-    assert "--pull missing --no-recreate -d --wait" in infdb_sh
+    assert "docker compose pull --ignore-buildable" in infdb_sh
+    assert "--pull never --no-recreate -d --wait" in infdb_sh
     assert "IMPORT_DATA_VOLUME=infdb-import-data" in (REPO_ROOT / ".env.template").read_text(encoding="utf-8")
+
+
+def test_importer_checks_stack_compatibility_before_dropping_schemas() -> None:
+    main_src = (REPO_ROOT / "services" / "infdb-import" / "main.py").read_text(encoding="utf-8")
+    compat_pos = main_src.find("verify_server_stack(")
+    drop_pos = main_src.find("DROP SCHEMA IF EXISTS opendata")
+    assert compat_pos != -1, "main.py must verify PostgreSQL/3DCityDB stack compatibility"
+    assert drop_pos != -1 and compat_pos < drop_pos, "stack compatibility check must run before DROP SCHEMA"
 
 
 def test_importer_redacts_password_and_propagates_loader_failures() -> None:
