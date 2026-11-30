@@ -29,11 +29,17 @@ def test_linear_stage_relation_inventory_is_complete():
         ("opendata_stage", "tabula_type_elements"),
         ("opendata_stage", "tabula_layers"),
         ("opendata_stage", "tabula_materials"),
+        ("opendata_stage", "zensus_2022_bevoelkerungszahl"),
+        ("opendata_stage", "zensus_2022_durchschn_haushaltsgroesse"),
+        ("opendata_stage", "zensus_2022_gebaeude_baujahr_mikrozensus"),
+        ("opendata_stage", "zensus_2022_gebaeude_typ_groesse"),
         ("citydb_stage", "feature"),
         ("citydb_stage", "property"),
         ("citydb_stage", "address"),
     }
     assert required <= inventory
+    assert len(relations) == 18
+    assert not any(rel.startswith(("zensus_2022_100m_", "zensus_2022_1km_")) for _, rel in inventory)
 
 
 def test_building_surface_uses_requested_ags():
@@ -54,7 +60,7 @@ def test_weather_stage_uses_configured_simulation_year():
 
 
 def test_stage_reuse_metadata_is_scoped_to_simulation_year():
-    sql = _reuse_check_sql("09185149", "snapshot-a", "linear-v3", 2023, 22)
+    sql = _reuse_check_sql("09185149", "snapshot-a", "linear-v3", 2023, 18)
 
     assert "simulation_year=2023" in sql
     assert "source_snapshot='snapshot-a'" in sql

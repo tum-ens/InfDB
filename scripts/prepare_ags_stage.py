@@ -68,14 +68,10 @@ def _build_linear_relations(ags: str, simulation_year: int = 2023) -> list[Stage
     weather_start = f"{simulation_year}-01-01"
     weather_end = f"{simulation_year + 1}-01-01"
     census = (
-        "zensus_2022_100m_bevoelkerungszahl",
-        "zensus_2022_100m_durchschn_haushaltsgroesse",
-        "zensus_2022_100m_gebaeude_baujahr_mikrozensus",
-        "zensus_2022_100m_gebaeude_typ_groesse",
-        "zensus_2022_1km_bevoelkerungszahl",
-        "zensus_2022_1km_durchschn_haushaltsgroesse",
-        "zensus_2022_1km_gebaeude_baujahr_mikrozensus",
-        "zensus_2022_1km_gebaeude_typ_groesse",
+        "zensus_2022_bevoelkerungszahl",
+        "zensus_2022_durchschn_haushaltsgroesse",
+        "zensus_2022_gebaeude_baujahr_mikrozensus",
+        "zensus_2022_gebaeude_typ_groesse",
     )
     relations = [
         StageRelation(
@@ -151,7 +147,15 @@ def _build_linear_relations(ags: str, simulation_year: int = 2023) -> list[Stage
         ),
     ]
     for relation in census:
-        relations.append(StageRelation("opendata_fdw", relation, relation, "opendata_stage"))
+        relations.append(
+            StageRelation(
+                "opendata_fdw",
+                relation,
+                relation,
+                "opendata_stage",
+                indexes=("(resolution_meters)",),
+            )
+        )
 
     relations.append(
         StageRelation(

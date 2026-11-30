@@ -33,6 +33,10 @@ DEFAULT_REQUIRED_TABLES = {
         "tabula_layers",
         "tabula_materials",
         "tabula_type_elements",
+        "zensus_2022_bevoelkerungszahl",
+        "zensus_2022_durchschn_haushaltsgroesse",
+        "zensus_2022_gebaeude_baujahr_mikrozensus",
+        "zensus_2022_gebaeude_typ_groesse",
     ),
     "citydb": ("feature", "property", "address"),
 }
