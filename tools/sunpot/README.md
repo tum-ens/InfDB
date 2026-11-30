@@ -1,8 +1,23 @@
 # Setup Solar Potential Analysis
 The instructions on how to use the tool can be found [here](https://advanced-gis-for-ee.netlify.app/software-lab-2/solar-potential-analysis)
 
+## Credentials
+Copy `config-sunpot.yml.template` to `config-sunpot.yml` and enter your own LRZ GitLab user and a personal access
+token with `read_registry` scope. `config-sunpot.yml` and the generated `.env` are ignored by git; never commit them.
+`python generate-env.py` logs in to the registry and writes `.env`.
+
+Known gap: `exporter.py`, `importer.py` and the `Dockerfile` still import `src/core`, which no longer exists in this
+repository, so the export-and-import step does not run yet.
+
+## Sunpot configuration
+`sunpot-core` reads `tools/sunpot/sunpotConfig.xml`, mounted read-only to `/sunpotConfig.xml`. Edit the parameters
+there. Database host, name, user and password come from the command line (`CITYDBV4_*` in `.env`), not from the XML.
+Earlier versions mounted `src/services/sunpot/sunpotConfig.xml`, which no longer exists; Docker then created an empty
+directory there and the core failed with "Premature end of file". You can delete that leftover directory. A failing
+core run now stops the Compose run before texturing.
+
 ```bash
-docker login gitlab.lrz.de:5005 --username ge82buj --password *--*
+docker login gitlab.lrz.de:5005 --username <lrz-user> --password-stdin
 docker pull gitlab.lrz.de:5005/sunpot/sunpot-core
 ```
 

@@ -34,7 +34,7 @@ services:
     volumes:
       - infdb-postgrest-data:/workspaces/postgrest:ro
     ports:
-      - "${SERVICES_POSTGREST_PORT}:${SERVICES_POSTGREST_PORT}"
+      - "${SERVICES_BIND_IP:+${SERVICES_BIND_IP}:}${SERVICES_POSTGREST_PORT}:${SERVICES_POSTGREST_PORT}"
     depends_on:
       pgrstwatch:
         condition: service_healthy

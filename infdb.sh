@@ -44,7 +44,15 @@ ensure_from_template() {
     fi
 }
 
+# The import data volume is shared by all infDB installations on this host and declared
+# `external: true` in the compose files, so no compose project owns it and `remove` (down -v)
+# of one installation cannot delete the data of the others. `docker volume create` is idempotent.
+ensure_import_data_volume() {
+    docker volume create "${IMPORT_DATA_VOLUME:-infdb-import-data}" >/dev/null
+}
+
 cmd_start() {
+    ensure_import_data_volume
     read -r -a selected_profiles <<< "$(read_profiles)"
     echo "Selected profiles: ${selected_profiles[*]}"
 
@@ -68,14 +76,30 @@ cmd_start() {
 
 cmd_import() {
     ensure_from_template "configs/config-infdb-import.yml" "configs/config-infdb-import.yml.template"
+    ensure_import_data_volume
 
     read -r -a selected_profiles <<< "$(read_profiles)"
     generate_compose "${selected_profiles[@]}" "import"
 
     echo "=== Importing data ==="
-    docker compose --profile "import" up --remove-orphans "$@" 
+    # Start any non-running background services (e.g. postgres) and wait until healthy without
+    # recreating already-running services, then run only the importer in the foreground so its
+    # exit code is propagated and compose.yml is always restored afterwards.
+    local background_profiles exit_code=0
+    background_profiles=$(printf '%s\n' "${selected_profiles[@]}" | { grep -vx "import" || true; } | paste -sd, -)
+    if [[ -n "$background_profiles" ]]; then
+        COMPOSE_PROFILES="$background_profiles" docker compose pull --ignore-buildable || exit_code=$?
+    fi
+    if [ "$exit_code" -eq 0 ] && [[ -n "$background_profiles" ]]; then
+        COMPOSE_PROFILES="$background_profiles" docker compose up --pull never --no-recreate -d --wait --remove-orphans || exit_code=$?
+    fi
+
+    if [ "$exit_code" -eq 0 ]; then
+        docker compose --profile "import" up --pull never --exit-code-from infdb-import "$@" infdb-import || exit_code=$?
+    fi
 
     generate_compose "${selected_profiles[@]}"
+    return "$exit_code"
 }
 
 cmd_stop() {
@@ -154,7 +178,7 @@ EOF
 # Setup before initialization of services that require it.
 setup_services() {
     local profiles=("$@")
-    
+
     for profile in "${profiles[@]}"; do
         case "$profile" in
             lizmap)

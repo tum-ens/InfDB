@@ -1,18 +1,19 @@
+# Defaults match config-sunpot.yml.template; generate-env.py writes the real values to .env.
 services:
   citydbv4:
     profiles: [ "sunpot", "all" ]
     image: 3dcitydb/3dcitydb-pg:13-3.2-4.4.0
     environment:
-      POSTGRES_DB: ${CITYDBV4_DB}
-      POSTGRES_USER: ${CITYDBV4_USER}
-      POSTGRES_PASSWORD: ${CITYDBV4_PASSWORD}
-      SRID: ${CITYDBV4_EPSG}
+      POSTGRES_DB: ${CITYDBV4_DB:-citydb}
+      POSTGRES_USER: ${CITYDBV4_USER:-citydb_user}
+      POSTGRES_PASSWORD: ${CITYDBV4_PASSWORD:-citydb_password}
+      SRID: ${CITYDBV4_EPSG:-25832}
     volumes:
       - citydb_data_v4:/var/lib/postgresql/data
     ports:
-      - "5435:5432"
+      - "${SERVICES_BIND_IP:+${SERVICES_BIND_IP}:}5435:5432"
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U ${CITYDBV4_USER} -d ${CITYDBV4_DB}" ]
+      test: [ "CMD-SHELL", "pg_isready -U ${CITYDBV4_USER:-citydb_user} -d ${CITYDBV4_DB:-citydb}" ]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -25,13 +26,13 @@ services:
     user: 0:0
     environment:
       CITYDB_TYPE: postgresql
-      CITYDB_HOST: ${CITYDBV4_HOST}
+      CITYDB_HOST: ${CITYDBV4_HOST:-citydbv4}
       CITYDB_PORT: 5432
-      CITYDB_NAME: ${CITYDBV4_DB}
-      CITYDB_USERNAME: ${CITYDBV4_USER}
-      CITYDB_PASSWORD: ${CITYDBV4_PASSWORD}
+      CITYDB_NAME: ${CITYDBV4_DB:-citydb}
+      CITYDB_USERNAME: ${CITYDBV4_USER:-citydb_user}
+      CITYDB_PASSWORD: ${CITYDBV4_PASSWORD:-citydb_password}
     volumes:
-      - ../../${GML_DIR}:/data
+      - ../../${GML_DIR:-data/sonthofen/opendata/lod2/gml/}:/data
     command: [ "import", "/data/*.gml" ]
     # helps for the first time to wait citydb is ready
     restart: on-failure
@@ -47,7 +48,13 @@ services:
     profiles: [ "sunpot", "all" ]
     image: gitlab.lrz.de:5005/sunpot/sunpot-core
     volumes:
-      - ../../src/services/sunpot/sunpotConfig.xml:/sunpotConfig.xml
+      # A missing source must fail; Docker would otherwise create an empty directory (#19)
+      - type: bind
+        source: ./sunpotConfig.xml
+        target: /sunpotConfig.xml
+        read_only: true
+        bind:
+          create_host_path: false
     environment:
       - CITYDBV4_DB
       - CITYDBV4_USER
@@ -57,7 +64,7 @@ services:
     command:
       - -c
       - >
-        /sunpot/bin/sunpot-core -r -h ${CITYDBV4_HOST} -p 5432 -d ${CITYDBV4_DB} -u ${CITYDBV4_USER} -pw ${CITYDBV4_PASSWORD} /sunpotConfig.xml; exit 0
+        exec /sunpot/bin/sunpot-core -r -h ${CITYDBV4_HOST:-citydbv4} -p 5432 -d ${CITYDBV4_DB:-citydb} -u ${CITYDBV4_USER:-citydb_user} -pw ${CITYDBV4_PASSWORD:-citydb_password} /sunpotConfig.xml
     stdin_open: true
     tty: true
     depends_on:
@@ -75,7 +82,7 @@ services:
       - CITYDBV4_USER
       - CITYDBV4_PASSWORD
       - CITYDBV4_HOST
-    command: [ "-h", "${CITYDBV4_HOST}", "-p", "5432", "-d", "${CITYDBV4_DB}", "-u", "${CITYDBV4_USER}", "-pw", "${CITYDBV4_PASSWORD}", "-y" ]
+    command: [ "-h", "${CITYDBV4_HOST:-citydbv4}", "-p", "5432", "-d", "${CITYDBV4_DB:-citydb}", "-u", "${CITYDBV4_USER:-citydb_user}", "-pw", "${CITYDBV4_PASSWORD:-citydb_password}", "-y" ]
     stdin_open: true
     tty: true
     depends_on:
@@ -99,7 +106,7 @@ services:
         restart: false
     volumes:
       - ../configs/:/app/configs
-      - ../${SUNSET_DIR}/:/app/${SUNSET_DIR}
+      - ../${SUNSET_DIR:-data/sonthofen/sunset/}/:/app/${SUNSET_DIR:-data/sonthofen/sunset/}
 
 networks:
   infdb_network:

@@ -3,15 +3,15 @@ import os
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+import pandas as pd
 import psycopg2
 import sqlalchemy
 from psycopg2 import OperationalError
-import pandas as pd
 
 from .config import InfdbConfig
 
 # ============================== Constants ==============================
-DB_URL_TEMPLATE: str = "postgresql://{user}:{password}@{host}:{port}/{db}"
+DB_URL_TEMPLATE: str = "postgresql+psycopg2://{user}:{password}@{host}:{port}/{db}"
 
 
 # ============================== Types ==================================
@@ -19,6 +19,11 @@ DB_URL_TEMPLATE: str = "postgresql://{user}:{password}@{host}:{port}/{db}"
 Row = Tuple[Any, ...]
 ParamsTuple = Optional[Tuple[Any, ...]]
 DBParams = Dict[str, Any]
+
+
+def _redact_db_params(params: DBParams) -> DBParams:
+    """Return a shallow copy of DB connection parameters with password redacted."""
+    return {k: ("***" if k == "password" else v) for k, v in params.items()}
 
 
 class InfdbClient:
@@ -37,6 +42,7 @@ class InfdbClient:
         """
         self.log = log
         self.db_params: DBParams = infdb_config.get_db_parameters()
+        safe_params = _redact_db_params(self.db_params)
         try:
             self.conn = psycopg2.connect(
                 host=self.db_params.get("host"),
@@ -50,10 +56,10 @@ class InfdbClient:
         except OperationalError as err:
             self.log.warning(
                 "Connecting to %s was not successful. Ensure SSH/port mapping is established.",
-                self.db_params,
+                safe_params,
             )
             raise err
-        self.log.debug("InfdbClient connected to %s", self.db_params)
+        self.log.debug("InfdbClient connected to %s", safe_params)
 
     # -------------------------- Context Manager --------------------------
 
@@ -194,17 +200,17 @@ class InfdbClient:
             A dictionary of database parameters.
         """
         return dict(self.db_params)
-    
+
     def get_pandas(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> Any:
         """Helper method to read SQL query results into a pandas DataFrame."""
         if format_params:
             sql = sql.format(**format_params)
-        
+
         return pd.read_sql(sql, self.get_db_engine())
 
     def get_pandas_sqlfile(self, path: str, format_params: Optional[Dict[str, Any]] = None) -> Any:
         """Helper method to read SQL query files results into a pandas DataFrame."""
         with open(path, "r", encoding="utf-8") as file:
             sql_content = file.read()
-        
+
         return self.get_pandas(sql_content, format_params=format_params)
