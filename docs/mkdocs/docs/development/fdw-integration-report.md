@@ -174,7 +174,7 @@ The result that matters is the execution shape:
   is connection reuse and controlled concurrency under many simultaneous
   clients.
 
-The remote `need.energy:5060` experiment had approximately `3.4x` pushdown and
+The remote central-database experiment had approximately `3.4x` pushdown and
 `95x` no-pushdown overhead. The local control experiment therefore isolates
 the network, forwarding, and pooler effects from the FDW query shape itself.
 

@@ -88,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   installation cannot delete the shared download cache of others. Versioned default service image tags to
   `infdb/db:pg18` and `infdb/infdb-import:pg18` (overridable via `INFDB_DB_IMAGE`/`INFDB_IMPORT_IMAGE`) so upgrades
   automatically build PG18 images instead of reusing cached PG17 `:latest` images. Updated `infdb.sh import` to
-  start/wait for background services (`--pull missing --no-recreate --wait`) with a quoted TCP healthcheck
+  start/wait for background services (`--pull never --no-recreate --wait`) with a quoted TCP healthcheck
   (`pg_isready -h 127.0.0.1`), run only `infdb-import` in the foreground with `--exit-code-from infdb-import`,
   redact DB passwords in `InfdbClient` and `services/infdb-import/main.py` logs, and propagate failures in `main.py`,
   `bkg.py`, `openmeteo.py`, and `create_building_tables`.

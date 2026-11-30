@@ -34,11 +34,11 @@ If the source does not contain `basedata.buildings`, restore a complete schema
 and data dump into Instance A first. Do not restore the dump into the FDW
 destination if the goal is to measure remote access without a second data copy.
 
-If the source data currently lives at `need.energy:5060`, first verify the
+If the source data currently lives on a remote central server (`central-db.example.invalid:5432`), first verify the
 remote relation:
 
 ```bash
-psql -h need.energy -p 5060 -U infdb -d infdb-bynrw -c \
+psql -h central-db.example.invalid -p 5432 -U infdb_fdw -d infdb_central -c \
   "SELECT count(*) FROM basedata.buildings WHERE gemeindeschluessel = '09185149';"
 ```
 
@@ -47,18 +47,18 @@ into the local source on port `54328`:
 
 ```bash
 pg_dump \
-  -h need.energy -p 5060 \
-  -U infdb -d infdb-bynrw \
+  -h central-db.example.invalid -p 5432 \
+  -U infdb_fdw -d infdb_central \
   --format=custom \
   --schema=basedata \
-  --file=/tmp/infdb-bynrw-basedata.dump
+  --file=/tmp/infdb-central-basedata.dump
 
 pg_restore \
   -h localhost -p 54328 \
   -U infdb_user -d infdb \
   --no-owner \
   --clean --if-exists \
-  /tmp/infdb-bynrw-basedata.dump
+  /tmp/infdb-central-basedata.dump
 ```
 
 The dump command prompts for the remote password and the restore command
@@ -73,8 +73,8 @@ archive file (the command still transfers the complete schema and data):
 
 ```bash
 pg_dump \
-  -h need.energy -p 5060 \
-  -U infdb -d infdb-bynrw \
+  -h central-db.example.invalid -p 5432 \
+  -U infdb_fdw -d infdb_central \
   --format=plain --no-owner --schema=basedata \
 | psql -h localhost -p 54328 -U infdb_user -d infdb
 ```
@@ -88,7 +88,7 @@ psql -h localhost -p 54328 -U infdb_user -d infdb -c \
 
 ### Alternative: stage the table through a temporary FDW
 
-If `pg_dump` or `pg_restore` cannot work through the port-5060 service, use a
+If `pg_dump` or `pg_restore` cannot work through the remote database endpoint, use a
 temporary foreign table on the local source. This transfers only the Munich
 rows and avoids copying the large `bld2ts` and other `basedata` tables.
 
@@ -98,25 +98,25 @@ Run the following commands against the local source on port `54328`:
 CREATE EXTENSION IF NOT EXISTS postgres_fdw;
 CREATE SCHEMA IF NOT EXISTS staging_fdw;
 
-DROP SERVER IF EXISTS remote_bynrw_staging CASCADE;
-CREATE SERVER remote_bynrw_staging
+DROP SERVER IF EXISTS remote_central_staging CASCADE;
+CREATE SERVER remote_central_staging
   FOREIGN DATA WRAPPER postgres_fdw
   OPTIONS (
-    host 'need.energy',
-    port '5060',
-    dbname 'infdb-bynrw'
+    host 'central-db.example.invalid',
+    port '5432',
+    dbname 'infdb_central'
   );
 
 CREATE USER MAPPING FOR infdb_user
-  SERVER remote_bynrw_staging
+  SERVER remote_central_staging
   OPTIONS (
-    user 'infdb',
+    user 'infdb_fdw',
     password '<remote password>'
   );
 
 IMPORT FOREIGN SCHEMA basedata
   LIMIT TO (buildings)
-  FROM SERVER remote_bynrw_staging
+  FROM SERVER remote_central_staging
   INTO staging_fdw;
 
 DROP SCHEMA IF EXISTS basedata CASCADE;
@@ -147,7 +147,7 @@ After verification, remove the temporary staging objects:
 
 ```sql
 DROP SCHEMA staging_fdw CASCADE;
-DROP SERVER remote_bynrw_staging CASCADE;
+DROP SERVER remote_central_staging CASCADE;
 ```
 
 The `CREATE TABLE AS` copy does not preserve primary keys, defaults, triggers,
@@ -406,7 +406,7 @@ runs are expected on a local machine. The no-pushdown case transfers matching
 geometries to the destination and evaluates the spatial predicate there, so it
 is slower even without an Internet connection.
 
-This is the local control baseline for the remote `need.energy` experiment.
+This is the local control baseline for the remote central-database experiment.
 Compared with the earlier remote results (approximately `3.4x` with pushdown
 and `95x` without pushdown), it shows how much of the remote overhead comes
 from the network or proxy path.

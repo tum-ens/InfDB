@@ -329,9 +329,9 @@ rows still come from the FDW source. It should match the FDW pushdown path if
 physical local-table comparison would require storing a second copy of the
 building rows in InfDB; it is intentionally excluded here.
 
-## 8. Run the benchmark against `need.energy`
+## 8. Run the benchmark against a remote central database
 
-To use the existing remote source `infdb-bynrw@need.energy` instead of the
+To use a remote central source (`infdb_central@central-db.example.invalid`) instead of the
 local `pg17` source, keep InfDB running locally on port `54328` and change only
 the FDW source settings. The benchmark's direct query connects to the same
 remote endpoint from the host; its FDW queries connect to that endpoint from
@@ -341,14 +341,14 @@ First verify the remote source interactively. `psql` will prompt for the
 password, so it is not placed in shell history:
 
 ```bash
-psql -h need.energy -p 5060 -U infdb -d infdb-bynrw -c \
+psql -h central-db.example.invalid -p 5432 -U infdb_fdw -d infdb_central -c \
   "SELECT current_database(), version();"
 ```
 
 Check that the relation and AGS exist on the remote source:
 
 ```bash
-psql -h need.energy -p 5060 -U infdb -d infdb-bynrw -c "
+psql -h central-db.example.invalid -p 5432 -U infdb_fdw -d infdb_central -c "
 SELECT gemeindeschluessel::text AS ags, count(*) AS buildings
 FROM basedata.buildings
 WHERE gemeindeschluessel::text = '09185149'
@@ -358,7 +358,7 @@ GROUP BY 1;"
 If the exact value returns no rows, list the stored representation:
 
 ```bash
-psql -h need.energy -p 5060 -U infdb -d infdb-bynrw -c "
+psql -h central-db.example.invalid -p 5432 -U infdb_fdw -d infdb_central -c "
 SELECT gemeindeschluessel::text AS stored_ags, count(*) AS buildings
 FROM basedata.buildings
 WHERE regexp_replace(btrim(gemeindeschluessel::text), '^0+', '') = '9185149'
@@ -372,10 +372,10 @@ remote database credentials:
 ```yaml
 fdw:
   central_db:
-    host: "need.energy"
-    port: 5060
-    db: "infdb-bynrw"
-    user: "infdb"
+    host: "central-db.example.invalid"
+    port: 5432
+    db: "infdb_central"
+    user: "infdb_fdw"
     password: "<the supplied remote password>"
   schemas:
     - foreign_schema: "basedata"
@@ -394,14 +394,14 @@ Check that the benchmark can reach both sides before running the full workload:
 ```bash
 python3 scripts/fdw_pushdown_benchmark.py \
   --list-ags \
-  --direct-host need.energy
+  --direct-host central-db.example.invalid
 ```
 
 Then run the old AGS with warm-up iterations:
 
 ```bash
 python3 scripts/fdw_pushdown_benchmark.py \
-  --direct-host need.energy \
+  --direct-host central-db.example.invalid \
   --ags 09185149 \
   --runs 10 \
   --warmup 2 \
@@ -411,8 +411,8 @@ python3 scripts/fdw_pushdown_benchmark.py \
 The expected first lines are:
 
 ```text
-Direct source: need.energy:5060/infdb-bynrw
-FDW source configured as: need.energy:5060/infdb-bynrw
+Direct source: central-db.example.invalid:5432/infdb_central
+FDW source configured as: central-db.example.invalid:5432/infdb_central
 ```
 
 The script creates unique temporary FDW servers and `bench_*` schemas inside
@@ -422,17 +422,17 @@ must show equal positive counts for `source_direct`, `fdw_no_pushdown`, and
 remote database and that the local PostgreSQL FDW server supports the
 `extensions` option.
 
-### Diagnose slow results on port 5060
+### Diagnose slow results on a remote endpoint
 
 Before changing network or database configuration, run the read-only diagnostic
 script against the same remote endpoint:
 
 ```bash
 python3 scripts/fdw_network_diagnostics.py \
-  --host need.energy \
-  --port 5060 \
-  --database infdb-bynrw \
-  --user infdb \
+  --host central-db.example.invalid \
+  --port 5432 \
+  --database infdb_central \
+  --user infdb_fdw \
   --relation basedata.buildings \
   --ags 09185149
 ```
@@ -458,7 +458,7 @@ relevant to row-returning queries and does not remove network round-trip latency
 On macOS, you can also inspect the route to the source endpoint:
 
 ```bash
-traceroute -P TCP -p 5060 need.energy
+traceroute -P TCP -p 5432 central-db.example.invalid
 ```
 
 Hops may be hidden by firewalls, so an incomplete trace is not proof that the
@@ -469,12 +469,12 @@ Use the same AGS, relation, query, run count, and warm-up in every comparison.
 ### Actions based on the measurements
 
 - High TCP connect latency: ask the network/database administrator to verify
-  DNS resolution, routing, firewall/NAT, and the path to `need.energy:5060`.
+  DNS resolution, routing, firewall/NAT, and the path to `central-db.example.invalid:5432`.
   If the endpoint is behind PgBouncer, compare against the PostgreSQL backend
   endpoint from an authorized host, or ask the administrator to check pool wait
   time in `SHOW POOLS`/`SHOW STATS` during the run.
 - Low direct `SELECT 1` latency but high FDW pushdown latency: measure the route
-  from the InfDB host/container to `need.energy`, because the Python direct
+  from the InfDB host/container to `central-db.example.invalid`, because the Python direct
   baseline and the FDW request originate from different places. The durable fix
   is to run InfDB in the same region/private network as the source or obtain a
   lower-latency private route. A VPN change only helps if it changes that route.
