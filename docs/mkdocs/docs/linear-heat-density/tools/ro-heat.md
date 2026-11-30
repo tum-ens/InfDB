@@ -35,6 +35,8 @@ The output datasets are stored in the `ro_heat` schema (the output schema specif
 - `buildings_rc`: Contains parameters for the RC model per building.
 - `entise_summary`: Contains heating and cooling demand and load summaries per building.
 
+For display and export, read the `*_rounded` views (`buildings_refurbished_status_rounded`, `annual_heating_demand_rounded` or `entise_summary_rounded`, depending on the method). They round areas to 0.1 m² and energies and loads to whole kWh, Wh or W. The tables keep full precision for further calculations.
+
 -
 
 # Configuration

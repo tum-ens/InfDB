@@ -20,6 +20,7 @@ The output datasets are stored in the `basedata` schema of the InfDB PostgreSQL 
 - buildings_grid_100m: Contains Zensus 2022 building information for 100m x 100m grid cells (number of inhabitants, average household size, distribution of building types, distribution of construction years).
 - buildings_grid_1km: Contains Zensus 2022 building information for 1km x 1km grid cells (number of inhabitants, average household size, distribution of building types, distribution of construction years).
 - buildings: Contains information for each specific building defined in the LOD2 database within the chosen AGS (height, floor area, number of floors, building use, building type, number of occupants, number of households, construction period, geographical information)
+- buildings_rounded: View on `buildings` for display and export; height and floor areas rounded to one decimal (0.1 m, 0.1 m²). The table keeps full precision for downstream tools.
 - bld2ts: Relates every building in the LOD2 database with its specific time series data within the chosen AGS (openmeteo hourly temperature)
 
 
