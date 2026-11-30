@@ -119,9 +119,10 @@ def test_shared_import_volume_and_compose_contracts() -> None:
 def test_importer_checks_stack_compatibility_before_dropping_schemas() -> None:
     main_src = (REPO_ROOT / "services" / "infdb-import" / "main.py").read_text(encoding="utf-8")
     compat_pos = main_src.find("verify_server_stack(")
-    drop_pos = main_src.find("DROP SCHEMA IF EXISTS opendata")
+    drop_pos = main_src.find("DROP SCHEMA IF EXISTS tmp_bld")
     assert compat_pos != -1, "main.py must verify PostgreSQL/3DCityDB stack compatibility"
     assert drop_pos != -1 and compat_pos < drop_pos, "stack compatibility check must run before DROP SCHEMA"
+    assert "DROP SCHEMA IF EXISTS opendata" not in main_src
 
 
 def test_importer_redacts_password_and_propagates_loader_failures() -> None:

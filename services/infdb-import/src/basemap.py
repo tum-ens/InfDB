@@ -27,9 +27,9 @@ def load(infdb: InfDB) -> None:
 
         # make sure schema exists
         with infdb.connect() as db:
-            # db.execute_query(f"DROP SCHEMA IF EXISTS {schema} CASCADE;") # done in main.py
             db.execute_query(f"CREATE SCHEMA IF NOT EXISTS {schema};")
 
+        # Download all files first so a failed download keeps the existing tables
         cached_file = os.environ.get("INFDB_BENCHMARK_BASEMAP_FILE")
         if cached_file:
             if not os.path.isfile(cached_file):
@@ -54,11 +54,12 @@ def load(infdb: InfDB) -> None:
                 utils.download_files(url, expected_monthly_path, infdb)
                 selected_files.append((utils.get_file(base_path, flt, ".gpkg", infdb), flt))
 
-        for download_file, _flt in selected_files:
+        # First file replaces the tables, the following files append to them
+        layers = [layer + "_bdlm" for layer in layer_names]
+        for i, (download_file, _flt) in enumerate(selected_files):
             log.info("Basemap: importing %s into schema %s", download_file, schema)
-            layers = [layer + "_bdlm" for layer in layer_names]
             utils.import_layers(
-                download_file, layers, schema, infdb, prefix=prefix, layer_names=layer_names, overwrite=False
+                download_file, layers, schema, infdb, prefix=prefix, layer_names=layer_names, overwrite=(i == 0)
             )
 
         with infdb.connect() as db:
