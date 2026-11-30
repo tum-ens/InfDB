@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database, then restore or re-import your data before removing the old volume.
 
 ### Added
+- ro-heat: ventilation losses and internal gains after TABULA/DIN EN 12831 for the EnTiSe methods (1R0C, 1R1C),
+  configurable via `air_change_rate` (shipped config 0.5 1/h, as decided in #158) and `internal_gains` (3 W/m²
+  reference floor area). Based on the original change by Martin Neumayer (!128), which used a fixed 0.25 1/h.
 - ro-heat: configurable heating season (`heating_season_start`/`heating_season_end`, MM-DD) sets heating outside
   the season to zero for all methods, and a configurable cooling setpoint (`cooling_setpoint`, default 24 °C) (#156).
   Based on the original change by Martin Neumayer (!125). The shipped config enables the season 10-01 to 04-30 and

@@ -8,7 +8,7 @@ from entise.core.generator import Generator  # type: ignore
 from entise.io.storage import PostgresTimescaleStorage, StorageConfig  # type: ignore
 from pyinfdb import InfDB
 
-from src import heating_season, refurbishment, tabula_handling, timedata
+from src import heating_season, refurbishment, tabula_handling, timedata, ventilation_gains
 
 # Parameters
 construction_year_col = "construction_year"
@@ -68,6 +68,8 @@ def main():
         infdbhandler.get_config_value(["ro-heat", "data", "input", "heating_season_end"]),
     )
     heated_area_ratio = infdbhandler.get_config_value(["ro-heat", "data", "input", "Heated_Area_Ratio"])
+    air_change_rate = infdbhandler.get_config_value(["ro-heat", "data", "input", "air_change_rate"])
+    internal_gains = infdbhandler.get_config_value(["ro-heat", "data", "input", "internal_gains"])
     rng = np.random.default_rng(seed=random_seed)
 
     try:
@@ -238,7 +240,8 @@ def main():
             entise_input["max_temperature[C]"] = cooling_setpoint
             entise_input["init_temperature[C]"] = heating_setpoint
             entise_input["gains_solar"] = 0.0
-            entise_input["ventilation[W K-1]"] = 0.0
+            # Ventilation and internal gains according to TABULA/DIN EN 12831 (#158)
+            ventilation_gains.add_ventilation_and_gains(entise_input, harmonized_df, air_change_rate, internal_gains)
 
             entise_input = entise_input.merge(
                 bld2ts[["bld_objectid", "ts_metadata_id"]].rename(columns={"ts_metadata_id": "weather"}),

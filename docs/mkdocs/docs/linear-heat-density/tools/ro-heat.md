@@ -65,6 +65,8 @@ ro-heat:
             cooling_setpoint: 26.0 # (13)
             random_seed: 42 # (4)
             method: 1R1C # (5)
+            air_change_rate: 0.5 # (14)
+            internal_gains: 3.0 # (15)
         refurbishment:
             outer_wall: # (6)
                 quota: 0.33 # (7)
@@ -95,3 +97,5 @@ ro-heat:
 11. First day of the heating season (`MM-DD`, whole day, calendar days in UTC). Outside the season the heating load is zero: `1R0C_internal` only sums heating hours inside the season, for `1R0C` and `1R1C` the EnTiSe heating load is set to zero afterwards (indoor temperature and cooling stay as simulated). Leave out `heating_season_start` and `heating_season_end` to heat all year.
 12. Last day of the heating season (`MM-DD`, whole day). A start after the end wraps over New Year, e.g. `10-01` to `04-30`.
 13. Specify the cooling setpoint in °C, input in EnTiSe as `max_temperature[C]` (`1R0C` and `1R1C` only). Defaults to 24.0 if not set.
+14. Air changes per hour (1/h) for ventilation losses (`1R0C` and `1R1C` only): input in EnTiSe as `ventilation[W K-1]` = 0.34 Wh/(m³ K) × air change rate × building volume (height × footprint), after TABULA and DIN EN 12831. Leave out for no ventilation losses.
+15. Internal gains in W per m² of reference floor area (floor number × footprint), input in EnTiSe as constant `gains_internal[W]` (`1R0C` and `1R1C` only). TABULA suggests 3 W/m². Leave out for no internal gains.
