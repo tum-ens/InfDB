@@ -59,7 +59,10 @@ ro-heat:
         input:
             schema: basedata # (1)
             simulation_year: 2023 # (2)
+            heating_season_start: "10-01" # (11)
+            heating_season_end: "04-30" # (12)
             heating_setpoint: 20.0 # (3)
+            cooling_setpoint: 26.0 # (13)
             random_seed: 42 # (4)
             method: 1R1C # (5)
         refurbishment:
@@ -89,3 +92,6 @@ ro-heat:
 8. Specify the mean lifespan for outer walls in years. Refurbishment intervals are sampled from a normal distribution parametrised by mean lifespan and spread.
 9. Specify the spread of the lifespan for outer walls in years.
 10. Specify the schema where the data should be stored.
+11. First day of the heating season (`MM-DD`, whole day, calendar days in UTC). Outside the season the heating load is zero: `1R0C_internal` only sums heating hours inside the season, for `1R0C` and `1R1C` the EnTiSe heating load is set to zero afterwards (indoor temperature and cooling stay as simulated). Leave out `heating_season_start` and `heating_season_end` to heat all year.
+12. Last day of the heating season (`MM-DD`, whole day). A start after the end wraps over New Year, e.g. `10-01` to `04-30`.
+13. Specify the cooling setpoint in °C, input in EnTiSe as `max_temperature[C]` (`1R0C` and `1R1C` only). Defaults to 24.0 if not set.
