@@ -1,0 +1,214 @@
+"""Optional FDW and tool logins of infdb-db (#166) stay off unless switched on.
+
+The switch test runs the init script with a fake psql. The privilege tests run the
+real init script inside a disposable PostGIS container; they are skipped unless
+INFDB_TEST_POSTGIS_DSN (see postgis_scratch.py) and INFDB_TEST_POSTGIS_CONTAINER
+(the name of that server's Docker container) are set.
+"""
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+
+import psycopg2
+from psycopg2.extensions import make_dsn, parse_dsn
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from postgis_scratch import DSN, connect, execute, query, scratch_database  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+DB_SERVICE = ROOT / "services" / "infdb-db"
+CONTAINER = os.environ.get("INFDB_TEST_POSTGIS_CONTAINER")
+
+FAKE_PSQL = """#!/bin/sh
+echo "$@" > "$PSQL_CALLS"
+"""
+
+
+class InitScriptSwitchTest(unittest.TestCase):
+    def run_script(self, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "psql"
+            fake.write_text(FAKE_PSQL)
+            fake.chmod(0o755)
+            calls = Path(tmp) / "calls"
+            run_env = {
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "PSQL_CALLS": str(calls),
+                "POSTGRES_USER": "infdb_user",
+                "POSTGRES_DB": "infdb",
+                **env,
+            }
+            result = subprocess.run(
+                ["bash", str(DB_SERVICE / "030_init-roles.sh")], env=run_env, capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return calls.read_text() if calls.exists() else None
+
+    def test_roles_are_off_by_default(self):
+        self.assertIsNone(self.run_script(SERVICES_POSTGRES_TOOL_USER="tool", SERVICES_POSTGRES_TOOL_PASSWORD="pw"))
+        self.assertIsNone(self.run_script(SERVICES_POSTGRES_ROLES_ENABLED="false"))
+
+    def test_switch_runs_the_role_sql_without_passwords_on_the_command_line(self):
+        calls = self.run_script(
+            SERVICES_POSTGRES_ROLES_ENABLED="true",
+            SERVICES_POSTGRES_TOOL_USER="tool",
+            SERVICES_POSTGRES_TOOL_PASSWORD="secret-pw",
+        )
+        self.assertIn("sql/roles.sql", calls)
+        self.assertIn("ON_ERROR_STOP=1", calls)
+        self.assertNotIn("secret-pw", calls)
+
+    def test_compose_passes_the_switch_with_default_off(self):
+        compose = (DB_SERVICE / "compose.yml").read_text()
+        self.assertIn("SERVICES_POSTGRES_ROLES_ENABLED: ${SERVICES_POSTGRES_ROLES_ENABLED:-false}", compose)
+        self.assertIn("SERVICES_POSTGRES_ROLES_ENABLED=false", (ROOT / ".env.template").read_text())
+
+
+@unittest.skipUnless(DSN and CONTAINER, "Set INFDB_TEST_POSTGIS_DSN and INFDB_TEST_POSTGIS_CONTAINER")
+class RolesInContainerTest(unittest.TestCase):
+    def setUp(self):
+        suffix = uuid.uuid4().hex[:8]
+        self.fdw = f"fdw_{suffix}"
+        self.tool = f"tool_{suffix}"
+        self.addCleanup(self.drop_roles)  # runs after the scratch database is gone
+        database = scratch_database()
+        self.dsn = database.__enter__()
+        self.addCleanup(database.__exit__, None, None, None)
+        self.dbname = parse_dsn(self.dsn)["dbname"]
+        self.admin = connect(self.dsn)
+        self.addCleanup(self.admin.close)
+        execute(
+            self.admin,
+            """
+            CREATE SCHEMA opendata;
+            CREATE TABLE opendata.buildings (id INT);
+            INSERT INTO opendata.buildings VALUES (1);
+            CREATE SCHEMA basedata;
+            CREATE TABLE basedata.buildings (id INT);
+            CREATE SCHEMA private_data;
+            CREATE TABLE private_data.secret (id INT);
+            """,
+        )
+        self.script_dir = subprocess.run(
+            ["docker", "exec", CONTAINER, "mktemp", "-d"], check=True, capture_output=True, text=True
+        ).stdout.strip()
+        self.addCleanup(subprocess.run, ["docker", "exec", CONTAINER, "rm", "-rf", self.script_dir], check=True)
+        subprocess.run(["docker", "exec", CONTAINER, "mkdir", "-p", f"{self.script_dir}/sql"], check=True)
+        for path in ("030_init-roles.sh", "sql/roles.sql"):
+            subprocess.run(
+                ["docker", "cp", str(DB_SERVICE / path), f"{CONTAINER}:{self.script_dir}/{path}"], check=True
+            )
+
+    def drop_roles(self):
+        admin = connect(DSN)
+        try:
+            execute(admin, f'DROP ROLE IF EXISTS "{self.fdw}", "{self.tool}"')
+        finally:
+            admin.close()
+
+    def init_roles(self, enabled="true", **env):
+        env = {
+            "POSTGRES_USER": parse_dsn(DSN)["user"],
+            "POSTGRES_DB": self.dbname,
+            "SERVICES_POSTGRES_ROLES_ENABLED": enabled,
+            "SERVICES_POSTGRES_FDW_USER": self.fdw,
+            "SERVICES_POSTGRES_FDW_PASSWORD": "fdw-pw",
+            "SERVICES_POSTGRES_TOOL_USER": self.tool,
+            "SERVICES_POSTGRES_TOOL_PASSWORD": "tool-pw",
+            "SERVICES_POSTGRES_TOOL_SCHEMAS": "basedata",
+            **env,
+        }
+        command = ["docker", "exec"]
+        for name, value in env.items():
+            command += ["-e", f"{name}={value}"]
+        command += [CONTAINER, "bash", f"{self.script_dir}/030_init-roles.sh"]
+        return subprocess.run(command, capture_output=True, text=True)
+
+    def login(self, user, password):
+        conn = connect(make_dsn(self.dsn, user=user, password=password))
+        self.addCleanup(conn.close)
+        return conn
+
+    def roles(self):
+        return query(self.admin, f"SELECT rolname FROM pg_roles WHERE rolname IN ('{self.fdw}', '{self.tool}')")
+
+    def test_switch_off_creates_nothing(self):
+        result = self.init_roles(enabled="false")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.roles(), [])
+
+    def test_fdw_login_only_reads_opendata(self):
+        result = self.init_roles()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.init_roles().returncode, 0)  # rerun is repeatable
+
+        fdw = self.login(self.fdw, "fdw-pw")
+        self.assertEqual(query(fdw, "SELECT id FROM opendata.buildings"), [(1,)])
+        # Tables the importer creates later are readable as well.
+        execute(self.admin, "CREATE TABLE opendata.later (id INT); INSERT INTO opendata.later VALUES (2)")
+        self.assertEqual(query(fdw, "SELECT id FROM opendata.later"), [(2,)])
+        for sql in (
+            "INSERT INTO opendata.buildings VALUES (3)",
+            "CREATE TABLE opendata.own (id INT)",
+            "SELECT * FROM basedata.buildings",
+            "CREATE SCHEMA own",
+        ):
+            with self.subTest(sql=sql), self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+                execute(fdw, sql)
+
+    def test_tool_login_reads_inputs_writes_outputs_and_logs(self):
+        result = self.init_roles()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        tool = self.login(self.tool, "tool-pw")
+        self.assertEqual(query(tool, "SELECT id FROM opendata.buildings"), [(1,)])
+        execute(tool, "INSERT INTO basedata.buildings VALUES (5)")
+        execute(
+            tool,
+            """
+            CREATE SCHEMA IF NOT EXISTS basedata;
+            CREATE SCHEMA IF NOT EXISTS ro_heat;
+            CREATE TABLE ro_heat.result (
+                id INT, changelog_id BIGINT REFERENCES public.changelog(id) ON DELETE SET NULL);
+            INSERT INTO ro_heat.result SELECT 1, public.fn_begin_changelog('ro-heat');
+            """,
+        )
+        self.assertEqual(query(self.admin, "SELECT count(*) FROM public.changelog"), [(1,)])
+        # A trigger on an administrator-owned table would run with the administrator's rights.
+        execute(tool, "CREATE FUNCTION ro_heat.noop() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RETURN NEW; END$$")
+        for sql in (
+            "INSERT INTO opendata.buildings VALUES (3)",
+            "SELECT * FROM private_data.secret",
+            "DROP TABLE basedata.buildings",
+            "CREATE TRIGGER t BEFORE INSERT ON basedata.buildings FOR EACH ROW EXECUTE FUNCTION ro_heat.noop()",
+        ):
+            with self.subTest(sql=sql), self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+                execute(tool, sql)
+
+    def test_administrator_and_missing_passwords_are_refused(self):
+        admin_user = parse_dsn(DSN)["user"]
+        self.assertNotEqual(self.init_roles(SERVICES_POSTGRES_TOOL_USER=admin_user).returncode, 0)
+        self.assertNotEqual(self.init_roles(SERVICES_POSTGRES_FDW_PASSWORD="").returncode, 0)
+        self.assertNotEqual(self.init_roles(SERVICES_POSTGRES_TOOL_SCHEMAS="public").returncode, 0)
+        # Each failed run rolls back completely.
+        self.assertEqual(self.roles(), [])
+
+    def test_existing_role_with_memberships_is_refused(self):
+        # Membership in the administrator role would allow SET ROLE to it after the login is enabled.
+        admin_user = parse_dsn(DSN)["user"]
+        execute(self.admin, f'CREATE ROLE "{self.fdw}" NOLOGIN; GRANT "{admin_user}" TO "{self.fdw}"')
+        result = self.init_roles()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("member of other roles", result.stderr)
+        self.assertEqual(
+            query(self.admin, f"SELECT rolcanlogin FROM pg_roles WHERE rolname = '{self.fdw}'"), [(False,)]
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

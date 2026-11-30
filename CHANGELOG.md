@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   database, then restore or re-import your data before removing the old volume.
 
 ### Added
+- infdb-db: optional logins with restricted rights, switched on with `SERVICES_POSTGRES_ROLES_ENABLED` (default
+  false): a read-only FDW login for `opendata` and a tool login that reads `opendata`, creates its own output schemas
+  and writes to configured schemas (#166).
 - ro-heat: ventilation losses and internal gains after TABULA/DIN EN 12831 for the EnTiSe methods (1R0C, 1R1C),
   configurable via `air_change_rate` (shipped config 0.5 1/h, as decided in #158) and `internal_gains` (3 W/m²
   reference floor area). Based on the original change by Martin Neumayer (!128), which used a fixed 0.25 1/h.

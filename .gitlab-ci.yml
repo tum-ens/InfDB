@@ -99,6 +99,7 @@ test:
         sleep 2
       done
     - export INFDB_TEST_POSTGIS_DSN="postgresql://postgres:postgres@$(docker port "$POSTGIS_CONTAINER" 5432/tcp | head -n 1)/postgres"
+    - export INFDB_TEST_POSTGIS_CONTAINER="$POSTGIS_CONTAINER"  # the DB role tests run the init script inside it
     - pytest --cov=src --cov-report=xml --cov-report=html --junitxml=junit.xml
   after_script:
     - docker rm -f "$POSTGIS_CONTAINER" || true

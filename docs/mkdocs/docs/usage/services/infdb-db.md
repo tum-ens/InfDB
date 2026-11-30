@@ -45,6 +45,36 @@ SERVICES_POSTGRES_EPSG=25832    # (7)
 6.  **Port**: The port exposed to the host machine for communicating with other applications.
 7.  **EPSG**: The default coordinate reference system (CRS) for the database.
 
+## Optional logins for FDW and tools
+
+By default the database has one login, the administrator `SERVICES_POSTGRES_USER`, which all services and tools use. Two additional logins with restricted rights can be switched on:
+
+```bash title=".env"
+SERVICES_POSTGRES_ROLES_ENABLED=true    # (1)
+SERVICES_POSTGRES_FDW_USER=central_reader   # (2)
+SERVICES_POSTGRES_FDW_PASSWORD=<secret>
+SERVICES_POSTGRES_TOOL_USER=tool_runner     # (3)
+SERVICES_POSTGRES_TOOL_PASSWORD=<secret>
+SERVICES_POSTGRES_TOOL_SCHEMAS=basedata,ro_heat     # (4)
+```
+
+1.  **Switch**: `false` (default) creates no logins and changes no rights.
+2.  **FDW login**: may read all tables in `opendata`, including tables created later by the administrator, and nothing else. Use it as `fdw.central_db.user`/`password` in `configs/config-infdb-import.yml` of instances that read this database as their central database.
+3.  **Tool login**: may read `opendata`, create schemas (tools create their output schemas themselves and own them) and add runs to `public.changelog`.
+4.  **Tool schemas**: comma-separated existing schemas, e.g. outputs that the administrator created before, which the tool login may read and write. `opendata`, `public` and the 3DCityDB schemas are not allowed.
+
+A login is created only if its user name is set; it then needs a password. The administrator cannot be used as one of these logins, and an existing role with elevated rights (superuser, create role, create database, replication) is refused. The setup runs in one transaction and can be repeated: it updates passwords and grants, but never removes logins or rights. Revoking rights stays a manual administrator task.
+
+The script `services/infdb-db/030_init-roles.sh` runs automatically only when a new database volume is initialized. For an existing database, and after every import that recreates `public.changelog`, run it again. An image built before this option existed does not contain the script yet, so rebuild it once and let `./infdb.sh start` recreate the container with the new `.env` values:
+
+```bash
+docker compose build postgres
+./infdb.sh start
+docker compose exec postgres bash /docker-entrypoint-initdb.d/030_init-roles.sh
+```
+
+The tool login cannot alter or drop tables owned by the administrator. Outputs that tools created with the administrator login before need a change of owner or a fresh run of the tool with the tool login.
+
 ## Upgrading from PostgreSQL 17 to PostgreSQL 18
 
 PostgreSQL major versions are not binary-compatible on disk. Starting the PostgreSQL 18 container against an existing PostgreSQL 17 Docker volume (`${BASE_NAME}-db-data`) is blocked by the container startup guard (`infdb-entrypoint.sh`) with exit code `64` and a migration hint so existing data is never modified. Because `compose.yml` uses `restart: unless-stopped`, run `bash infdb.sh stop` if you hit the guard so Docker does not keep retrying.

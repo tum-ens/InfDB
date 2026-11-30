@@ -13,6 +13,11 @@ COPY 3dcitydb-5.1.4 /tmp/3dcitydb
 COPY 020_init-3dcitydb.sh /docker-entrypoint-initdb.d/020_init-3dcitydb.sh
 COPY infdb-entrypoint.sh /usr/local/bin/infdb-entrypoint.sh
 RUN chmod +x /docker-entrypoint-initdb.d/020_init-3dcitydb.sh /usr/local/bin/infdb-entrypoint.sh
+# Optional FDW and tool logins, only with SERVICES_POSTGRES_ROLES_ENABLED=true (#166).
+# roles.sql sits in a subfolder, so the entrypoint does not run it on its own.
+COPY 030_init-roles.sh /docker-entrypoint-initdb.d/030_init-roles.sh
+COPY sql/roles.sql /docker-entrypoint-initdb.d/sql/roles.sql
+RUN chmod +x /docker-entrypoint-initdb.d/030_init-roles.sh
 
 # Docker volumes are owned by root but DB requires to own it by postgres user.
 # Therefore, this init container sets the ownership to postgres as root user before starting the real DB.
