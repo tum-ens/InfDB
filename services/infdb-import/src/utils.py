@@ -3,13 +3,15 @@ import json
 import multiprocessing
 import os
 import random
+import re
 import shlex
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterable, List, Optional, Union
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
 from zipfile import BadZipFile, ZipFile
 
 import chardet
@@ -18,7 +20,10 @@ import psycopg2
 import requests
 from bs4 import BeautifulSoup
 from pyinfdb import InfDB
+from pyinfdb.redaction import redact, redact_command
 from pySmartDL import SmartDL
+
+from .shared_files import cached_download, shared_file_lock
 
 # ============================== Constants ==============================
 HTTP_TIMEOUT_SECONDS: int = 60
@@ -67,8 +72,19 @@ def _pg_connstring_for_psql(infdb: InfDB) -> str:
     """
     params = infdb.get_db_parameters_dict()
     return (
-        f"postgresql://{params['user']}:{params['password']}@{params['host']}:{params['exposed_port']}/{params['db']}"
+        f"postgresql://{quote(str(params['user']), safe='')}:{quote(str(params['password']), safe='')}"
+        f"@{params['host']}:{params['exposed_port']}/{params['db']}"
     )
+
+
+def _secrets(infdb: InfDB) -> List[Optional[str]]:
+    """Returns the secret values that must not appear in log messages."""
+    password = infdb.get_db_parameters_dict().get("password")
+    return [
+        str(password) if password else None,
+        quote(str(password), safe="") if password else None,
+        os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN"),
+    ]
 
 
 def _ogr2ogr(cmd_args, infdb, env_extra=None):
@@ -96,7 +112,8 @@ def _ogr2ogr(cmd_args, infdb, env_extra=None):
         env.update(env_extra)
 
     # Log the command for debugging (shell-escaped for readability only)
-    log.info("Executing ogr2ogr: %s", shlex.join(map(str, cmd_args)))
+    secrets = _secrets(infdb)
+    log.info("Executing ogr2ogr: %s", redact_command(cmd_args, secrets))
 
     # Run safely (no shell), capture stdout/stderr merged
     proc = subprocess.Popen(
@@ -108,7 +125,7 @@ def _ogr2ogr(cmd_args, infdb, env_extra=None):
     )
 
     for line in proc.stdout or []:
-        log.info(line.rstrip())
+        log.info(redact(line.rstrip(), secrets))
 
     rc = proc.wait()
     if rc != 0:
@@ -123,6 +140,69 @@ def if_multiprocesing(infdb: InfDB) -> bool:
     """Returns True if multiprocessing is enabled via config (original spelling/API)."""
     status = infdb.get_config_value([infdb.get_toolname(), "multiproccesing", "status"])
     return status == "active"
+
+
+def wait_for_database(infdb: InfDB, attempts: Optional[int] = None, delay_s: float = 2.0) -> None:
+    """Waits until the database answers (#163); infdb.sh starts the DB and the importer back to back.
+
+    Attempts default to INFDB_DB_WAIT_ATTEMPTS (60, i.e. about two minutes); the last error is re-raised.
+    """
+    log = infdb.get_worker_logger()
+    attempts = attempts if attempts is not None else int(os.getenv("INFDB_DB_WAIT_ATTEMPTS", "60"))
+    for attempt in range(1, max(attempts, 1) + 1):
+        try:
+            with infdb.connect() as db:
+                db.execute_query("SELECT 1;")
+            log.info("Database is available.")
+            return
+        except Exception as error:
+            if attempt >= attempts:
+                log.error("Database is not available after %d attempts: %s", attempt, error)
+                raise
+            log.info("Database not ready yet (attempt %d of %d): %s", attempt, attempts, error)
+            time.sleep(delay_s)
+
+
+SCOPE_BOUNDARY_TABLE = "opendata.bkg_vg5000_gem"
+# Unquoted PostgreSQL identifier (letters incl. non-ASCII, digits, _ and $); the SQL files use the names unquoted.
+_SCHEMA_NAME = re.compile(r"^[^\W\d][\w$]*$")
+
+
+def _active_sources(infdb: InfDB) -> dict:
+    sources = infdb.get_config_value([infdb.get_toolname(), "sources"]) or {}
+    return {
+        name: config
+        for name, config in sources.items()
+        if isinstance(config, dict) and config.get("status") == "active"
+    }
+
+
+def active_source_schemas(infdb: InfDB) -> List[str]:
+    """Returns the target schemas of all active sources, always including "opendata"."""
+    schemas = {"opendata"}
+    for config in _active_sources(infdb).values():
+        for key in ("schema", "staging_schema"):
+            if config.get(key):
+                schemas.add(str(config[key]))
+    return sorted(schemas)
+
+
+def ensure_source_schemas(infdb: InfDB) -> List[str]:
+    """Creates the target schemas of active sources before any loader runs (#174).
+
+    Names that are not plain identifiers are skipped with a warning; a loader that really uses one reports it itself.
+    """
+    log = infdb.get_worker_logger()
+    schemas = []
+    for name in active_source_schemas(infdb):
+        if _SCHEMA_NAME.match(name):
+            schemas.append(name)
+        else:
+            log.warning("Not creating schema %r from the import config: not a plain identifier.", name)
+    with infdb.connect() as db:
+        for name in schemas:
+            db.execute_query(f"CREATE SCHEMA IF NOT EXISTS {name};")
+    return schemas
 
 
 def if_active(service: str, infdb: InfDB) -> bool:
@@ -192,54 +272,55 @@ def _requests_download(
     # filename from URL path
     filename = os.path.basename(urlparse(url).path) or "download"
     dest = os.path.join(dest_dir, filename)
-    log = infdb.get_worker_logger()
+    with shared_file_lock(dest):
+        log = infdb.get_worker_logger()
 
-    auth = (username, access_token)
-    session = requests.Session()
-    session.auth = auth
+        auth = (username, access_token)
+        session = requests.Session()
+        session.auth = auth
 
-    # HEAD: get size if available
-    size = None
-    try:
-        with session.head(url, allow_redirects=True, timeout=timeout) as r:
-            if r.ok and "content-length" in r.headers:
-                size = int(r.headers["content-length"])
-    except Exception as exc:
-        log.exception("Exception occurred during _requests_download(): %s", exc)
-
-    # short-circuit if already present with same size
-    if size and os.path.exists(dest) and os.path.getsize(dest) == size:
-        log.info("File %s already exists (size match).", dest)
-        return dest
-    if os.path.exists(dest):
-        log.info("File %s already exists (size unknown); skipping re-download.", dest)
-        return dest
-
-    # GET with retries
-    for attempt in range(max_retries + 1):
+        # HEAD: get size if available
+        size = None
         try:
-            with session.get(url, stream=True, timeout=timeout) as resp:
-                resp.raise_for_status()
-                tmp = dest + ".part"
-                with open(tmp, "wb") as f:
-                    for b in resp.iter_content(chunk_size=chunk):
-                        if b:
-                            f.write(b)
-                if size and os.path.getsize(tmp) != size:
-                    raise IOError(f"Size mismatch: expected {size}, got {os.path.getsize(tmp)}")
-                os.replace(tmp, dest)
-                log.info("Downloaded %s", dest)
-                return dest
-        except Exception as e:
-            if attempt >= max_retries:
-                # don’t leak creds in logs
-                log.error("Download failed for %s: %s", url, e.__class__.__name__)
-                raise
-            sleep_s = (backoff_base**attempt) + random.uniform(0, 0.25 * backoff_base)
-            log.warning("Retry %d/%d for %s in %.1fs", attempt + 1, max_retries, url, sleep_s)
-            time.sleep(sleep_s)
+            with session.head(url, allow_redirects=True, timeout=timeout) as r:
+                if r.ok and "content-length" in r.headers:
+                    size = int(r.headers["content-length"])
+        except Exception as exc:
+            log.exception("Exception occurred during _requests_download(): %s", exc)
 
-    session.close()
+        # short-circuit if already present with same size
+        if size and os.path.exists(dest) and os.path.getsize(dest) == size:
+            log.info("File %s already exists (size match).", dest)
+            return dest
+        if os.path.exists(dest):
+            log.info("File %s already exists (size unknown); skipping re-download.", dest)
+            return dest
+
+        # GET with retries
+        for attempt in range(max_retries + 1):
+            try:
+                with session.get(url, stream=True, timeout=timeout) as resp:
+                    resp.raise_for_status()
+                    tmp = dest + ".part"
+                    with open(tmp, "wb") as f:
+                        for b in resp.iter_content(chunk_size=chunk):
+                            if b:
+                                f.write(b)
+                    if size and os.path.getsize(tmp) != size:
+                        raise IOError(f"Size mismatch: expected {size}, got {os.path.getsize(tmp)}")
+                    os.replace(tmp, dest)
+                    log.info("Downloaded %s", dest)
+                    return dest
+            except Exception as e:
+                if attempt >= max_retries:
+                    # don’t leak creds in logs
+                    log.error("Download failed for %s: %s", url, e.__class__.__name__)
+                    raise
+                sleep_s = (backoff_base**attempt) + random.uniform(0, 0.25 * backoff_base)
+                log.warning("Retry %d/%d for %s in %.1fs", attempt + 1, max_retries, url, sleep_s)
+                time.sleep(sleep_s)
+
+        session.close()
 
 
 def download_files(
@@ -268,7 +349,7 @@ def download_files(
             log.debug("Using username from environment: %s", username)
         if not access_token:
             access_token = os.getenv("WEBDAV_NEED_INTERNAL_ACCESS_TOKEN")
-            log.debug("Using access token from environment: %s", access_token)
+            log.debug("Using access token from environment (%s).", "set" if access_token else "not set")
 
         if not username or not access_token:
             log.error("WebDAV protocol requires username and access_token for authentication.")
@@ -278,24 +359,31 @@ def download_files(
             results.append(_requests_download(url, base_path, infdb, username=username, access_token=access_token))
         return results
 
-    # Original SmartDL path (no auth)
-    objs = []
-    files = []
-    for url in url_list:
-        obj = SmartDL(url, file_path, progress_bar=WGET_PROGRESS_BAR)
-        target_path = obj.get_dest()
-        if os.path.exists(target_path):
-            log.info("File %s already exists.", target_path)
-        else:
-            log.info("File %s downloading ...", target_path)
-            obj.start(blocking=False)
+    def download_one(url: str) -> str:
+        target = SmartDL(url, file_path, progress_bar=WGET_PROGRESS_BAR).get_dest()
 
-        objs.append(obj)
+        def fetch(temporary: Path) -> None:
+            downloader = SmartDL(url, str(temporary), progress_bar=WGET_PROGRESS_BAR)
+            downloader.start(blocking=False)
+            downloader.wait()
+            if not downloader.isSuccessful():
+                raise RuntimeError("Download provider reported failure")
 
+        return cached_download(target, fetch)
+
+    if not url_list:
+        return []
     files: list[str] = []
-    for obj in objs:
-        obj.wait()
-        files.append(obj.get_dest())
+    failures: list[str] = []
+    with ThreadPoolExecutor(max_workers=min(8, len(url_list))) as downloads:
+        pending = [downloads.submit(download_one, url) for url in url_list]
+        for url, future in zip(url_list, pending, strict=True):
+            try:
+                files.append(future.result())
+            except Exception:
+                failures.append(os.path.basename(urlparse(url).path))
+    if failures:
+        raise RuntimeError(f"{len(failures)} download(s) failed; first file: {failures[0]}")
     return files
 
 
@@ -308,18 +396,27 @@ def unzip(zip_files, unzip_dir: str, infdb: InfDB) -> None:
     """
     log = infdb.get_worker_logger()
     os.makedirs(unzip_dir, exist_ok=True)
-    for zip_file in _ensure_list(zip_files):
-        try:
-            with ZipFile(zip_file, "r") as zf:
-                members = zf.namelist()
-                all_exist = all(os.path.exists(os.path.join(unzip_dir, m)) for m in members)
-                if all_exist:
-                    log.info("Skipping %s — all files already extracted.", zip_file)
-                    continue
-                log.info("Unzipping %s", zip_file)
-                zf.extractall(unzip_dir)
-        except BadZipFile as e:
-            log.error("Error unzipping %s: %s", zip_file, e)
+    with shared_file_lock(Path(unzip_dir) / ".extract"):
+        for zip_file in _ensure_list(zip_files):
+            try:
+                with ZipFile(zip_file, "r") as zf:
+                    members = zf.infolist()
+                    all_exist = all(
+                        info.is_dir()
+                        or (
+                            os.path.isfile(os.path.join(unzip_dir, info.filename))
+                            and os.path.getsize(os.path.join(unzip_dir, info.filename)) == info.file_size
+                        )
+                        for info in members
+                    )
+                    if all_exist:
+                        log.info("Skipping %s — all files already extracted.", zip_file)
+                        continue
+                    log.info("Unzipping %s", zip_file)
+                    zf.extractall(unzip_dir)
+            except BadZipFile as e:
+                log.error("Error unzipping %s: %s", zip_file, e)
+                raise
 
 
 def download_aria2c_many(
@@ -338,39 +435,43 @@ def download_aria2c_many(
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # write URL list
-    url_file = output_dir / "_aria2_urls.txt"
-    with open(url_file, "w", encoding="utf-8") as f:
-        for u in urls:
-            f.write(u.strip() + "\n")
+    with shared_file_lock(output_dir / ".aria2-download"):
+        # write URL list
+        url_file = output_dir / "_aria2_urls.txt"
+        with open(url_file, "w", encoding="utf-8") as f:
+            for u in urls:
+                f.write(u.strip() + "\n")
 
-    cmd_parts: list[str] = ["aria2c"]
+        cmd_parts: list[str] = ["aria2c"]
 
-    if continue_download:
-        # Plain -c treats an older local file as a partial download and appends the
-        # server's tail to it (corrupted hybrid) or saves the new version as X.1.gml.
-        # Instead, re-download a file only when the server copy changed:
-        #   --remote-time     sets the local mtime to the server's Last-Modified
-        #   --conditional-get sends If-Modified-Since (304 -> skipped, 200 -> replaced)
-        # Interrupted downloads still resume through aria2's .aria2 control file.
-        cmd_parts.extend(
-            [
-                "--conditional-get=true",
-                "--remote-time=true",
-                "--allow-overwrite=true",
-                "--auto-file-renaming=false",
-            ]
-        )
-    cmd_parts.extend(["-x", str(connections), "-s", str(max_connection_per_server)])
+        if continue_download:
+            # Plain -c treats an older local file as a partial download and appends the
+            # server's tail to it (corrupted hybrid) or saves the new version as X.1.gml.
+            # Instead, re-download a file only when the server copy changed:
+            #   --remote-time     sets the local mtime to the server's Last-Modified
+            #   --conditional-get sends If-Modified-Since (304 -> skipped, 200 -> replaced)
+            # Interrupted downloads still resume through aria2's .aria2 control file.
+            cmd_parts.extend(
+                [
+                    "--conditional-get=true",
+                    "--remote-time=true",
+                    "--allow-overwrite=true",
+                    "--auto-file-renaming=false",
+                ]
+            )
+        else:
+            # Never overwrite or rename an existing complete file.
+            cmd_parts.extend(["--allow-overwrite=false", "--auto-file-renaming=false"])
+        cmd_parts.extend(["-x", str(connections), "-s", str(max_connection_per_server)])
 
-    if quiet:
-        cmd_parts.extend(["--summary-interval=60", "--console-log-level=warn"])
+        if quiet:
+            cmd_parts.extend(["--summary-interval=60", "--console-log-level=warn"])
 
-    cmd_parts.extend(["-d", str(output_dir), "-i", str(url_file)])
+        cmd_parts.extend(["-d", str(output_dir), "-i", str(url_file)])
 
-    # Non-zero is expected when some tiles do not exist on the server (e.g. grid cells
-    # without data), so it is returned instead of raised. do_cmd already logs it.
-    return do_cmd(infdb, cmd_parts)
+        # Non-zero is expected when some tiles do not exist on the server (e.g. grid cells
+        # without data), so it is returned instead of raised. do_cmd already logs it.
+        return do_cmd(infdb, cmd_parts)
 
 
 def do_cmd(infdb: InfDB, cmd: str | List[str], shell: bool = False) -> int:
@@ -459,6 +560,13 @@ def fetch_scope_ags_from_db(infdb: InfDB) -> List[str]:
     )
     try:
         with conn.cursor() as cur:
+            # Every scope reader starts here; say what is missing instead of failing with UndefinedTable (#174).
+            cur.execute("SELECT to_regclass(%s) IS NOT NULL;", (SCOPE_BOUNDARY_TABLE,))
+            if not cur.fetchone()[0]:
+                raise RuntimeError(
+                    f"{SCOPE_BOUNDARY_TABLE} is missing: resolving the import scope needs the municipality "
+                    "boundaries. Set sources.bkg.status to 'active' for at least one import run."
+                )
             cur.execute(sql, patterns)
             rows = cur.fetchall()
             return [str(r[0]) for r in rows]
@@ -690,13 +798,13 @@ def import_layers(
                 clipsrc_opt = []
 
     # Import each layer
-    first = True
+    written = set()
     for src_layer, dst_name in zip(layers, layer_names, strict=True):
         log.info(f"Importing '{src_layer}' → {schema}.{dst_name}")
 
-        # Only the first layer uses -overwrite; subsequent ones append
-        layer_overwrite = overwrite and first
-        first = False
+        # Overwrite each destination table once; further layers into the same table append
+        layer_overwrite = overwrite and dst_name not in written
+        written.add(dst_name)
 
         args = (
             [
@@ -1238,7 +1346,8 @@ def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool 
     if not cmd:
         raise ValueError("cmd must be a non-empty string")
 
-    log.info("Executing command: %s", cmd)
+    secrets = _secrets(infdb)
+    log.info("Executing command: %s", redact_command(cmd, secrets))
     process = subprocess.Popen(
         cmd,
         shell=is_shell_interpreted,  # nosec B602
@@ -1249,7 +1358,7 @@ def infdb_do_cmd(infdb: InfDB, cmd: str | List[str], is_shell_interpreted: bool 
     )
     if process.stdout:
         for line in process.stdout:
-            log.info(line.rstrip())
+            log.info(redact(line.rstrip(), secrets))
     return_code = process.wait()
     if return_code == 0:
         log.info("Command completed successfully.")

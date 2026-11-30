@@ -119,16 +119,17 @@ def test_shared_import_volume_and_compose_contracts() -> None:
 def test_importer_checks_stack_compatibility_before_dropping_schemas() -> None:
     main_src = (REPO_ROOT / "services" / "infdb-import" / "main.py").read_text(encoding="utf-8")
     compat_pos = main_src.find("verify_server_stack(")
-    drop_pos = main_src.find("DROP SCHEMA IF EXISTS opendata")
+    drop_pos = main_src.find("DROP SCHEMA IF EXISTS tmp_bld")
     assert compat_pos != -1, "main.py must verify PostgreSQL/3DCityDB stack compatibility"
     assert drop_pos != -1 and compat_pos < drop_pos, "stack compatibility check must run before DROP SCHEMA"
+    assert "DROP SCHEMA IF EXISTS opendata" not in main_src
 
 
 def test_importer_redacts_password_and_propagates_loader_failures() -> None:
     import ast
 
     main_src = (REPO_ROOT / "services" / "infdb-import" / "main.py").read_text(encoding="utf-8")
-    assert 'if k == "password"' in main_src
+    assert "mask_db_params(" in main_src
     assert 'f"Database parameters: {infdb.get_db_parameters_dict()}"' not in main_src
 
     # Verify via AST (formatting-independent) that main.py calls sys.exit(1) on failed processes
@@ -152,10 +153,7 @@ def test_importer_redacts_password_and_propagates_loader_failures() -> None:
     ):
         tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"))
         fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == fn_name)
-        except_handlers = [n for n in ast.walk(fn) if isinstance(n, ast.ExceptHandler)]
-        assert any(any(isinstance(s, ast.Raise) for s in h.body) for h in except_handlers), (
-            f"{rel}:{fn_name} should re-raise caught errors"
-        )
+        assert any(isinstance(s, ast.Raise) for s in ast.walk(fn)), f"{rel}:{fn_name} should raise on errors"
 
 
 def test_infdb_client_redacts_password_in_logs(

@@ -1,5 +1,6 @@
 import logging
 import subprocess
+import sys
 import time
 
 from pyinfdb import InfDB
@@ -25,6 +26,7 @@ log = logging.getLogger(__name__)
 # ====================================================================================
 
 _PGOSM_IMAGE = "rustprooflabs/pgosm-flex"
+_PGOSM_PLATFORM = "linux/amd64"  # pgosm-flex publishes amd64 images only
 _PGOSM_CONTAINER = "infdb_pgosm"
 _PGOSM_VOLUME = "pgosm-data"  # caches the downloaded .osm.pbf between runs
 
@@ -63,6 +65,19 @@ def _wait_for_internal_pg(name: str, log, tries: int = 45, delay: int = 2) -> No
     log.warning("OSM: pgosm internal Postgres not ready after %ds; proceeding anyway.", tries * delay)
 
 
+def _docker_server_arch() -> str:
+    """Architecture of the Docker daemon (e.g. 'amd64', 'arm64'); '' if unknown."""
+    try:
+        return subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Arch}}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
     """Run the two-step pgosm-flex workflow against the infdb database (external mode)."""
     log = infdb.get_worker_logger()
@@ -73,6 +88,16 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
     # Remove any stale container left over from a previous failed run.
     utils.do_cmd(infdb, ["docker", "rm", "-f", _PGOSM_CONTAINER])
 
+    # The daemon's architecture matters, not the one of this import container.
+    server_arch = _docker_server_arch()
+    emulated = server_arch not in ("", "amd64")
+    if emulated:
+        log.info(
+            "OSM: Docker host is %s; running amd64-only pgosm-flex image under emulation (%s). Expect a slower import.",
+            server_arch,
+            _PGOSM_PLATFORM,
+        )
+
     # Step 1: start pgosm-flex (boots its internal Postgres, stays alive for exec).
     # POSTGRES_HOST != localhost => pgosm-flex will NOT drop/create the DB; it writes
     # into the already-running infdb database.
@@ -82,6 +107,8 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         "-d",
         "--name",
         _PGOSM_CONTAINER,
+        "--platform",
+        _PGOSM_PLATFORM,
         # Let the container reach a host-published database via
         # 'host.docker.internal'; ignored when POSTGRES_HOST is a real IP.
         "--add-host",
@@ -101,7 +128,14 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         _PGOSM_IMAGE,
     ]
     if utils.do_cmd(infdb, run_cmd) != 0:
-        raise RuntimeError("OSM: failed to start pgosm-flex container")
+        hint = (
+            f" The Docker host is {server_arch}: enable amd64 emulation (Docker Desktop: "
+            "'Use Rosetta for x86_64/amd64 emulation'; Linux: "
+            "'docker run --privileged --rm tonistiigi/binfmt --install amd64')."
+            if emulated
+            else ""
+        )
+        raise RuntimeError(f"OSM: failed to start pgosm-flex container.{hint}")
 
     try:
         _wait_for_internal_pg(_PGOSM_CONTAINER, log)
@@ -212,8 +246,10 @@ def load(infdb: InfDB) -> bool:
             _run_pgosm_import(infdb, cfg)
             with engine.connect() as conn:
                 if not _staging_is_populated(conn, staging_schema):
-                    log.warning("OSM: staging schema '%s' still not populated after import; skipping.", staging_schema)
-                    return True
+                    raise RuntimeError(
+                        f"OSM: staging schema '{staging_schema}' is still not populated after the pgosm-flex "
+                        f"import of {cfg['region']}/{cfg['subregion']} (no {staging_schema}.pgosm_flex table)."
+                    )
         else:
             log.info("OSM: staging schema '%s' already present; skipping download.", staging_schema)
 
@@ -304,4 +340,4 @@ def load(infdb: InfDB) -> bool:
 
     except Exception as err:
         log.exception("An error occurred while processing OSM data: %s", str(err))
-        return False
+        sys.exit(1)

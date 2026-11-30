@@ -10,11 +10,15 @@ services:
             # - ./configs:/workspaces/choose-a-name/configs:ro  # for production
             - .:/workspaces/choose-a-name # for development only
             - ../../src/infdb_package:/workspaces/infdb_package
-            # - /workspaces/choose-a-name/.venv # Exclude .venv from volume mount
+            - ../.uv-cache:/opt/uv-cache # package cache shared by all tools, survives down --volumes
             - .vscode:/workspaces/.vscode:ro
         extra_hosts:
             - "host.docker.internal:host-gateway"
         env_file:
             - .env
         environment:
+            # uv keeps the venv outside the bind-mounted tool directory, so parallel runs never share it (#180)
+            - UV_PROJECT_ENVIRONMENT=/opt/venv
+            # a run rebuilds the venv from the shared package cache instead of downloading again
+            - UV_CACHE_DIR=/opt/uv-cache
             - UV_LINK_MODE=copy

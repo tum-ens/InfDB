@@ -25,6 +25,7 @@ services:
         networks:
             - infdb_network
         healthcheck:
+            # TCP check: during initdb the temporary server answers only on the Unix socket (#163).
             test: [ "CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\"" ]
             interval: 5s
             timeout: 5s

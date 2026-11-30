@@ -85,8 +85,16 @@ infdb-import:
                   url: https://www.destatis.de/static/DE/zensus/gitterdaten/Zensus2022_Bevoelkerungszahl.zip
 ```
 
+The Foreign Data Wrapper (FDW) to a central InfDB instance is configured in its own block `infdb-import.fdw`, beside `sources`. Set `fdw.status: active` to set it up before the import; see the template `configs/config-infdb-import.yml.template` for the connection settings.
+
 ## Data Storage
 The downloaded and processed raw data files are stored in a shared external Docker volume (`IMPORT_DATA_VOLUME`, default `infdb-import-data`). `infdb.sh start` and `infdb.sh import` create this volume on demand if it does not exist yet, while `infdb.sh remove` leaves it intact so other installations on the same host keep their cached downloads. To delete the shared cache explicitly, run `docker volume rm infdb-import-data`. When running services without `infdb.sh` (e.g., `services/infdb-http`), create the volume once via `docker volume create infdb-import-data`.
+
+!!! note "OpenStreetMap on ARM hosts (e.g. Apple Silicon)"
+    The OSM source starts the [pgosm-flex](https://github.com/rustprooflabs/pgosm-flex) container via the host Docker daemon. pgosm-flex only publishes `linux/amd64` images, so on ARM hosts it runs under amd64 emulation, which is noticeably slower. Docker Desktop provides this emulation by default (enable "Use Rosetta for x86_64/amd64 emulation" for better speed); on native Linux ARM hosts, register it once with `docker run --privileged --rm tonistiigi/binfmt --install amd64`.
+
+## Import Status
+At the end of a run, the import logs which steps succeeded and which failed: the BKG boundaries, every loader process and the derived building tables (`building_view`, `building_surface`). If any of them failed, the container exits with code 1, so `./infdb.sh import` and CI report the failed import. A failed step does not stop the others: the loaders still run when BKG fails (they use the boundaries already in the database), and Open-Meteo loads all remaining variables before it reports the failed ones with their grid id. OSM fails when the pgosm-flex import leaves the staging schema unpopulated.
 
 ## Developer Guide: Registering New Data Sources
 
@@ -105,7 +113,7 @@ The downloaded and processed raw data files are stored in a shared external Dock
 ### Registration Process
 
 1.  **Create Script**: Create a new script in `src/` (e.g., `src/mydata.py`).
-2.  **Implement Load Function**: Implement a `load(infdb: InfDB)` function.
+2.  **Implement Load Function**: Implement a `load(infdb: InfDB)` function. Log errors with the source and file or AGS, then let them propagate (or call `sys.exit(1)`), so the loader is reported as failed.
 3.  **Import**: In `main.py`, import your script:
     ```python
     from src import mydata

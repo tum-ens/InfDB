@@ -283,6 +283,7 @@ def test_importer_runs_fdw_setup_before_dropping_schemas():
         encoding="utf-8"
     )
     fdw_pos = main_src.find("infdb_fdw_setup.setup_fdw(")
-    drop_pos = main_src.find("DROP SCHEMA IF EXISTS opendata")
+    drop_pos = main_src.find("DROP SCHEMA IF EXISTS tmp_bld")
     assert fdw_pos != -1, "main.py must set up FDW when active"
     assert drop_pos != -1 and fdw_pos < drop_pos, "FDW setup must run before DROP SCHEMA"
+    assert "DROP SCHEMA IF EXISTS opendata" not in main_src

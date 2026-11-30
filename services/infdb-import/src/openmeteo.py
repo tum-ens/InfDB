@@ -32,6 +32,10 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
         engine: SQLAlchemy Engine connected to the target DB.
         infdb: To extract package configuration object (used for schema/prefix and timing).
         variables: List of variable names to fetch (e.g., ['temperature_2m', 'wind_speed_10m']).
+
+    Raises:
+        RuntimeError: After all locations were processed, if any variable failed to load for any
+            location. The other variables and locations are still loaded.
     """
     log = infdb.get_worker_logger()
     # Setup the Open-Meteo API client with cache and retry on error
@@ -45,42 +49,36 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
     table_name = "openmeteo_ts_data"
 
     # Drop & create metadata table
-    try:
-        with infdb.connect() as db:
-            db.execute_query(f"DROP TABLE IF EXISTS {db_schema}.{db_prefix}{TS_METADATA_SUFFIX};")
-    except Exception as e:
-        log.error("Failed to drop metadata table: %s", e)
+    with infdb.connect() as db:
+        db.execute_query(f"DROP TABLE IF EXISTS {db_schema}.{db_prefix}{TS_METADATA_SUFFIX};")
 
-    try:
-        with infdb.connect() as db:
-            db.execute_query(f"""
-            CREATE TABLE IF NOT EXISTS {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (
-                id SERIAL PRIMARY KEY,
-                name text,
-                decription text,
-                grid_id text,
-                type text,
-                resolution text,
-                unit text,
-                changelog integer,
-                group_id text,
-                geom geometry,
-                UNIQUE(grid_id, name, type)
-            );
+    with infdb.connect() as db:
+        db.execute_query(f"""
+        CREATE TABLE IF NOT EXISTS {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (
+            id SERIAL PRIMARY KEY,
+            name text,
+            decription text,
+            grid_id text,
+            type text,
+            resolution text,
+            unit text,
+            changelog integer,
+            group_id text,
+            geom geometry,
+            UNIQUE(grid_id, name, type)
+        );
 
-            CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_id_idx
-                ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (id);
-            CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_name_idx
-                ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (name);
-            CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_type_idx
-                ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (type);
-            CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_resolution_idx
-                ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (resolution);
-            CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_geom_idx
-                ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} USING GIST (geom);
-            """)
-    except Exception as e:
-        log.error("Failed to create metadata table: %s", e)
+        CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_id_idx
+            ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (id);
+        CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_name_idx
+            ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (name);
+        CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_type_idx
+            ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (type);
+        CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_resolution_idx
+            ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} (resolution);
+        CREATE INDEX IF NOT EXISTS {db_prefix}_ts_metadata_geom_idx
+            ON {db_schema}.{db_prefix}{TS_METADATA_SUFFIX} USING GIST (geom);
+        """)
 
     # Ensure data table exists (TimescaleDB hypertable)
     with infdb.connect() as db:
@@ -110,6 +108,10 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
     # Time window
     start_date = infdb.get_config_value([infdb.get_toolname(), "sources", "openmeteo", "timing", "start_time"])
     end_date = infdb.get_config_value([infdb.get_toolname(), "sources", "openmeteo", "timing", "end_time"])
+
+    # Variable loads that failed, as "variable (grid id)"; reported after all locations are processed
+    failures: list[str] = []
+    attempts = 0
 
     # Process in batches of 100 locations (API limit)
     for batch in range(0, len(pd_dataframe), 100):
@@ -147,6 +149,7 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
 
             # Process each variable
             for var_idx, variable_name in enumerate(variables):
+                attempts += 1
                 variable_data = hourly.Variables(var_idx).ValuesAsNumpy()
 
                 hourly_data: Dict[str, Any] = {
@@ -198,16 +201,22 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                             ts_metadata_id = int(result["id"].iloc[0])
                             log.debug("Metadata record for %s, grid %s: id=%s", variable_name, grid_id, ts_metadata_id)
                 except Exception as e:
-                    log.error("Failed to insert/retrieve metadata record for %s: %s", variable_name, e)
-                    raise
-
-                # Prepare COPY buffer
-                hourly_data["value"] = variable_data
-                hourly_data["ts_metadata_id"] = ts_metadata_id
-                hourly_dataframe = pd.DataFrame(data=hourly_data)
+                    log.error(
+                        "Open-Meteo: failed to insert/retrieve metadata record for %s, grid %s: %s",
+                        variable_name,
+                        grid_id,
+                        e,
+                    )
+                    failures.append(f"{variable_name} (grid {grid_id})")
+                    continue
 
                 conn = None  # ensure defined for the exception path
                 try:
+                    # Prepare COPY buffer
+                    hourly_data["value"] = variable_data
+                    hourly_data["ts_metadata_id"] = ts_metadata_id
+                    hourly_dataframe = pd.DataFrame(data=hourly_data)
+
                     buf = io.StringIO()
                     hourly_dataframe[["ts_metadata_id", "time", "value"]].to_csv(buf, index=False, header=False)
                     buf.seek(0)
@@ -235,8 +244,17 @@ def fetch_timeseries(pd_dataframe: pd.DataFrame, engine: Any, infdb: InfDB, vari
                             conn.close()
                     except Exception:
                         pass
-                    log.error("Failed to COPY hourly data for %s to Postgres: %s", variable_name, e)
-                    raise
+                    log.error(
+                        "Open-Meteo: failed to COPY hourly data for %s, grid %s to Postgres: %s",
+                        variable_name,
+                        grid_id,
+                        e,
+                    )
+                    failures.append(f"{variable_name} (grid {grid_id})")
+
+    if failures:
+        shown = ", ".join(failures[:10]) + (f", ... ({len(failures) - 10} more)" if len(failures) > 10 else "")
+        raise RuntimeError(f"Open-Meteo: {len(failures)} of {attempts} variable loads failed: {shown}")
 
 
 def load(infdb: InfDB) -> bool:

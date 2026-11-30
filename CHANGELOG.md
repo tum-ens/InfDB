@@ -71,6 +71,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - PLZ download: keeps the file only if it looks like a complete GeoJSON FeatureCollection (start and end are checked). ArcGIS Hub answers with a
   "Pending" status while it regenerates the export; that response was cached as the data file.
 - Synthetic building import: ignore macOS metadata entries when extracting the prediction GeoPackage from a ZIP.
+- OSM import on ARM hosts (e.g. Apple Silicon): the amd64-only pgosm-flex image now runs under amd64 emulation
+  instead of failing with "no matching manifest"; the Docker CLI in the import image matches the build architecture.
+- Import no longer drops the `opendata` schema before loading; each loader replaces only its own tables, so a failed
+  download or loader no longer wipes the tables of the other sources. Some loaders still empty their own table before
+  the new data is complete (openmeteo, the census COPY). `import_layers` now overwrites every distinct target table once instead
+  of appending all layers after the first. Tables of sources that were switched off are no longer removed automatically.
+- Exit codes: `tools/tools.sh` and `tools/tools.py` now exit non-zero when a tool container or AGS fails.
+- Import with `bkg` inactive (#174): the `opendata` schema was only created by the bkg loader, so e.g. a LoD2-only run
+  failed. The import now creates the schemas of all active sources before the loaders start. Resolving the scope
+  without `opendata.bkg_vg5000_gem` stops with a message that names the table and the `bkg` source.
+- `./infdb.sh import` right after a fresh start (#163): the importer checked the database once and failed while
+  PostgreSQL was still initialising. It now retries for about two minutes (`INFDB_DB_WAIT_ATTEMPTS`, default 60,
+  2 s apart). The infdb-db healthcheck uses TCP (`pg_isready -h 127.0.0.1`), because the temporary initdb server
+  answers only on the Unix socket, and has a 60 s start period.
+- The import reports failures of the BKG boundaries and the derived building tables (`building_view`,
+  `building_surface`) in its summary and exits with code 1; the other loaders still run after a BKG failure.
+  Open-Meteo fails when its metadata table cannot be recreated, and otherwise loads all remaining variables before
+  failing with the failed variables and grid ids. OSM fails, instead
+  of reporting success, when its staging schema stays empty after the pgosm-flex import or any error occurs
+  (#155, #173). `tests/unit/test_import_failure_reporting.py` covers each case.
+- `fdw.status: active` in `config-infdb-import.yml` now sets up the Foreign Data Wrapper: the import read the
+  wrong config path (`sources.fdw.status`) and never ran the FDW setup. The template default is now `not-active`
+  (was `not-inactive`).
+- Tool containers (ro-heat, linear-heat-density, infdb-basedata-buildings, infdb-basedata-ways, buildings-to-street,
+  web-urbs and the tool template) keep their uv virtual environment in `/opt/venv` instead of the bind-mounted tool
+  directory, so parallel AGS runs no longer share and rebuild one `.venv` (#180). Downloaded packages stay in
+  `tools/.uv-cache` (git-ignored, kept by `down --volumes`), so a new run does not download them again. The dev
+  containers use `/opt/venv/bin/python` as interpreter.
+
+### Security
+- Logs no longer contain the database password or the WebDAV token: the import service masks them in the
+  "Database parameters" line, in executed commands (`citydb -p`, psql URIs, ogr2ogr `PG:` strings) and in their
+  output; pyinfdb masks them in `InfdbClient` messages and `str(client)`. New helpers `pyinfdb.mask_db_params` and
+  `pyinfdb.redact`.
+- Database passwords with special characters (`@ : / #`) work: the psql URI is percent-encoded and pyinfdb builds
+  its SQLAlchemy URL with `URL.create` (driver stays `postgresql+psycopg2`).
 
 ## [4.1.4] - 2026-06-09
 
