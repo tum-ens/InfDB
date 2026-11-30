@@ -63,7 +63,7 @@ def simulate_refurbishment(
         dist_params = dict(cfg["distribution_parameters"])
         dist_params["size"] = df.shape[0]
 
-        offsets = {}
+        offsets: Dict[str, np.ndarray] = {}
         offsets_sum = np.zeros(df.shape[0], dtype=int)
 
         # Keep sampling refurbishment offsets while at least one object is still <= until_year
