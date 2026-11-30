@@ -6,6 +6,7 @@
 #   - pylovo: Pylovo generation
 
 include:
+  - synthetic-building-import/compose.yml
   - infdb-metadata/compose.yml
   - linear-heat-density/compose.yml
   # - process-streets/compose.yml

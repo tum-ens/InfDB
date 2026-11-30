@@ -57,6 +57,7 @@ docs = [
 "mkdocstrings-python",
 ]
 test = [
+  "requests>=2.32,<3",
   "pytest>=8.0",
   "pytest-cov>=6.0",
   {include-group = "precommit-hook"},

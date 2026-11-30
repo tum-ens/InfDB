@@ -65,6 +65,8 @@ Moreover, there is a python package `infdb` that can be used to interact with th
 
 
 ## Currently Integrated Tools
+
+- **[Synthetic building import](synthetic-building-import.md)**: Download Zenodo probabilities and import them for selected municipalities.
 The following tools are currently integrated with InfDB:
 
 - **[InfDB-basedata-buildings](infdb-basedata-buildings/index.md)**: Containerized pipeline to generate fundamental building data

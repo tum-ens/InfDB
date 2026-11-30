@@ -1,11 +1,27 @@
--- Summary: Assigns a construction year to each building based on census data
--- distributions. It uses a weighted random assignment derived from construction
--- year bands in the corresponding or nearest grid cell.
+-- Summary: Assigns a construction period using optional building-level synthetic
+-- probabilities, then census grid/nearest/state fallbacks for unmatched buildings.
+-- The Python entrypoint prepares an empty prediction table in default census mode.
 --
 -- Reproducibility note: We do not use PostgreSQL's session-level random()
 -- here because the same random stream can be consumed in different row orders.
 -- Instead, each building gets a deterministic pseudo-random value derived from
 -- its stable objectid and the configured seed.
+-- Step 0: Prefer imported building-level age probabilities when enabled.
+-- The same objectid/seed hash and weighted sampler are used by every source.
+UPDATE temp_buildings b
+SET construction_year = {output_schema}.assign_weighted_year(
+    p.p_age_pre1919, p.p_age_1919_1948, p.p_age_1949_1978, p.p_age_1979_1990,
+    p.p_age_1991_2000, p.p_age_2001_2010, p.p_age_2011_2019, p.p_age_2020_plus,
+    (
+        get_byte(decode(md5(format('%s:%s', '{random_seed}', b.objectid)), 'hex'), 0)::bigint * 16777216 +
+        get_byte(decode(md5(format('%s:%s', '{random_seed}', b.objectid)), 'hex'), 1)::bigint * 65536 +
+        get_byte(decode(md5(format('%s:%s', '{random_seed}', b.objectid)), 'hex'), 2)::bigint * 256 +
+        get_byte(decode(md5(format('%s:%s', '{random_seed}', b.objectid)), 'hex'), 3)::bigint
+    )::double precision / 4294967295.0
+)
+FROM temp_construction_year_predictions p
+WHERE p.lod2_id = b.objectid;
+
 -- Step 1: Create a table with joined buildings and grid cells
 DROP TABLE IF EXISTS temp_building_with_grid_year;
 CREATE TEMP TABLE temp_building_with_grid_year AS
@@ -17,7 +33,8 @@ FROM temp_buildings b
     JOIN temp_buildings_grid_100m g
     ON g.geom && b.centroid
         AND ST_Contains(g.geom, b.centroid)
-WHERE g.id IS NOT NULL;
+WHERE g.id IS NOT NULL
+  AND b.construction_year IS NULL;
 
 CREATE INDEX ON temp_building_with_grid_year(building_id);
 
@@ -57,7 +74,8 @@ FROM (SELECT building_id,
                        )::double precision / 4294967295.0
                    ) AS r
             FROM temp_building_with_grid_year) year_probs) sub
-WHERE b.id = sub.building_id;
+WHERE b.id = sub.building_id
+  AND b.construction_year IS NULL;
 
 
 -- Handle buildings without construction_year using nearest neighbor
@@ -188,3 +206,13 @@ BEGIN
     ) state_agg
     WHERE b.construction_year IS NULL;
 END $$;
+
+
+-- Preserve counts through step 15, which drops temp_buildings after publishing.
+DROP TABLE IF EXISTS temp_construction_year_assignment_summary;
+CREATE TEMP TABLE temp_construction_year_assignment_summary AS
+SELECT COUNT(*) FILTER (WHERE b.construction_year IS NOT NULL AND p.lod2_id IS NOT NULL) AS synthetic_count,
+       COUNT(*) FILTER (WHERE b.construction_year IS NOT NULL AND p.lod2_id IS NULL) AS census_count,
+       COUNT(*) FILTER (WHERE b.construction_year IS NULL) AS unresolved_count
+FROM temp_buildings b
+LEFT JOIN temp_construction_year_predictions p ON p.lod2_id = b.objectid;

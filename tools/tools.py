@@ -255,8 +255,8 @@ if __name__ == "__main__":
     if failed_ags:
         log.warning(f"The following AGS failed: {', '.join(failed_ags)}")
 
-    # Report buildings that received a state-level construction year because the census grid
-    # holds no construction year data anywhere in their AGS
+    # Report census-grid coverage gaps. These buildings may use synthetic predictions
+    # or census fallback; this statistic does not identify their assignment source.
     try:
         with infdb.connect() as db:
             coverage = db.get_pandas(
@@ -274,8 +274,8 @@ if __name__ == "__main__":
             )
         total, fallback = int(coverage["total"][0]), int(coverage["fallback"][0])
         share = fallback / total if total else 0
-        log.info(f"Construction year state-level fallback: {fallback}/{total} buildings ({share:.2%})")
+        log.info(f"Census construction-period grid gaps: {fallback}/{total} buildings ({share:.2%})")
         if share > 0.10:
-            log.error(f"Construction year state-level fallback exceeds 10%: {share:.2%}")
+            log.warning(f"Census construction-period grid gaps exceed 10%: {share:.2%}; see assignment source counts")
     except Exception as exc:
-        log.warning(f"Could not determine construction year fallback share: {exc}")
+        log.warning(f"Could not determine census construction-period grid coverage: {exc}")
