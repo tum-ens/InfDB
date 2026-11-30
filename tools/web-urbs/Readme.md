@@ -17,10 +17,12 @@ Edit `configs/config-web-urbs.yml` to adjust:
 
 ## Usage
 
-Run via Docker Compose (requires `AGS` set in `.env` or passed via environment):
+Run via `tools.py` or Docker Compose (requires `AGS` set in `.env` or passed via environment):
 
 ```bash
-AGS=09184120 docker compose -f tools/compose.yml --profile web-urbs up web-urbs
+uv run python3 tools/tools.py -t web-urbs -a 09184120
+# Or directly via Docker Compose (passing the root .env file):
+AGS=09184120 docker compose --env-file .env -f tools/compose.yml --profile web-urbs up web-urbs
 ```
 
 ## License

@@ -244,6 +244,17 @@ class ConstructionPeriodSQLTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No imported synthetic predictions"):
             construction.prepare_predictions(self.database, "synthetic", self.schema, "09185149")
 
+    def test_assign_weighted_year_returns_null_when_all_weights_are_null(self) -> None:
+        with self.database.cursor() as cursor:
+            cursor.execute(
+                sql.SQL("SELECT {}.assign_weighted_year(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 0.5)").format(
+                    self.identifier
+                )
+            )
+            row = cursor.fetchone()
+            assert row is not None
+            self.assertIsNone(row[0])
+
 
 if __name__ == "__main__":
     unittest.main()

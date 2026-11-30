@@ -314,15 +314,24 @@ if __name__ == "__main__":
     # Parse before constructing InfDB so an optional port override is used by
     # both this process and the child Docker Compose workload.
     args = parse_arguments()
+    benchmark_host = os.getenv("INFDB_BENCHMARK_DB_HOST")
+    if benchmark_host:
+        os.environ["SERVICES_POSTGRES_HOST"] = benchmark_host
     if args.db_port is not None:
         os.environ["INFDB_BENCHMARK_DB_PORT"] = str(args.db_port)
         os.environ["SERVICES_POSTGRES_EXPOSED_PORT"] = str(args.db_port)
+    elif os.getenv("INFDB_BENCHMARK_DB_PORT"):
+        os.environ["SERVICES_POSTGRES_EXPOSED_PORT"] = os.environ["INFDB_BENCHMARK_DB_PORT"]
     if args.db_name is not None:
         os.environ["INFDB_BENCHMARK_DB_NAME"] = args.db_name
         os.environ["SERVICES_POSTGRES_DB"] = args.db_name
+    elif os.getenv("INFDB_BENCHMARK_DB_NAME"):
+        os.environ["SERVICES_POSTGRES_DB"] = os.environ["INFDB_BENCHMARK_DB_NAME"]
     if args.db_user is not None:
         os.environ["INFDB_BENCHMARK_DB_USER"] = args.db_user
         os.environ["SERVICES_POSTGRES_USER"] = args.db_user
+    elif os.getenv("INFDB_BENCHMARK_DB_USER"):
+        os.environ["SERVICES_POSTGRES_USER"] = os.environ["INFDB_BENCHMARK_DB_USER"]
     benchmark_password = os.getenv("INFDB_BENCHMARK_DB_PASSWORD")
     if benchmark_password:
         os.environ["SERVICES_POSTGRES_PASSWORD"] = benchmark_password

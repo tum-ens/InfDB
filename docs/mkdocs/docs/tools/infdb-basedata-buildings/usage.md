@@ -25,7 +25,8 @@ infdb-basedata-buildings:
     data:
         input_schema: opendata  # (1)
         output_schema: basedata # (2)
-        census_building_type_resolution: 1km #1km, 100m # (3)
+        census_building_type_resolution_label: 1km  # 1km, 100m # (3)
+        census_building_type_resolution_meters: 1000  # 1000, 100
         random_seed: 0.98   # (4)
 ```
 

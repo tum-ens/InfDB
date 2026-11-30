@@ -378,7 +378,7 @@ BEGIN
                     total := vor1919 + a1919bis1948 + a1949bis1978 + a1979bis1990
                            + a1991bis2000 + a2001bis2010 + a2011bis2019 + a2020undspaeter;
 
-                    IF total <= 0 THEN
+                    IF total IS NULL OR total <= 0 THEN
                         RETURN NULL;
                     END IF;
 

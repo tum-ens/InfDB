@@ -16,7 +16,7 @@ services:
         env_file:
             - ../../.env
         environment:
-            - AGS=${AGS:-}
+            - AGS
             # uv keeps the venv outside the bind-mounted tool directory, so parallel runs never share it (#180)
             - UV_PROJECT_ENVIRONMENT=/opt/venv
             # a run rebuilds the venv from the shared package cache instead of downloading again

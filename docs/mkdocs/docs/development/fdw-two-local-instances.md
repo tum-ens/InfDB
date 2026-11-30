@@ -51,14 +51,14 @@ pg_dump \
   -U infdb_fdw -d infdb_central \
   --format=custom \
   --schema=basedata \
-  --file=/tmp/infdb-central-basedata.dump
+  --file=./infdb-central-basedata.dump
 
 pg_restore \
   -h localhost -p 54328 \
   -U infdb_user -d infdb \
   --no-owner \
   --clean --if-exists \
-  /tmp/infdb-central-basedata.dump
+  ./infdb-central-basedata.dump
 ```
 
 The dump command prompts for the remote password and the restore command

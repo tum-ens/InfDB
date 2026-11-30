@@ -47,9 +47,9 @@ bash infdb.sh remove PROFILE_NAME
 ```
 PROFILE_NAME can be one of the following, depending on your setup:
 
-- `db` (database)
-- `opendata` (downloaded import data)
-- `*` (both database and import data)
+- `db` (database container and database volume)
+- `import` (importer container; the shared external `infdb-import-data` cache volume is preserved)
+- `*` (all services and database volumes)
 
 !!! danger "Data Loss"
     This command will permanently remove all data stored in the database volumes.

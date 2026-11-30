@@ -63,15 +63,16 @@ AGS can be found on the website of the [Statistisches Bundesamt](https://www.sta
 If you want to or create or integrate your own software or scripts into the InfDB ecosystem, you can use the template for a devContainer provided by the InfDB. A more detailed description can be found under Tools -> [Tools Template](dev-container/index.md).
 
 ## Python Package
-Moreover, there is a python package `infdb` that can be used to interact with the InfDB database and services. It provides functionalities for database connections, logging, configuration management, and utility functions. You can find more information about the package in the [API -> pyinfdb](../api/pyinfdb/index.md).
+Moreover, there is a python package `pyinfdb` that can be used to interact with the InfDB database and services. It provides functionalities for database connections, logging, configuration management, and utility functions. You can find more information about the package in the [API -> pyinfdb](../api/pyinfdb/index.md).
 
 
 ## Currently Integrated Tools
 
-- **[Synthetic building import](synthetic-building-import.md)**: Download Zenodo probabilities and import them for selected municipalities.
 The following tools are currently integrated with InfDB:
 
 - **[InfDB-basedata-buildings](infdb-basedata-buildings/index.md)**: Containerized pipeline to generate fundamental building data
 - **[InfDB-basedata-ways](infdb-basedata-ways/index.md)**: Containerized pipeline to generate fundamental way data
+- **[Synthetic building import](synthetic-building-import.md)**: Download Zenodo probabilities and import them for selected municipalities
+- **web-urbs** (`tools/web-urbs`): Export aggregated hourly heat-demand JSON inputs for web-urbs
 - **[pylovo-generation](https://github.com/tum-ens/pylovo)**: Python tool for generating synthetic low-voltage distribution grids
 - **[EnTiSe](https://github.com/tum-ens/EnTiSe)**: Python tool for energy time series generation and management

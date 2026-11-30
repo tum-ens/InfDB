@@ -13,24 +13,18 @@ ro-heat:
         path: "ro-heat.log"
         level: "INFO" # ERROR, WARNING, INFO, DEBUG
     hosts:
-        infdb:
+        postgres:
             user: None
             password: None
             db: None
             host: None
             exposed_port: None
             epsg: None # 3035 (Europe)
-        timescaledb:
-            user: None
-            password: None
-            db: None
-            host: None
-            exposed_port: None
     data:
-        input_schema: opendata
+        input_schema: basedata
         output_schema: ro_heat
 ```
-**Hint:** In case you move the infdb-import source folder outside of the folder tools in repo or want to change the location where the downloaded data is stored, the paths to data and to configs folder need to be defined in [.env](.env)
+**Hint:** In case you move the infdb-import source folder outside of the folder tools in repo or want to change the location where the downloaded data is stored, the paths to data and to configs folder need to be defined in [`.env`](../../.env.template):
 ```bash
     CONFIG_INFDB_PATH=../infdb/configs  # Change if you moved the "configs" folder
 ```

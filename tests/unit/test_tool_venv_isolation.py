@@ -110,6 +110,20 @@ class ToolVenvIsolationTest(unittest.TestCase):
                 self.assertNotIn(compose.parent.resolve(), [host, *host.parents], "cache inside the tool directory")
                 self.assertTrue(is_git_ignored(host), f"{host} is not git-ignored")
 
+    def test_tool_compose_files_support_standalone_profile_parsing(self):
+        web_urbs = yaml.safe_load((TOOLS / "web-urbs" / "compose.yml").read_text())["services"]["web-urbs"]
+        self.assertIn("AGS", web_urbs["environment"])
+        self.assertNotIn("AGS=${AGS:-}", web_urbs["environment"])
+        ro_heat = yaml.safe_load((TOOLS / "ro-heat" / "compose.yml").read_text())["services"]["ro-heat"]
+        self.assertIn("../../.env", ro_heat.get("env_file", []))
+        for compose in tool_compose_files():
+            text = compose.read_text()
+            self.assertNotIn(
+                "SERVICES_POSTGRES_HOST:?",
+                text,
+                f"{compose.relative_to(ROOT)} uses a hard :? interpolation error that breaks --profile runs",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
