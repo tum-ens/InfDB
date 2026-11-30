@@ -9,6 +9,7 @@ import os
 from typing import Any, Dict, List, Tuple
 
 from pyinfdb import InfDB
+from pyinfdb.redaction import redact
 
 # Try to import the specific psycopg2 FDW exception class so we can handle
 # the case where the remote schema is not present. If psycopg2 isn't
@@ -91,6 +92,14 @@ def _set_server_option(db: Any, server_name: str, name: str, value: str) -> None
     )
 
 
+def _execute_sensitive(db: Any, query: str) -> Any:
+    """Execute a credential-bearing SQL statement without logging raw SQL at DEBUG."""
+    try:
+        return db.execute_query(query, log_query=False)
+    except TypeError:
+        return db.execute_query(query)
+
+
 def _set_mapping_option(db: Any, server_name: str, name: str, value: str) -> None:
     """Add or replace one current-user mapping option."""
     rows = db.execute_query(
@@ -106,10 +115,14 @@ def _set_mapping_option(db: Any, server_name: str, name: str, value: str) -> Non
         raise RuntimeError(f"User mapping for CURRENT_USER on {server_name!r} was not created.")
     options = rows[0][0] or []
     operation = "SET" if _option_value(options, name) is not None else "ADD"
-    db.execute_query(
+    statement = (
         f"ALTER USER MAPPING FOR CURRENT_USER SERVER {_quote_identifier(server_name)} "
         f"OPTIONS ({operation} {_quote_identifier(name)} {_quote_literal(value)});"
     )
+    if name.lower() == "password":
+        _execute_sensitive(db, statement)
+    else:
+        db.execute_query(statement)
 
 
 def _schema_is_ready(db: Any, local_schema: str, server_name: str) -> bool:
@@ -137,29 +150,55 @@ def _schema_is_ready(db: Any, local_schema: str, server_name: str) -> bool:
 
 
 def _validate_required_tables(db: Any, schema_mappings: List[Tuple[str, str]]) -> None:
-    """Fail deployment when required imported relations are absent."""
+    """Fail deployment when required imported relations are absent or unreadable remotely."""
     for foreign_schema, local_schema in schema_mappings:
         required = DEFAULT_REQUIRED_TABLES.get(foreign_schema, ())
-        if not required:
-            continue
         missing = []
-        for relation in required:
+        probe_relations: List[str] = []
+        if required:
+            for relation in required:
+                rows = db.execute_query(
+                    """
+                    SELECT 1
+                    FROM pg_class c
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    JOIN pg_foreign_table ft ON ft.ftrelid = c.oid
+                    WHERE n.nspname = %s AND c.relname = %s;
+                    """,
+                    (local_schema, relation),
+                )
+                if not rows:
+                    missing.append(relation)
+                else:
+                    probe_relations.append(relation)
+            if missing:
+                raise RuntimeError(
+                    f"FDW schema {local_schema!r} is missing required foreign tables: " + ", ".join(sorted(missing))
+                )
+        else:
             rows = db.execute_query(
                 """
-                SELECT 1
+                SELECT c.relname
                 FROM pg_class c
                 JOIN pg_namespace n ON n.oid = c.relnamespace
                 JOIN pg_foreign_table ft ON ft.ftrelid = c.oid
-                WHERE n.nspname = %s AND c.relname = %s;
+                WHERE n.nspname = %s
+                ORDER BY c.relname
+                LIMIT 1;
                 """,
-                (local_schema, relation),
+                (local_schema,),
             )
-            if not rows:
-                missing.append(relation)
-        if missing:
-            raise RuntimeError(
-                f"FDW schema {local_schema!r} is missing required foreign tables: " + ", ".join(sorted(missing))
-            )
+            if rows:
+                probe_relations.append(str(rows[0][0]))
+
+        for relation in probe_relations:
+            try:
+                db.execute_query(f"SELECT 1 FROM {_quote_identifier(local_schema)}.{_quote_identifier(relation)} LIMIT 0;")
+            except Exception as probe_err:
+                raise RuntimeError(
+                    f"FDW foreign table {local_schema}.{relation} is not readable from the remote server "
+                    "(check remote connectivity, credentials, and schema privileges)"
+                ) from probe_err
 
 
 def _get_fdw_schema_mappings(fdw_config: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -307,7 +346,7 @@ def setup_fdw(infdb: InfDB) -> None:
                     password {_quote_literal(central_password)}
                 );
                 """
-                db.execute_query(create_mapping_sql)
+                _execute_sensitive(db, create_mapping_sql)
             _set_mapping_option(db, server_name, "user", str(central_user))
             _set_mapping_option(db, server_name, "password", str(central_password))
 
@@ -359,7 +398,7 @@ def setup_fdw(infdb: InfDB) -> None:
             log.info("Example: SELECT * FROM opendata_fdw.buildings;")
 
         except Exception as e:
-            log.error(f"FDW setup failed: {str(e)}")
+            log.error(f"FDW setup failed: {redact(str(e), [str(central_password)])}")
             # Do not destroy production schemas, mappings, or servers on failure.
             log.error("FDW setup failed; existing production objects were left intact.")
             raise

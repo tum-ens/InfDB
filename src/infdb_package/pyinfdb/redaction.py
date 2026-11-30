@@ -7,10 +7,15 @@ from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Union
 MASK = "***"
 SECRET_KEYS = ("password", "access_token", "token")
 
-# user:password@ in connection URIs and password=... in libpq key/value strings.
+# user:password@ in connection URIs, password=... in libpq key/value strings,
+# and PostgreSQL SQL password literals such as USER MAPPING OPTIONS (password '...') or ALTER ROLE ... PASSWORD '...'.
 # The secret stops at "/", so host:port/path@... in plain URLs stays readable; URI passwords are percent-encoded.
 _URI_USERINFO = re.compile(r"(?P<scheme>[a-z][a-z0-9+.-]*://)(?P<user>[^:/@\s]*):(?P<secret>[^/@\s]*)@", re.IGNORECASE)
 _KEY_VALUE = re.compile(r"\b(?P<key>password|PGPASSWORD)=(?P<secret>\S+)", re.IGNORECASE)
+_SQL_PASSWORD_LITERAL = re.compile(
+    r"""(?P<prefix>(?:\b(?:ADD|SET)\s+)?(?:"password"|\bpassword)\s+)'(?:''|[^'])*'""",
+    re.IGNORECASE,
+)
 
 
 def mask_db_params(params: Mapping[str, Any]) -> Dict[str, Any]:
@@ -32,4 +37,5 @@ def redact(text: object, secrets: Optional[Iterable[Optional[str]]] = None) -> s
     for secret in sorted({s for s in secrets or () if s}, key=len, reverse=True):
         result = result.replace(secret, MASK)
     result = _URI_USERINFO.sub(lambda m: f"{m['scheme']}{m['user']}:{MASK}@", result)
-    return _KEY_VALUE.sub(lambda m: f"{m['key']}={MASK}", result)
+    result = _KEY_VALUE.sub(lambda m: f"{m['key']}={MASK}", result)
+    return _SQL_PASSWORD_LITERAL.sub(lambda m: f"{m['prefix']}'{MASK}'", result)
