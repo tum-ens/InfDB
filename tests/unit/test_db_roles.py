@@ -308,6 +308,122 @@ class RolesInContainerTest(unittest.TestCase):
             query(self.admin, f"SELECT rolcanlogin FROM pg_roles WHERE rolname = '{self.fdw}'"), [(False,)]
         )
 
+    def test_restricted_roles_disable_outdb_rasters_and_gdal_drivers(self):
+        result = self.init_roles()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for role_name in (self.fdw, self.tool):
+            rows = query(self.admin, f"SELECT rolconfig FROM pg_roles WHERE rolname = '{role_name}'")
+            config = rows[0][0] or []
+            self.assertIn("postgis.enable_outdb_rasters=off", config)
+            self.assertIn("postgis.gdal_enabled_drivers=DISABLE_ALL", config)
+
+    def test_legacy_public_create_and_reused_fdw_writes_are_refused(self):
+        # Simulate an upgraded legacy cluster where PUBLIC still holds CREATE on public.
+        execute(self.admin, "GRANT CREATE ON SCHEMA public TO PUBLIC")
+        legacy = self.init_roles()
+        self.assertNotEqual(legacy.returncode, 0)
+        self.assertIn("REVOKE CREATE ON SCHEMA", legacy.stderr)
+        execute(self.admin, "REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+
+        # Simulate a reused FDW role that retained legacy write privileges on opendata.buildings.
+        execute(self.admin, f'CREATE ROLE "{self.fdw}" NOLOGIN')
+        execute(self.admin, f'GRANT INSERT ON opendata.buildings TO "{self.fdw}"')
+        reused = self.init_roles()
+        self.assertNotEqual(reused.returncode, 0)
+        self.assertIn("retains write privileges", reused.stderr)
+
+    def test_fdw_setup_is_atomic_enforces_read_only_and_quotes_utf8_literals(self):
+        spec = importlib.util.spec_from_file_location(
+            "infdb_fdw_setup_r3", ROOT / "services" / "infdb-import" / "src" / "infdb_fdw_setup.py"
+        )
+        assert spec is not None and spec.loader is not None
+        fdw_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fdw_mod)
+
+        # Connection-aware UTF-8 & backslash quoting and whitespace preservation.
+        tricky = "  a\\b'ü€  "
+        self.assertEqual(fdw_mod._quote_literal(tricky, self.admin), "'  a\\b''ü€  '")
+        os.environ["INFDB_FDW_CENTRAL_PASSWORD"] = tricky
+        try:
+            self.assertEqual(
+                fdw_mod._fdw_setting("None", "INFDB_FDW_CENTRAL_PASSWORD", strip_whitespace=False),
+                tricky,
+            )
+        finally:
+            os.environ.pop("INFDB_FDW_CENTRAL_PASSWORD", None)
+
+        # Build a minimal InfDB-like adapter around self.admin to test real setup_fdw() end-to-end.
+        admin_dsn = parse_dsn(DSN)
+        admin_user = admin_dsn["user"]
+        admin_pw = admin_dsn.get("password", "")
+
+        class _Client:
+            def __init__(self, conn):
+                self.conn = conn
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute_query(self, sql_text, params=None, *, log_query=True):
+                with self.conn.cursor() as cur:
+                    cur.execute(sql_text, params)
+                    return [] if cur.description is None else cur.fetchall()
+
+        class _InfDB:
+            def __init__(self, cfg, conn):
+                self._cfg = cfg
+                self._conn = conn
+
+            def get_logger(self):
+                import logging
+
+                return logging.getLogger("fdw-r3-test")
+
+            def get_toolname(self):
+                return "infdb-import"
+
+            def get_config_value(self, keys):
+                return self._cfg
+
+            def connect(self):
+                return _Client(self._conn)
+
+        good_cfg = {
+            "server_name": "r3_test_srv",
+            "read_only": True,
+            "central_db": {
+                "host": "127.0.0.1",
+                "port": "5432",
+                "db": self.dbname,
+                "user": admin_user,
+                "password": admin_pw,
+            },
+            "schemas": [{"foreign_schema": "basedata", "local_schema": "basedata_r3_fdw"}],
+        }
+        fdw_mod.setup_fdw(_InfDB(good_cfg, self.admin))
+
+        # read_only=True must block INSERT even though the remote mapping uses the writable admin user.
+        with self.assertRaises(psycopg2.Error):
+            execute(self.admin, "INSERT INTO basedata_r3_fdw.buildings VALUES (999)")
+
+        # Empty unmapped schema is rejected by default.
+        execute(self.admin, "CREATE SCHEMA empty_fdw_test")
+        with self.assertRaisesRegex(RuntimeError, "imported zero foreign tables"):
+            fdw_mod._validate_required_tables(_Client(self.admin), [("empty_remote", "empty_fdw_test")])
+
+        # A failed retarget (e.g. pointing to a non-existent remote DB) rolls back atomically
+        # so the prior working FDW server and foreign tables stay usable.
+        bad_cfg = {
+            **good_cfg,
+            "central_db": {**good_cfg["central_db"], "db": "nonexistent_db_r3"},
+        }
+        with self.assertRaisesRegex(RuntimeError, "FDW setup failed"):
+            fdw_mod.setup_fdw(_InfDB(bad_cfg, self.admin))
+        self.assertEqual(query(self.admin, "SELECT id FROM basedata_r3_fdw.buildings"), [(7,)])
+
 
 if __name__ == "__main__":
     unittest.main()

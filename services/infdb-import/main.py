@@ -133,11 +133,15 @@ def _run_import(infdb: InfDB, log) -> list[str]:
             "FDW relations remain available in configured FDW schemas for provider resolution."
         )
 
-    log.info("Terminating other connections to avoid deadlocks during table replacement...")
+    log.info(
+        "Terminating other client connections to the current database to avoid deadlocks during table replacement..."
+    )
     with infdb.connect() as db:
         db.execute_query("""SELECT pg_terminate_backend(pid)
                             FROM pg_stat_activity
-                            WHERE pid <> pg_backend_pid() ;""")
+                            WHERE datname = current_database()
+                              AND backend_type = 'client backend'
+                              AND pid <> pg_backend_pid() ;""")
 
     # "opendata" is not dropped up front: loaders replace their own tables, so a
     # failed download or loader keeps the previous data. "tmp_bld" is obsolete.

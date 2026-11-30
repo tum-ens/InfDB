@@ -13,6 +13,11 @@ COPY 3dcitydb-5.1.4 /tmp/3dcitydb
 COPY 020_init-3dcitydb.sh /docker-entrypoint-initdb.d/020_init-3dcitydb.sh
 COPY infdb-entrypoint.sh /usr/local/bin/infdb-entrypoint.sh
 RUN chmod +x /docker-entrypoint-initdb.d/020_init-3dcitydb.sh /usr/local/bin/infdb-entrypoint.sh
+# Pre-create public.changelog before optional role setup so tool_user grants and
+# selective pg_restore work on fresh volumes without manual reruns.
+COPY 025_init-changelog.sh /docker-entrypoint-initdb.d/025_init-changelog.sh
+COPY sql/changelog.sql /docker-entrypoint-initdb.d/sql/changelog.sql
+RUN chmod +x /docker-entrypoint-initdb.d/025_init-changelog.sh
 # Optional FDW and tool logins, only with SERVICES_POSTGRES_ROLES_ENABLED=true (#166).
 # roles.sql sits in a subfolder, so the entrypoint does not run it on its own.
 COPY 030_init-roles.sh /docker-entrypoint-initdb.d/030_init-roles.sh

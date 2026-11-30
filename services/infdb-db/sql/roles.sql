@@ -5,7 +5,7 @@
 --   tool login: reads opendata and citydb/citydb_pkg (when present), creates its own
 --               output schemas, reads and writes SERVICES_POSTGRES_TOOL_SCHEMAS, and
 --               logs to public.changelog
--- Repeatable: rerun after changing .env or after the first import creates public.changelog.
+-- Repeatable: rerun after changing .env or upgrading an existing database.
 \set QUIET on
 \set fdw_user ''
 \set fdw_password ''
@@ -21,6 +21,11 @@
 \getenv tool_schemas SERVICES_POSTGRES_TOOL_SCHEMAS
 
 BEGIN;
+-- Suppress statement and error-statement logging in this transaction so passwords
+-- passed via set_config / ALTER ROLE never appear in PostgreSQL server logs.
+SET LOCAL log_statement = 'none';
+SET LOCAL log_min_error_statement = 'panic';
+
 -- psql does not substitute variables inside DO bodies; pass them as transaction-local settings.
 SELECT set_config('infdb.fdw_user', :'fdw_user', true),
        set_config('infdb.fdw_password', :'fdw_password', true),
@@ -40,12 +45,31 @@ DECLARE
     protected_schema text;
     schema_owner text;
     changelog_seq text;
+    writable_rel text;
+    tool_schema_list text[] := ARRAY[]::text[];
+    raw_tool_schema text;
 BEGIN
     PERFORM pg_advisory_xact_lock(99999166);
 
     IF fdw_user <> '' AND fdw_user = tool_user THEN
         RAISE EXCEPTION 'FDW and tool login must be different roles';
     END IF;
+
+    -- Parse and validate configured tool schemas up front so FDW schema creation knows
+    -- which schemas are shared with tool_user.
+    FOREACH raw_tool_schema IN ARRAY string_to_array(current_setting('infdb.tool_schemas'), ',') LOOP
+        raw_tool_schema := btrim(raw_tool_schema, E' \t\r\n');
+        CONTINUE WHEN raw_tool_schema = '';
+        tool_schema_list := array_append(tool_schema_list, raw_tool_schema);
+    END LOOP;
+
+    -- Ensure pgRouting is installed when available on this server so non-superuser tool_user
+    -- can run basedata-buildings without requiring CREATE EXTENSION privileges.
+    BEGIN
+        CREATE EXTENSION IF NOT EXISTS pgrouting CASCADE;
+    EXCEPTION WHEN undefined_file OR feature_not_supported THEN
+        NULL;
+    END;
 
     FOR login_name, login_password IN
         VALUES (fdw_user, current_setting('infdb.fdw_password')),
@@ -70,6 +94,10 @@ BEGIN
             RAISE EXCEPTION 'Existing role % is a member of other roles and is left unchanged', login_name;
         END IF;
         EXECUTE format('ALTER ROLE %I LOGIN PASSWORD %L', login_name, login_password);
+        -- Disable server-side out-of-DB raster and GDAL driver access for restricted logins
+        -- so table ACLs cannot be bypassed via PostGIS raster file functions.
+        EXECUTE format('ALTER ROLE %I SET postgis.enable_outdb_rasters = off', login_name);
+        EXECUTE format('ALTER ROLE %I SET postgis.gdal_enabled_drivers = %L', login_name, 'DISABLE_ALL');
         EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), login_name);
     END LOOP;
 
@@ -77,15 +105,18 @@ BEGIN
 
     IF fdw_user <> '' THEN
         EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), fdw_user);
+        EXECUTE format('REVOKE CREATE ON SCHEMA opendata FROM %I', fdw_user);
         EXECUTE format('GRANT USAGE ON SCHEMA opendata TO %I', fdw_user);
         EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA opendata TO %I', fdw_user);
         EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA opendata GRANT SELECT ON TABLES TO %I', fdw_user);
         IF to_regnamespace('citydb') IS NOT NULL THEN
+            EXECUTE format('REVOKE CREATE ON SCHEMA citydb FROM %I', fdw_user);
             EXECUTE format('GRANT USAGE ON SCHEMA citydb TO %I', fdw_user);
             EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA citydb TO %I', fdw_user);
             EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA citydb GRANT SELECT ON TABLES TO %I', fdw_user);
         END IF;
         IF to_regnamespace('citydb_pkg') IS NOT NULL THEN
+            EXECUTE format('REVOKE CREATE ON SCHEMA citydb_pkg FROM %I', fdw_user);
             EXECUTE format('GRANT USAGE ON SCHEMA citydb_pkg TO %I', fdw_user);
             EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA citydb_pkg TO %I', fdw_user);
         END IF;
@@ -99,7 +130,12 @@ BEGIN
                OR schema_name LIKE 'pg\_%' THEN
                 RAISE EXCEPTION 'Schema % cannot be an FDW schema', schema_name;
             END IF;
-            EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', schema_name);
+            IF tool_user <> '' AND schema_name = ANY(tool_schema_list) THEN
+                EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION %I', schema_name, tool_user);
+            ELSE
+                EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', schema_name);
+            END IF;
+            EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', schema_name, fdw_user);
             EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', schema_name, fdw_user);
             EXECUTE format('GRANT SELECT ON ALL TABLES IN SCHEMA %I TO %I', schema_name, fdw_user);
             EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I GRANT SELECT ON TABLES TO %I',
@@ -109,6 +145,40 @@ BEGIN
                                tool_user, schema_name, fdw_user);
             END IF;
         END LOOP;
+
+        -- Verify FDW login has no effective CREATE on protected/read-only schemas and no write
+        -- privileges on tables in schemas exposed to it (catches legacy PUBLIC or reused-role grants).
+        FOREACH protected_schema IN ARRAY ARRAY['public', 'opendata', 'citydb', 'citydb_pkg', current_user, 'postgres', fdw_user] LOOP
+            CONTINUE WHEN protected_schema = '' OR to_regnamespace(format('%I', protected_schema)) IS NULL;
+            IF has_schema_privilege(fdw_user, protected_schema, 'CREATE') THEN
+                RAISE EXCEPTION
+                    'FDW login % still has effective CREATE privilege on schema % (check PUBLIC or legacy grants, e.g. REVOKE CREATE ON SCHEMA %I FROM PUBLIC)',
+                    fdw_user, protected_schema, protected_schema;
+            END IF;
+        END LOOP;
+        SELECT format('%I.%I', n.nspname, c.relname) INTO writable_rel
+        FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r', 'p', 'f', 'v', 'm')
+          AND (
+              n.nspname IN ('opendata', 'citydb', 'citydb_pkg')
+              OR n.nspname = ANY(
+                  SELECT btrim(s, E' \t\r\n')
+                  FROM unnest(string_to_array(current_setting('infdb.fdw_schemas'), ',')) AS s
+                  WHERE btrim(s, E' \t\r\n') <> ''
+              )
+          )
+          AND (
+              has_table_privilege(fdw_user, c.oid, 'INSERT')
+              OR has_table_privilege(fdw_user, c.oid, 'UPDATE')
+              OR has_table_privilege(fdw_user, c.oid, 'DELETE')
+              OR has_table_privilege(fdw_user, c.oid, 'TRUNCATE')
+          )
+        LIMIT 1;
+        IF writable_rel IS NOT NULL THEN
+            RAISE EXCEPTION 'FDW login % retains write privileges on relation %; revoke legacy write grants first',
+                fdw_user, writable_rel;
+        END IF;
     END IF;
 
     IF tool_user <> '' THEN
@@ -131,6 +201,22 @@ BEGIN
                 RAISE EXCEPTION 'Protected schema % is owned by untrusted role %', protected_schema, schema_owner;
             END IF;
             EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', protected_schema, tool_user);
+            IF has_schema_privilege(tool_user, protected_schema, 'CREATE') THEN
+                RAISE EXCEPTION
+                    'Tool login % still has effective CREATE privilege on protected schema % (revoke PUBLIC CREATE first)',
+                    tool_user, protected_schema;
+            END IF;
+        END LOOP;
+        -- Also verify tool_user cannot create shadowing objects in public, opendata, citydb, or citydb_pkg
+        -- (catches upgraded clusters that retained legacy PUBLIC CREATE grants).
+        FOREACH protected_schema IN ARRAY ARRAY['public', 'opendata', 'citydb', 'citydb_pkg'] LOOP
+            CONTINUE WHEN to_regnamespace(format('%I', protected_schema)) IS NULL;
+            EXECUTE format('REVOKE CREATE ON SCHEMA %I FROM %I', protected_schema, tool_user);
+            IF has_schema_privilege(tool_user, protected_schema, 'CREATE') THEN
+                RAISE EXCEPTION
+                    'Tool login % still has effective CREATE privilege on schema % (run REVOKE CREATE ON SCHEMA %I FROM PUBLIC first)',
+                    tool_user, protected_schema, protected_schema;
+            END IF;
         END LOOP;
         -- Tools run CREATE SCHEMA IF NOT EXISTS for their outputs and own what they create.
         EXECUTE format('GRANT CREATE ON DATABASE %I TO %I', current_database(), tool_user);
@@ -147,16 +233,14 @@ BEGIN
             EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA citydb_pkg TO %I', tool_user);
         END IF;
 
-        FOREACH schema_name IN ARRAY string_to_array(current_setting('infdb.tool_schemas'), ',') LOOP
-            schema_name := btrim(schema_name, E' \t\r\n');
-            CONTINUE WHEN schema_name = '';
+        FOREACH schema_name IN ARRAY tool_schema_list LOOP
             IF strpos(schema_name, '"') > 0
                OR schema_name IN ('opendata', 'public', 'citydb', 'citydb_pkg', 'information_schema', current_user, 'postgres')
                OR (fdw_user <> '' AND schema_name = fdw_user)
                OR schema_name LIKE 'pg\_%' THEN
                 RAISE EXCEPTION 'Schema % cannot be a tool schema', schema_name;
             END IF;
-            EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', schema_name);
+            EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I AUTHORIZATION %I', schema_name, tool_user);
             EXECUTE format('GRANT USAGE, CREATE ON SCHEMA %I TO %I', schema_name, tool_user);
             EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES '
                            'ON ALL TABLES IN SCHEMA %I TO %I', schema_name, tool_user);
@@ -167,13 +251,43 @@ BEGIN
                            schema_name, tool_user);
         END LOOP;
 
+        -- Ensure public.changelog and fn_begin_changelog() exist so tool_user can log runs
+        -- immediately even before the first import runs.
+        IF to_regclass('public.changelog') IS NULL THEN
+            CREATE TABLE public.changelog (
+                id          BIGSERIAL PRIMARY KEY,
+                tool        TEXT,
+                modified_at TIMESTAMPTZ DEFAULT NOW(),
+                comment     TEXT,
+                modified_by TEXT,
+                ags         TEXT,
+                process_id  BIGINT
+            );
+        END IF;
+        IF to_regprocedure('public.fn_begin_changelog(text,text,text,text,bigint)') IS NULL THEN
+            CREATE FUNCTION public.fn_begin_changelog(
+                p_tool TEXT,
+                p_comment TEXT DEFAULT NULL,
+                p_modified_by TEXT DEFAULT NULL,
+                p_ags TEXT DEFAULT NULL,
+                p_process_id BIGINT DEFAULT NULL
+            )
+            RETURNS BIGINT AS $fn$
+            DECLARE
+                v_changelog_id BIGINT;
+            BEGIN
+                INSERT INTO public.changelog (tool, modified_at, comment, modified_by, ags, process_id)
+                VALUES (p_tool, NOW(), p_comment, p_modified_by, p_ags, p_process_id)
+                RETURNING id INTO v_changelog_id;
+                RETURN v_changelog_id;
+            END;
+            $fn$ LANGUAGE plpgsql;
+        END IF;
         -- Tools log their runs with public.fn_begin_changelog().
-        IF to_regclass('public.changelog') IS NOT NULL THEN
-            EXECUTE format('GRANT SELECT, INSERT, REFERENCES ON public.changelog TO %I', tool_user);
-            changelog_seq := pg_get_serial_sequence('public.changelog', 'id');
-            IF changelog_seq IS NOT NULL THEN
-                EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I', changelog_seq, tool_user);
-            END IF;
+        EXECUTE format('GRANT SELECT, INSERT, REFERENCES ON public.changelog TO %I', tool_user);
+        changelog_seq := pg_get_serial_sequence('public.changelog', 'id');
+        IF changelog_seq IS NOT NULL THEN
+            EXECUTE format('GRANT USAGE ON SEQUENCE %s TO %I', changelog_seq, tool_user);
         END IF;
     END IF;
 END
