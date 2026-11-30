@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- CI: the test job starts a disposable PostGIS container and runs the PostGIS SQL tests; with
+  `INFDB_REQUIRE_DB_TESTS=1` pytest fails instead of skipping them when `INFDB_TEST_POSTGIS_DSN` is missing.
 - `linear-heat-density`: the result column is now `linear_heat_density_residential`, since the default heat demand
   input only covers residential demand. Existing tables are migrated on initialization; `linear_heat_density` stays
   readable as a read-only generated column and in the rounded view (#138).

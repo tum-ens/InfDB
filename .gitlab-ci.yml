@@ -68,14 +68,40 @@ import-lock:
       -w /workspaces/infdb-import ghcr.io/astral-sh/uv:python3.12-trixie-slim uv lock --check
 
 ## Test job
+# The shell executor ignores `services:`, so the job starts its own PostGIS container for the SQL tests.
+# INFDB_REQUIRE_DB_TESTS=1 makes pytest fail instead of skipping them when INFDB_TEST_POSTGIS_DSN is missing.
 test:
   stage: test
   needs:
     - setup
   rules: *normal_pipeline_rules
+  timeout: 1h  # below the 2 h after which the next test job removes a leftover PostGIS container
+  variables:
+    INFDB_REQUIRE_DB_TESTS: "1"
+    POSTGIS_CONTAINER: "infdb-ci-postgis-$CI_JOB_ID"
   script:
     - source .venv/bin/activate
+    - |
+      # A job that hits its timeout skips after_script; remove PostGIS containers such jobs left (older than 2 h).
+      now=$(date +%s)
+      for id in $(docker ps -q --filter label=infdb-ci-postgis); do
+        # Another job may remove the same container in the meantime.
+        started=$(docker inspect -f '{{index .Config.Labels "infdb-ci-postgis"}}' "$id" 2>/dev/null) || continue
+        if [ $((now - started)) -gt 7200 ]; then docker rm -f "$id" >/dev/null 2>&1 || true; fi
+      done
+    - >-
+      docker run -d --rm --name "$POSTGIS_CONTAINER" --label "infdb-ci-postgis=$(date +%s)"
+      -e POSTGRES_PASSWORD=postgres -p 127.0.0.1::5432 postgis/postgis:16-3.4
+    - |
+      for attempt in $(seq 60); do
+        docker exec "$POSTGIS_CONTAINER" pg_isready -q -h 127.0.0.1 -U postgres && break
+        [ "$attempt" -lt 60 ] || { echo "PostGIS did not become ready"; exit 1; }
+        sleep 2
+      done
+    - export INFDB_TEST_POSTGIS_DSN="postgresql://postgres:postgres@$(docker port "$POSTGIS_CONTAINER" 5432/tcp | head -n 1)/postgres"
     - pytest --cov=src --cov-report=xml --cov-report=html --junitxml=junit.xml
+  after_script:
+    - docker rm -f "$POSTGIS_CONTAINER" || true
   coverage: '/(?i)total.*? (100(?:\.0+)?\%|[1-9]?\d(?:\.\d+)?\%)$/'
   artifacts:
     when: always
