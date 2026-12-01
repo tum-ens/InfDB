@@ -1,4 +1,6 @@
 import logging
+import os
+import socket
 import subprocess
 import sys
 import time
@@ -65,6 +67,9 @@ def _wait_for_internal_pg(name: str, log, tries: int = 45, delay: int = 2) -> No
     log.warning("OSM: pgosm internal Postgres not ready after %ds; proceeding anyway.", tries * delay)
 
 
+_PROXY_ENV_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy")
+
+
 def _docker_server_arch() -> str:
     """Architecture of the Docker daemon (e.g. 'amd64', 'arm64'); '' if unknown."""
     try:
@@ -76,6 +81,47 @@ def _docker_server_arch() -> str:
         ).stdout.strip()
     except (OSError, subprocess.SubprocessError):
         return ""
+
+
+def _current_container_network() -> str:
+    """Return the non-default Docker network attached to the current container, or '' if unavailable."""
+    explicit = os.getenv("INFDB_PGOSM_NETWORK", "").strip()
+    if explicit:
+        return explicit
+    hostname = socket.gethostname().strip()
+    if not hostname:
+        return ""
+    try:
+        result = subprocess.run(
+            [
+                "docker",
+                "inspect",
+                "--format",
+                "{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}",
+                hostname,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if result.returncode != 0:
+        return ""
+    for net in result.stdout.split():
+        if net not in {"bridge", "none", "host"}:
+            return net
+    return ""
+
+
+def _proxy_env_args() -> list[str]:
+    """Build ``-e KEY=VAL`` flags for proxy environment variables set in the importer process."""
+    args: list[str] = []
+    for key in _PROXY_ENV_VARS:
+        value = os.getenv(key)
+        if value:
+            args.extend(["-e", f"{key}={value}"])
+    return args
 
 
 def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
@@ -98,6 +144,14 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
             _PGOSM_PLATFORM,
         )
 
+    # Attach pgosm-flex to the same Compose network as infdb-import (when running in Docker)
+    # and forward proxy settings so Geofabrik downloads use the same outbound route.
+    container_network = _current_container_network()
+    network_args = ["--network", container_network] if container_network else []
+    proxy_args = _proxy_env_args()
+    if container_network:
+        log.info("OSM: attaching pgosm-flex container to Docker network '%s'.", container_network)
+
     # Step 1: start pgosm-flex (boots its internal Postgres, stays alive for exec).
     # POSTGRES_HOST != localhost => pgosm-flex will NOT drop/create the DB; it writes
     # into the already-running infdb database.
@@ -109,10 +163,12 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         _PGOSM_CONTAINER,
         "--platform",
         _PGOSM_PLATFORM,
+        *network_args,
         # Let the container reach a host-published database via
         # 'host.docker.internal'; ignored when POSTGRES_HOST is a real IP.
         "--add-host",
         "host.docker.internal:host-gateway",
+        *proxy_args,
         "-e",
         f"POSTGRES_HOST={p['host']}",
         "-e",
