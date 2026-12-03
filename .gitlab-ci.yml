@@ -317,6 +317,7 @@ security:
 # Blocking secret-scanner check on pushed Git history using pinned gitleaks image (no cache pollution).
 gitleaks:
   stage: lint
+  needs: []
   rules: *normal_pipeline_rules
   cache: []
   before_script: []

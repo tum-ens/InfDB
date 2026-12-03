@@ -87,16 +87,21 @@ def test_docker_compose_config_renders_cleanly_with_env_template(profile: str, t
         pytest.skip("docker compose plugin not available")
 
     profiles = _extract_infdb_profile_paths()
-    # Mirror infdb.sh generate_compose(): top-level include + shared infdb_network + root .env.
+    # Mirror infdb.sh generate_compose() inside tmp_path so relative `env_file: ../../.env` resolves cleanly.
     env_file = tmp_path / ".env"
     env_file.write_text((REPO_ROOT / ".env.template").read_text(encoding="utf-8"), encoding="utf-8")
+    includes: list[dict[str, str]] = []
+    for rel in profiles[profile]:
+        staged = tmp_path / rel
+        staged.parent.mkdir(parents=True, exist_ok=True)
+        staged.write_text((REPO_ROOT / rel).read_text(encoding="utf-8"), encoding="utf-8")
+        includes.append({"path": str(staged), "env_file": str(env_file)})
     wrapper = tmp_path / "compose.yml"
-    includes = [str(REPO_ROOT / rel) for rel in profiles[profile]]
     wrapper.write_text(
         yaml.safe_dump(
             {
                 "name": "ci-compose-matrix",
-                "include": [{"path": p, "env_file": str(env_file)} for p in includes],
+                "include": includes,
                 "networks": {"infdb_network": {"name": "infdb-ci-compose-matrix_network"}},
             },
             sort_keys=False,
@@ -117,7 +122,7 @@ def test_docker_compose_config_renders_cleanly_with_env_template(profile: str, t
             "config",
             "--quiet",
         ],
-        cwd=str(REPO_ROOT),
+        cwd=str(tmp_path),
         env=env,
         capture_output=True,
         text=True,
