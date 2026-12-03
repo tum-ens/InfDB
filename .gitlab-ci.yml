@@ -27,8 +27,11 @@ default:
     - command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
     - uv sync --locked --group test
 
-# Reusable rule snippets so nightly dispatcher and triggered README demo runs execute ONLY their target job.
+# Reusable rule snippets so weekend deep E2E, nightly dispatcher, and README demo runs execute ONLY their target job.
+# Precedence when multiple flags are set: WEEKEND_DEEP_E2E > NIGHTLY_README_DISPATCH > RUN_README_DEMO_E2E.
 .normal_pipeline_rules: &normal_pipeline_rules
+  - if: '$WEEKEND_DEEP_E2E == "1"'
+    when: never
   - if: '$NIGHTLY_README_DISPATCH == "1"'
     when: never
   - if: '$RUN_README_DEMO_E2E == "1"'
@@ -158,6 +161,8 @@ readme-install-e2e:
     when:
       - runner_system_failure
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
     - if: '$RUN_README_DEMO_E2E == "1"'
@@ -203,6 +208,8 @@ readme-demo-e2e:
     when:
       - runner_system_failure
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
     - if: '$RUN_README_DEMO_E2E == "1"'
@@ -215,6 +222,41 @@ readme-demo-e2e:
   after_script:
     - bash tests/ci/readme_demo_e2e.sh --cleanup-only || true
 
+# Weekend Deep Soak / Release-Qualification E2E suite (5 phases: restricted tool_user + roles,
+# 2-instance FDW + stage promotion, synthetic rerun, PG17->PG18 TOC restore drill, multi-AGS plausibility).
+# Triggered by a weekly GitLab Pipeline Schedule with WEEKEND_DEEP_E2E=1 (or manually on any MR/branch).
+weekend-deep-e2e:
+  stage: test
+  resource_group: infdb-docker-e2e
+  interruptible: false
+  timeout: 6h
+  variables:
+    RUNNER_SCRIPT_TIMEOUT: "5h30m"
+    RUNNER_AFTER_SCRIPT_TIMEOUT: "10m"
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+  rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: on_success
+    - if: '$NIGHTLY_README_DISPATCH == "1"'
+      when: never
+    - if: '$RUN_README_DEMO_E2E == "1"'
+      when: never
+    - when: manual
+      allow_failure: true
+  script:
+    - source .venv/bin/activate
+    - bash tests/ci/weekend_deep_e2e.sh
+  after_script:
+    - bash tests/ci/weekend_deep_e2e.sh --cleanup-only || true
+  artifacts:
+    when: always
+    paths:
+      - weekend-e2e-report.json
+    expire_in: 2 weeks
+
 # Nightly dispatcher (triggered by a daily GitLab Pipeline Schedule with NIGHTLY_README_DISPATCH=1).
 # Finds develop, main, open non-draft MRs, and recently updated draft MRs whose current commit SHA
 # has not yet passed `readme-demo-e2e`, and triggers one pipeline per untested SHA.
@@ -224,6 +266,8 @@ nightly-readme-demo-dispatch:
   interruptible: false
   before_script: []
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: on_success
     - when: never
@@ -337,6 +381,8 @@ docs-build:
   needs:
     - setup
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
     - if: '$RUN_README_DEMO_E2E == "1"'
@@ -365,6 +411,8 @@ pages:
     - security
     - gitleaks
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
     - if: '$RUN_README_DEMO_E2E == "1"'
