@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import json
 import math
@@ -139,9 +140,18 @@ def query_ags_metrics(conn: Any, ags: str) -> AgsMetrics:
         cur.execute(
             """
             SELECT
-                count(*) FILTER (WHERE floor_area IS NULL OR floor_area <= 0)::bigint
-            FROM ro_heat.buildings_refurbished_status
-            WHERE gemeindeschluessel = %s;
+                count(*) FILTER (
+                    WHERE s.floor_area IS NULL
+                       OR s.floor_area <= 0
+                       OR s.floor_area = 'NaN'::double precision
+                       OR s.floor_area = 'Infinity'::double precision
+                       OR s.floor_number IS NULL
+                       OR s.floor_number <= 0
+                )::bigint
+            FROM ro_heat.buildings_refurbished_status s
+            JOIN basedata.buildings b
+              ON b.objectid = s.building_objectid
+            WHERE b.gemeindeschluessel = %s;
             """,
             (ags,),
         )
@@ -154,21 +164,30 @@ def query_ags_metrics(conn: Any, ags: str) -> AgsMetrics:
                 count(*) FILTER (
                     WHERE d."heating:demand[kWh]" IS NULL
                        OR d."heating:demand[kWh]" < 0
+                       OR d."heating:demand[kWh]" = 'NaN'::double precision
+                       OR d."heating:demand[kWh]" = 'Infinity'::double precision
                        OR NOT (d."heating:demand[kWh]" BETWEEN 0 AND 1e15)
                 )::bigint,
                 COALESCE(
                     percentile_cont(0.5) WITHIN GROUP (
-                        ORDER BY d."heating:demand[kWh]" / NULLIF(s.floor_area, 0)
+                        ORDER BY d."heating:demand[kWh]" / NULLIF(s.floor_area * s.floor_number, 0)
                     ) FILTER (
                         WHERE d."heating:demand[kWh]" > 0
+                          AND d."heating:demand[kWh]" <> 'NaN'::double precision
+                          AND d."heating:demand[kWh]" <> 'Infinity'::double precision
                           AND s.floor_area > 0
+                          AND s.floor_area <> 'NaN'::double precision
+                          AND s.floor_area <> 'Infinity'::double precision
+                          AND s.floor_number > 0
                     ),
                     0.0
                 )::double precision
             FROM ro_heat.annual_heating_demand d
             JOIN ro_heat.buildings_refurbished_status s
-              ON s.building_id = d.building_id
-            WHERE s.gemeindeschluessel = %s;
+              ON s.building_objectid = d.building_objectid
+            JOIN basedata.buildings b
+              ON b.objectid = s.building_objectid
+            WHERE b.gemeindeschluessel = %s;
             """,
             (ags,),
         )
@@ -245,28 +264,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("ERROR: Set --dsn or INFDB_WEEKEND_DSN", file=sys.stderr)
         return 2
 
-    import psycopg2
-
     all_metrics: list[dict[str, Any]] = []
     all_errors: list[str] = []
-    with psycopg2.connect(args.dsn) as conn:
-        for ags in ags_list:
-            metrics = query_ags_metrics(conn, ags)
-            errors = evaluate_ags_metrics(metrics)
-            all_metrics.append(dataclasses.asdict(metrics))
-            all_errors.extend(errors)
-            status = "PASS" if not errors else "FAIL"
-            print(
-                f"  [{status}] AGS {metrics.ags}: buildings={metrics.building_count}, "
-                f"median_spec_heat={metrics.median_specific_heat_kwh_m2_a:.1f} kWh/(m2*a), "
-                f"lhd_segments={metrics.lhd_segment_count}, "
-                f"median_lhd={metrics.median_lhd_kwh_m_a:.1f} kWh/(m*a), "
-                f"total_heat={metrics.total_heat_demand_kwh_a:.1f} kWh/a"
-            )
+    fatal_error: str | None = None
+    try:
+        import psycopg2
 
-    if args.report_json:
-        with open(args.report_json, "w", encoding="utf-8") as handle:
-            json.dump({"metrics": all_metrics, "errors": all_errors}, handle, indent=2)
+        with contextlib.closing(psycopg2.connect(args.dsn)) as conn:
+            for ags in ags_list:
+                metrics = query_ags_metrics(conn, ags)
+                errors = evaluate_ags_metrics(metrics)
+                all_metrics.append(dataclasses.asdict(metrics))
+                all_errors.extend(errors)
+                status = "PASS" if not errors else "FAIL"
+                print(
+                    f"  [{status}] AGS {metrics.ags}: buildings={metrics.building_count}, "
+                    f"median_spec_heat={metrics.median_specific_heat_kwh_m2_a:.1f} kWh/(m2*a), "
+                    f"lhd_segments={metrics.lhd_segment_count}, "
+                    f"median_lhd={metrics.median_lhd_kwh_m_a:.1f} kWh/(m*a), "
+                    f"total_heat={metrics.total_heat_demand_kwh_a:.1f} kWh/a"
+                )
+    except Exception as exc:
+        fatal_error = f"{type(exc).__name__}: {exc}"
+        all_errors.append(f"Database query error: {fatal_error}")
+    finally:
+        if args.report_json:
+            with open(args.report_json, "w", encoding="utf-8") as handle:
+                json.dump(
+                    {"metrics": all_metrics, "errors": all_errors, "fatal_error": fatal_error},
+                    handle,
+                    indent=2,
+                )
 
     if all_errors:
         for err in all_errors:

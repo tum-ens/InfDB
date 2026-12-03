@@ -27,13 +27,14 @@ default:
     - command -v uv || curl -LsSf https://astral.sh/uv/install.sh | sh
     - uv sync --locked --group test
 
-# Reusable rule snippets so nightly dispatcher, README demo, and weekend deep E2E runs execute ONLY their target job.
+# Reusable rule snippets so weekend deep E2E, nightly dispatcher, and README demo runs execute ONLY their target job.
+# Precedence when multiple flags are set: WEEKEND_DEEP_E2E > NIGHTLY_README_DISPATCH > RUN_README_DEMO_E2E.
 .normal_pipeline_rules: &normal_pipeline_rules
+  - if: '$WEEKEND_DEEP_E2E == "1"'
+    when: never
   - if: '$NIGHTLY_README_DISPATCH == "1"'
     when: never
   - if: '$RUN_README_DEMO_E2E == "1"'
-    when: never
-  - if: '$WEEKEND_DEEP_E2E == "1"'
     when: never
   - when: on_success
 
@@ -160,11 +161,11 @@ readme-install-e2e:
     when:
       - runner_system_failure
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
     - if: '$RUN_README_DEMO_E2E == "1"'
-      when: never
-    - if: '$WEEKEND_DEEP_E2E == "1"'
       when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BRANCH == "main"'
       when: on_success
@@ -207,9 +208,9 @@ readme-demo-e2e:
     when:
       - runner_system_failure
   rules:
-    - if: '$NIGHTLY_README_DISPATCH == "1"'
-      when: never
     - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
+    - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
     - if: '$RUN_README_DEMO_E2E == "1"'
       when: on_success
@@ -237,12 +238,12 @@ weekend-deep-e2e:
     when:
       - runner_system_failure
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: on_success
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
     - if: '$RUN_README_DEMO_E2E == "1"'
       when: never
-    - if: '$WEEKEND_DEEP_E2E == "1"'
-      when: on_success
     - when: manual
       allow_failure: true
   script:
@@ -250,6 +251,11 @@ weekend-deep-e2e:
     - bash tests/ci/weekend_deep_e2e.sh
   after_script:
     - bash tests/ci/weekend_deep_e2e.sh --cleanup-only || true
+  artifacts:
+    when: always
+    paths:
+      - weekend-e2e-report.json
+    expire_in: 2 weeks
 
 # Nightly dispatcher (triggered by a daily GitLab Pipeline Schedule with NIGHTLY_README_DISPATCH=1).
 # Finds develop, main, open non-draft MRs, and recently updated draft MRs whose current commit SHA
@@ -260,6 +266,8 @@ nightly-readme-demo-dispatch:
   interruptible: false
   before_script: []
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: on_success
     - when: never
@@ -373,11 +381,11 @@ docs-build:
   needs:
     - setup
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
     - if: '$RUN_README_DEMO_E2E == "1"'
-      when: never
-    - if: '$WEEKEND_DEEP_E2E == "1"'
       when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: never
@@ -403,11 +411,11 @@ pages:
     - security
     - gitleaks
   rules:
+    - if: '$WEEKEND_DEEP_E2E == "1"'
+      when: never
     - if: '$NIGHTLY_README_DISPATCH == "1"'
       when: never
     - if: '$RUN_README_DEMO_E2E == "1"'
-      when: never
-    - if: '$WEEKEND_DEEP_E2E == "1"'
       when: never
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
       when: on_success

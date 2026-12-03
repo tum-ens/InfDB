@@ -4,20 +4,21 @@
 # Modular 5-phase suite exercising cross-service integration, security boundaries,
 # upgrade/restore workflows, and physical plausibility bands:
 #   Phase 1: Fresh PG18 + SERVICES_POSTGRES_ROLES_ENABLED=true + INFDB_IMPORT_ON_START=true
-#            + restricted tool_user execution of linear profile + negative ACL checks
+#            + restricted tool_user execution of linear profile + TCP ACL checks (SQLSTATE 42501)
 #   Phase 2: 2-instance FDW (read_only=true as fdw_user) + prepare_ags_stage.py +
 #            linear_stage_promotion.py promote + tools.py --use-active-stage
-#   Phase 3: Synthetic building import (--synthetic) + synthetic construction-year rerun
-#            + non-destructive public.changelog monotonicity verification
+#   Phase 3: Synthetic building import (--synthetic-only) + synthetic construction-year rerun
+#            + non-destructive public.changelog monotonicity & sentinel survival verification
 #   Phase 4: Real PostgreSQL 17 -> PostgreSQL 18 selective TOC backup/restore drill
 #            following docs/mkdocs/docs/usage/services/infdb-db.md
 #   Phase 5: Multi-AGS scale run (WEEKEND_PRIMARY_AGS + optional WEEKEND_EXTRA_AGS)
-#            + golden-reference physical plausibility bands & timing summary
+#            + golden-reference physical plausibility bands & evidence report
 #
 # Serialized with readme-install-e2e and readme-demo-e2e via `resource_group: infdb-docker-e2e`.
 # Usage:
 #   bash tests/ci/weekend_deep_e2e.sh                    # run all 5 phases
 #   WEEKEND_PHASES=1,4 bash tests/ci/weekend_deep_e2e.sh # run selected phases
+#   WEEKEND_EXTRA_AGS="" bash tests/ci/weekend_deep_e2e.sh # skip extra AGS in Phase 5
 #   bash tests/ci/weekend_deep_e2e.sh --list-phases      # print phase catalogue and exit
 #   bash tests/ci/weekend_deep_e2e.sh --cleanup-only     # after_script cleanup
 set -euo pipefail
@@ -25,7 +26,8 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 RUN_ID="${CI_JOB_ID:-local$$}"
 PRIMARY_AGS="${WEEKEND_PRIMARY_AGS:-09185149}"
-EXTRA_AGS="${WEEKEND_EXTRA_AGS:-09780139}"
+# Preserve an explicitly empty WEEKEND_EXTRA_AGS="" opt-out (do not use `:-`).
+EXTRA_AGS="${WEEKEND_EXTRA_AGS-09780139}"
 PHASES_RAW="${WEEKEND_PHASES:-all}"
 PG17_IMAGE="${WEEKEND_PG17_IMAGE:-postgis/postgis:17-3.5}"
 VOLUME="${CI_DEMO_IMPORT_VOLUME:-infdb-ci-demo-import-cache}"
@@ -34,15 +36,15 @@ INFDB_DB_IMAGE="infdb/db:ci-weekend-${RUN_ID}"
 INFDB_IMPORT_IMAGE="infdb/infdb-import:ci-weekend-${RUN_ID}"
 PG17_CONTAINER="infdb-ci-${RUN_ID}-pg17-drill"
 WORK="${CI_WEEKEND_E2E_WORKDIR:-/tmp/infdb-ci-e2e-weekend-${RUN_ID}}"
-PREEXISTING_TOOL_CIDS_FILE="${WORK}/preexisting_tool_cids.txt"
+REPORT_PATH="${CI_WEEKEND_E2E_REPORT:-${REPO}/weekend-e2e-report.json}"
 
 if [ "${1:-}" = "--list-phases" ]; then
     cat <<'EOF'
-1: Restricted roles (ROLES_ENABLED=true, INFDB_IMPORT_ON_START=true) + linear tools as tool_user + ACL checks
+1: Restricted roles (ROLES_ENABLED=true, INFDB_IMPORT_ON_START=true) + linear tools as tool_user + TCP ACL checks
 2: Two-instance FDW (read_only=true as fdw_user) + stage preparation + promotion + --use-active-stage
-3: Synthetic building import (--synthetic) + synthetic construction-year rerun + changelog monotonicity
+3: Synthetic building import (--synthetic-only) + synthetic construction-year rerun + changelog monotonicity
 4: Real PostgreSQL 17 -> PostgreSQL 18 selective TOC pg_dump/pg_restore drill (infdb-db.md)
-5: Multi-AGS scale run (WEEKEND_PRIMARY_AGS + WEEKEND_EXTRA_AGS) + golden-reference plausibility bands
+5: Multi-AGS scale run (WEEKEND_PRIMARY_AGS + optional WEEKEND_EXTRA_AGS) + golden-reference plausibility bands
 EOF
     exit 0
 fi
@@ -60,6 +62,19 @@ fail() {
     exit 1
 }
 
+env_get() {  # env_file key
+    local file=$1 key=$2
+    grep -m1 "^${key}=" "$file" | cut -d= -f2-
+}
+
+tool_project_prefix() {  # instance_name
+    printf 'infdb_ci_%s_%s\n' "$RUN_ID" "$1"
+}
+
+tool_project_name() {  # instance_name ags
+    printf '%s_%s\n' "$(tool_project_prefix "$1")" "$2"
+}
+
 phase_enabled() {
     local target=$1 p
     for p in $SELECTED_PHASES; do
@@ -74,25 +89,46 @@ volume_exists() {
     docker volume inspect "$1" >/dev/null 2>&1
 }
 
+# Execute SQL over TCP (-h 127.0.0.1) so scram-sha-256 password auth is always exercised.
 psql_as_role() {  # instance_name role password sql
     local name=$1 role=$2 pw=$3 sql=$4
     instance "$name" bash -c '
         set -a; source .env; set +a
-        PGPASSWORD="$1" docker compose exec -T -e PGPASSWORD="$1" postgres \
-            psql -v ON_ERROR_STOP=1 -U "$0" -d "$SERVICES_POSTGRES_DB" -At -c "$2"
+        docker compose exec -T -e PGPASSWORD="$1" postgres \
+            psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
+            -U "$0" -d "$SERVICES_POSTGRES_DB" -At -c "$2"
     ' "$role" "$pw" "$sql"
 }
 
-assert_role_rejected() {  # instance_name role password label sql
-    local name=$1 role=$2 pw=$3 label=$4 sql=$5
-    if psql_as_role "$name" "$role" "$pw" "$sql" >/dev/null 2>&1; then
+assert_role_login() {  # instance_name role password
+    local name=$1 role=$2 pw=$3 actual
+    actual=$(psql_as_role "$name" "$role" "$pw" "SELECT current_user;")
+    if [ "$actual" != "$role" ]; then
+        fail "Expected TCP login as '${role}' on ${name}, got '${actual}'"
+    fi
+    echo "  acl-login-ok[${name}]: verified TCP login for ${role}"
+}
+
+# Require both a non-zero exit code AND an expected PostgreSQL SQLSTATE (e.g. 42501 or 25006).
+assert_role_rejected() {  # instance_name role password label expected_sqlstate_regex sql
+    local name=$1 role=$2 pw=$3 label=$4 expected_regex=$5 sql=$6
+    local out rc
+    set +e
+    out=$(psql_as_role "$name" "$role" "$pw" "$sql" 2>&1)
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
         fail "Expected role ${role} to be rejected for: ${label}"
     fi
-    echo "  acl-ok[${label}]: rejected as expected for ${role}"
+    if ! printf '%s\n' "$out" | grep -qE "$expected_regex"; then
+        fail "Role ${role} failed for unexpected reason on '${label}' (expected /${expected_regex}/): ${out}"
+    fi
+    echo "  acl-ok[${label}]: rejected with expected SQLSTATE for ${role}"
 }
 
 build_linear_images() {  # instance_name ags
-    local name=$1 ags=$2
+    local name=$1 ags=$2 proj
+    proj=$(tool_project_name "$name" "$ags")
     (
         set -a
         # shellcheck disable=SC1091
@@ -100,16 +136,18 @@ build_linear_images() {  # instance_name ags
         set +a
         export INFDB_NETWORK="infdb-${BASE_NAME}_network"
         export AGS="$ags"
-        docker compose -f "$WORK/${name}/tools/compose.yml" --profile linear build
+        docker compose -f "$WORK/${name}/tools/compose.yml" -p "$proj" --profile linear build
     )
 }
 
-run_tools_linear() {  # instance_name ags log_name [extra args...]
-    local name=$1 ags=$2 log_name=$3
+run_tools_cmd() {  # instance_name ags log_name [tools.py args...]
+    local name=$1 ags=$2 log_name=$3 prefix
     shift 3
+    prefix=$(tool_project_prefix "$name")
     local log_file="${WORK}/${log_name}"
     set +e
-    instance "$name" "$PYTHON_BIN" tools/tools.py -p linear -a "$ags" -n 1 "$@" 2>&1 | tee "$log_file"
+    INFDB_TOOLS_COMPOSE_PROJECT_PREFIX="$prefix" \
+        instance "$name" "$PYTHON_BIN" tools/tools.py "$@" 2>&1 | tee "$log_file"
     local rc=${PIPESTATUS[0]}
     set -e
     [ "$rc" -eq 0 ] || fail "tools.py (${log_name}) exited with status ${rc}"
@@ -118,29 +156,95 @@ run_tools_linear() {  # instance_name ags log_name [extra args...]
     fi
 }
 
+run_tools_linear() {  # instance_name ags log_name [extra args...]
+    local name=$1 ags=$2 log_name=$3
+    shift 3
+    run_tools_cmd "$name" "$ags" "$log_name" -p linear -a "$ags" -n 1 "$@"
+}
+
+EVIDENCE_FILE="${WORK}/evidence.jsonl"
+COMPLETED_PHASES=()
+record_phase_evidence() {  # phase_num duration_s json_details
+    local phase_num=$1 duration_s=$2 details_json=$3
+    COMPLETED_PHASES+=("$phase_num")
+    "$PYTHON_BIN" - "$EVIDENCE_FILE" "$phase_num" "$duration_s" "$details_json" <<'PY'
+import json, sys
+path, phase_num, duration_s, details_raw = sys.argv[1:5]
+entry = {
+    "phase": int(phase_num),
+    "status": "pass",
+    "duration_s": int(duration_s),
+    "details": json.loads(details_raw),
+}
+with open(path, "a", encoding="utf-8") as handle:
+    handle.write(json.dumps(entry) + "\n")
+PY
+}
+
+write_final_report() {  # status
+    local overall_status=$1
+    [ -d "$WORK" ] || return 0
+    "$PYTHON_BIN" - "$REPORT_PATH" "$RUN_ID" "$overall_status" "$SELECTED_PHASES" "$EVIDENCE_FILE" "${WORK}/weekend_plausibility_report.json" <<'PY'
+import json, sys
+from pathlib import Path
+
+report_path, run_id, overall_status, selected_raw, evidence_path, plaus_path = sys.argv[1:7]
+selected = [int(x) for x in selected_raw.split() if x.strip()]
+phases = []
+ev = Path(evidence_path)
+if ev.exists():
+    for line in ev.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            phases.append(json.loads(line))
+completed = [p["phase"] for p in phases if p.get("status") == "pass"]
+plausibility = None
+pl = Path(plaus_path)
+if pl.exists():
+    plausibility = json.loads(pl.read_text(encoding="utf-8"))
+report = {
+    "run_id": run_id,
+    "status": overall_status,
+    "selected_phases": selected,
+    "completed_phases": completed,
+    "phases": phases,
+    "plausibility": plausibility,
+}
+Path(report_path).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+PY
+}
+
 VOLUME_OWNED=0
+SUITE_PASSED=0
 
 cleanup() {
+    set +e
     echo "=== Cleaning up Weekend Deep E2E resources (RUN_ID=${RUN_ID}) ==="
-    docker rm -f "$PG17_CONTAINER" >/dev/null 2>&1 || true
     if [ "${VOLUME_OWNED}" -ne 1 ]; then
         echo "Skipping cleanup: RUN_ID=${RUN_ID} does not own ${WORK}"
         return 0
     fi
-    local ags tool_project cid net
-    for ags in "$PRIMARY_AGS" "$EXTRA_AGS"; do
-        [ -z "$ags" ] && continue
-        tool_project="infdb_${ags}"
-        while IFS= read -r cid; do
-            [ -z "$cid" ] && continue
-            if [ -f "$PREEXISTING_TOOL_CIDS_FILE" ] && grep -qxF "$cid" "$PREEXISTING_TOOL_CIDS_FILE"; then
-                continue
-            fi
-            docker rm -f "$cid" >/dev/null 2>&1 || true
-        done < <(docker ps -aq --filter "label=com.docker.compose.project=${tool_project}")
-        while IFS= read -r net; do
-            [ -n "$net" ] && docker network rm "$net" >/dev/null 2>&1 || true
-        done < <(docker network ls -q --filter "label=com.docker.compose.project=${tool_project}")
+    if [ "${SUITE_PASSED}" -ne 1 ]; then
+        if [ -n "${SELECTED_PHASES:-}" ]; then
+            write_final_report "failed" >/dev/null 2>&1 || true
+        elif [ ! -f "$REPORT_PATH" ]; then
+            "$PYTHON_BIN" -c 'import json, sys; from pathlib import Path; Path(sys.argv[1]).write_text(json.dumps({"run_id": sys.argv[2], "status": "aborted"}, indent=2) + "\n", encoding="utf-8")' "$REPORT_PATH" "$RUN_ID" >/dev/null 2>&1 || true
+        fi
+    fi
+
+    docker rm -f "$PG17_CONTAINER" >/dev/null 2>&1 || true
+
+    local inst ags tool_project cid net
+    for inst in central consumer; do
+        for ags in "$PRIMARY_AGS" "$EXTRA_AGS"; do
+            [ -z "$ags" ] && continue
+            tool_project=$(tool_project_name "$inst" "$ags")
+            while IFS= read -r cid; do
+                [ -n "$cid" ] && docker rm -f "$cid" >/dev/null 2>&1 || true
+            done < <(docker ps -aq --filter "label=com.docker.compose.project=${tool_project}")
+            while IFS= read -r net; do
+                [ -n "$net" ] && docker network rm "$net" >/dev/null 2>&1 || true
+            done < <(docker network ls -q --filter "label=com.docker.compose.project=${tool_project}")
+        done
     done
 
     remove_instances central consumer restore
@@ -168,14 +272,9 @@ if volume_exists "$UV_CACHE_VOLUME"; then
 fi
 mkdir -p "$WORK"
 printf '%s\n' "$RUN_ID" > "$WORK/.infdb-ci-e2e-owner"
+: > "$EVIDENCE_FILE"
 VOLUME_OWNED=1
 trap cleanup EXIT
-
-: > "$PREEXISTING_TOOL_CIDS_FILE"
-for ags in "$PRIMARY_AGS" "$EXTRA_AGS"; do
-    [ -z "$ags" ] && continue
-    docker ps -aq --filter "label=com.docker.compose.project=infdb_${ags}" >> "$PREEXISTING_TOOL_CIDS_FILE" || true
-done
 
 print_versions
 echo "RUN_ID=${RUN_ID} PHASES=[${SELECTED_PHASES}] PRIMARY_AGS=${PRIMARY_AGS} EXTRA_AGS=${EXTRA_AGS:-none}"
@@ -195,6 +294,7 @@ docker build -t "$INFDB_IMPORT_IMAGE" "$REPO/services/infdb-import"
 docker volume create "$UV_CACHE_VOLUME" >/dev/null
 
 CENTRAL_READY=0
+PRIMARY_LINEAR_DONE=0
 ensure_central_instance() {
     if [ "$CENTRAL_READY" -eq 1 ]; then
         return 0
@@ -203,7 +303,7 @@ ensure_central_instance() {
     set_env "$WORK/central/.env" SERVICES_POSTGRES_ROLES_ENABLED true
     set_env "$WORK/central/.env" SERVICES_POSTGRES_FDW_USER "$FDW_USER"
     set_env "$WORK/central/.env" SERVICES_POSTGRES_FDW_PASSWORD "$FDW_PASS"
-    set_env "$WORK/central/.env" SERVICES_POSTGRES_FDW_SCHEMAS basedata
+    set_env "$WORK/central/.env" SERVICES_POSTGRES_FDW_SCHEMAS "basedata,infdb_metadata"
     set_env "$WORK/central/.env" SERVICES_POSTGRES_TOOL_USER "$TOOL_USER"
     set_env "$WORK/central/.env" SERVICES_POSTGRES_TOOL_PASSWORD "$TOOL_PASS"
     set_env "$WORK/central/.env" SERVICES_POSTGRES_TOOL_SCHEMAS basedata
@@ -219,8 +319,20 @@ ensure_central_instance() {
         --uv-cache-volume "$UV_CACHE_VOLUME" \
         --instance central
 
-    instance central bash infdb.sh start --wait --wait-timeout 180
+    # Plain `infdb.sh start` (no extra args) is required so INFDB_IMPORT_ON_START=true triggers cmd_import.
+    instance central bash infdb.sh start
     wait_healthy central
+
+    # Anti-false-green checks: verify commit-built PG18 image & that startup import actually populated opendata.scope.
+    local central_cid actual_image scope_cnt
+    central_cid=$(instance central docker compose ps -q postgres)
+    actual_image=$(docker inspect -f '{{.Config.Image}}' "$central_cid")
+    [ "$actual_image" = "$INFDB_DB_IMAGE" ] \
+        || fail "Central postgres is running '${actual_image}', expected commit-built '${INFDB_DB_IMAGE}'"
+    scope_cnt=$(psql_instance central "SELECT count(*) FROM opendata.scope;")
+    echo "  central: image=${actual_image}, opendata.scope=${scope_cnt} rows"
+    [ "$scope_cnt" -gt 0 ] || fail "INFDB_IMPORT_ON_START=true did not populate opendata.scope"
+
     CENTRAL_READY=1
 }
 
@@ -232,13 +344,22 @@ if phase_enabled 1; then
     echo "=== PHASE 1: Restricted Roles + INFDB_IMPORT_ON_START + Linear as tool_user ==="
     ensure_central_instance
 
-    changelog_owner=$(psql_instance central \
-        "SELECT t.tableowner || '|' || r.rolsuper || '|' || r.rolcanlogin
-         FROM pg_tables t JOIN pg_roles r ON r.rolname = t.tableowner
-         WHERE t.schemaname = 'public' AND t.tablename = 'changelog';")
-    echo "  phase1: public.changelog owner check = ${changelog_owner}"
-    [ "$changelog_owner" = "infdb_changelog_owner|f|f" ] \
-        || fail "Expected infdb_changelog_owner|f|f, got '${changelog_owner}'"
+    changelog_owner_ok=$(psql_instance central \
+        "SELECT count(*)
+         FROM pg_tables t
+         JOIN pg_roles r ON r.rolname = t.tableowner
+         WHERE t.schemaname = 'public'
+           AND t.tablename = 'changelog'
+           AND t.tableowner = 'infdb_changelog_owner'
+           AND NOT r.rolsuper
+           AND NOT r.rolcanlogin;")
+    echo "  phase1: public.changelog owner predicate match = ${changelog_owner_ok}"
+    [ "$changelog_owner_ok" -eq 1 ] \
+        || fail "Expected public.changelog to be owned by non-super, nologin infdb_changelog_owner"
+
+    # Positive TCP login checks before negative ACL assertions so broken logins cannot false-pass.
+    assert_role_login central "$TOOL_USER" "$TOOL_PASS"
+    assert_role_login central "$FDW_USER" "$FDW_PASS"
 
     build_linear_images central "$PRIMARY_AGS"
 
@@ -246,20 +367,31 @@ if phase_enabled 1; then
     INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
     INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
         run_tools_linear central "$PRIMARY_AGS" "phase1_tool_user_linear.log"
+    PRIMARY_LINEAR_DONE=1
 
-    # Negative ACL verification for tool_user and fdw_user
+    # Anti-false-green check: prove the linear tools actually ran and logged as TOOL_USER.
+    tool_cl_cnt=$(psql_instance central \
+        "SELECT count(*) FROM public.changelog WHERE modified_by = '${TOOL_USER}' AND ags = '${PRIMARY_AGS}';")
+    echo "  phase1: public.changelog rows logged by ${TOOL_USER} for ${PRIMARY_AGS} = ${tool_cl_cnt}"
+    [ "$tool_cl_cnt" -gt 0 ] \
+        || fail "Expected >0 public.changelog rows with modified_by='${TOOL_USER}' (tools may have used superuser)"
+
+    # Negative TCP ACL verification requiring SQLSTATE 42501 (insufficient_privilege).
     assert_role_rejected central "$TOOL_USER" "$TOOL_PASS" "tool_user write opendata" \
-        "DELETE FROM opendata.scope WHERE false;"
+        "42501" "DELETE FROM opendata.scope WHERE false;"
     assert_role_rejected central "$FDW_USER" "$FDW_PASS" "fdw_user write basedata" \
-        "DELETE FROM basedata.buildings WHERE false;"
+        "42501" "DELETE FROM basedata.buildings WHERE false;"
     assert_role_rejected central "$FDW_USER" "$FDW_PASS" "fdw_user create schema" \
-        "CREATE SCHEMA forbidden_fdw_schema;"
+        "42501" "CREATE SCHEMA forbidden_fdw_schema;"
 
     fdw_buildings=$(psql_as_role central "$FDW_USER" "$FDW_PASS" "SELECT count(*) FROM basedata.buildings;")
     echo "  phase1: fdw_user readable basedata.buildings = ${fdw_buildings}"
     [ "$fdw_buildings" -gt 0 ] || fail "Expected fdw_user to read >0 basedata.buildings rows"
 
-    echo "  PASS Phase 1 ($(( $(date +%s) - t1_start ))s)"
+    t1_dur=$(( $(date +%s) - t1_start ))
+    record_phase_evidence 1 "$t1_dur" \
+        "{\"tool_user_changelog_rows\": ${tool_cl_cnt}, \"fdw_buildings_readable\": ${fdw_buildings}}"
+    echo "  PASS Phase 1 (${t1_dur}s)"
 fi
 
 # ==============================================================================
@@ -270,15 +402,32 @@ if phase_enabled 2; then
     echo "=== PHASE 2: Two-Instance FDW (read_only=true) + Stage Promotion ==="
     ensure_central_instance
     setup_instance consumer
+    # Add host-gateway mapping to consumer's PostgreSQL container so FDW resolves host.docker.internal
+    # on stock Linux Docker Engine while matching prepare_ags_stage.py's host-endpoint verification.
+    "$PYTHON_BIN" - "$WORK/consumer/services/infdb-db/compose.yml" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+
+compose_path = Path(sys.argv[1])
+cfg = yaml.safe_load(compose_path.read_text(encoding="utf-8"))
+pg = cfg["services"]["postgres"]
+hosts = list(pg.get("extra_hosts", []))
+entry = "host.docker.internal:host-gateway"
+if entry not in hosts:
+    hosts.append(entry)
+pg["extra_hosts"] = hosts
+compose_path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+PY
     instance consumer bash infdb.sh start --wait --wait-timeout 180
     wait_healthy consumer
 
-    CENTRAL_PORT=$(grep '^SERVICES_POSTGRES_EXPOSED_PORT=' "$WORK/central/.env" | cut -d= -f2)
-    CENTRAL_DB=$(grep '^SERVICES_POSTGRES_DB=' "$WORK/central/.env" | cut -d= -f2)
-    CONSUMER_PORT=$(grep '^SERVICES_POSTGRES_EXPOSED_PORT=' "$WORK/consumer/.env" | cut -d= -f2)
-    CONSUMER_DB=$(grep '^SERVICES_POSTGRES_DB=' "$WORK/consumer/.env" | cut -d= -f2)
-    CONSUMER_USER=$(grep '^SERVICES_POSTGRES_USER=' "$WORK/consumer/.env" | cut -d= -f2)
-    CONSUMER_PASS=$(grep '^SERVICES_POSTGRES_PASSWORD=' "$WORK/consumer/.env" | cut -d= -f2)
+    CENTRAL_PORT=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_EXPOSED_PORT)
+    CENTRAL_DB=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_DB)
+    CONSUMER_PORT=$(env_get "$WORK/consumer/.env" SERVICES_POSTGRES_EXPOSED_PORT)
+    CONSUMER_DB=$(env_get "$WORK/consumer/.env" SERVICES_POSTGRES_DB)
+    CONSUMER_USER=$(env_get "$WORK/consumer/.env" SERVICES_POSTGRES_USER)
+    CONSUMER_PASS=$(env_get "$WORK/consumer/.env" SERVICES_POSTGRES_PASSWORD)
 
     "$PYTHON_BIN" - "$WORK/consumer/configs" <<'PY'
 import sys
@@ -309,10 +458,9 @@ PY
     echo "  phase2: consumer opendata_fdw.scope = ${fdw_scope_cnt} rows"
     [ "$fdw_scope_cnt" -gt 0 ] || fail "Expected >0 rows via opendata_fdw.scope"
 
-    if psql_instance consumer "DELETE FROM opendata_fdw.scope WHERE false;" >/dev/null 2>&1; then
-        fail "Expected read_only=true FDW table opendata_fdw.scope to reject DELETE"
-    fi
-    echo "  phase2: read_only=true write rejection verified on consumer"
+    # Verify postgres_fdw updatable=false write rejection with exact PostgreSQL 18 SQLSTATE 55000.
+    assert_role_rejected consumer "$CONSUMER_USER" "$CONSUMER_PASS" "consumer FDW read_only DELETE" \
+        "55000" "DELETE FROM opendata_fdw.scope WHERE true;"
 
     STAGE_REPORT="${WORK}/phase2_stage_report.json"
     "$PYTHON_BIN" "$REPO/scripts/prepare_ags_stage.py" \
@@ -330,10 +478,33 @@ PY
         --destination-user "$CONSUMER_USER" \
         --destination-password "$CONSUMER_PASS" \
         --destination-database "$CONSUMER_DB" \
-        --report-file "$STAGE_REPORT"
+        --output "$STAGE_REPORT"
 
     STAGE_BUILD_ID=$("$PYTHON_BIN" -c 'import json, sys; print(json.load(open(sys.argv[1]))["stage_build_id"])' "$STAGE_REPORT")
     echo "  phase2: prepared stage_build_id=${STAGE_BUILD_ID}"
+
+    # Verify non-empty staged relations and record stage validation before atomic promotion.
+    staged_rels=$(psql_instance consumer \
+        "SELECT count(*) FROM infdb_metadata.linear_stage_relations
+         WHERE stage_build_id = '${STAGE_BUILD_ID}'::uuid AND row_count > 0;")
+    echo "  phase2: non-empty staged relations = ${staged_rels}"
+    [ "$staged_rels" -gt 0 ] || fail "Expected >0 non-empty staged relations for ${STAGE_BUILD_ID}"
+    psql_instance consumer "
+        CREATE TABLE IF NOT EXISTS infdb_metadata.linear_stage_validations (
+            stage_build_id uuid NOT NULL REFERENCES infdb_metadata.linear_stage_builds(stage_build_id),
+            validator text NOT NULL,
+            validated_at timestamptz NOT NULL DEFAULT now(),
+            passed boolean NOT NULL,
+            report jsonb NOT NULL DEFAULT '{}'::jsonb,
+            PRIMARY KEY (stage_build_id, validator)
+        );
+        INSERT INTO infdb_metadata.linear_stage_validations (stage_build_id, validator, passed, report)
+        VALUES ('${STAGE_BUILD_ID}'::uuid, 'weekend-e2e', true, jsonb_build_object('non_empty_relations', ${staged_rels}))
+        ON CONFLICT (stage_build_id, validator) DO UPDATE SET passed = EXCLUDED.passed, validated_at = now();
+        UPDATE infdb_metadata.linear_stage_builds
+        SET status = 'validated', validated_at = now()
+        WHERE stage_build_id = '${STAGE_BUILD_ID}'::uuid AND status = 'materialized';
+    "
 
     "$PYTHON_BIN" "$REPO/scripts/linear_stage_promotion.py" promote \
         --ags "$PRIMARY_AGS" \
@@ -356,7 +527,15 @@ PY
     INFDB_PIPELINE_VERSION="weekend-e2e" \
         run_tools_linear consumer "$PRIMARY_AGS" "phase2_stage_linear.log" --use-active-stage
 
-    echo "  PASS Phase 2 ($(( $(date +%s) - t2_start ))s)"
+    consumer_lhd=$(psql_instance consumer \
+        "SELECT count(*) FROM linear_heat_density.linear_heat_density WHERE gemeindeschluessel = '${PRIMARY_AGS}';")
+    echo "  phase2: consumer linear_heat_density (${PRIMARY_AGS}) = ${consumer_lhd} rows"
+    [ "$consumer_lhd" -gt 0 ] || fail "Expected >0 consumer linear_heat_density rows after --use-active-stage"
+
+    t2_dur=$(( $(date +%s) - t2_start ))
+    record_phase_evidence 2 "$t2_dur" \
+        "{\"fdw_scope_rows\": ${fdw_scope_cnt}, \"stage_build_id\": \"${STAGE_BUILD_ID}\", \"consumer_lhd_rows\": ${consumer_lhd}}"
+    echo "  PASS Phase 2 (${t2_dur}s)"
 fi
 
 # ==============================================================================
@@ -367,17 +546,57 @@ if phase_enabled 3; then
     echo "=== PHASE 3: Synthetic Building Import & Non-Destructive Changelog Rerun ==="
     ensure_central_instance
 
-    before_cl=$(psql_instance central "SELECT count(*) FROM public.changelog;")
+    # If Phase 1 did not run, seed a baseline census buildings run first so Phase 3 exercises a true rerun.
+    if [ "$PRIMARY_LINEAR_DONE" -ne 1 ]; then
+        build_linear_images central "$PRIMARY_AGS"
+        INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
+        INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
+            run_tools_cmd central "$PRIMARY_AGS" "phase3_baseline_buildings.log" \
+            -t infdb-basedata-buildings -a "$PRIMARY_AGS" -n 1
+    fi
+
+    sentinel_id=$(psql_instance central \
+        "SELECT public.fn_begin_changelog('weekend-phase3-sentinel', 'pre-synthetic', 'ci', '${PRIMARY_AGS}', 1);")
+    before_le_sentinel=$(psql_instance central "SELECT count(*) FROM public.changelog WHERE id <= ${sentinel_id};")
+
     instance central bash infdb.sh import --synthetic-only
-    synth_cnt=$(psql_instance central "SELECT count(*) FROM opendata.synthetic_building_age_probabilities;")
-    echo "  phase3: synthetic_building_age_probabilities = ${synth_cnt} rows"
-    [ "$synth_cnt" -gt 0 ] || fail "Expected >0 synthetic probability rows"
+    synth_cnt=$(psql_instance central \
+        "SELECT count(*) FROM synthetic_building_energy.building_probabilities WHERE ags = '${PRIMARY_AGS}';")
+    echo "  phase3: synthetic_building_energy.building_probabilities (${PRIMARY_AGS}) = ${synth_cnt} rows"
+    [ "$synth_cnt" -gt 0 ] || fail "Expected >0 synthetic_building_energy.building_probabilities rows for ${PRIMARY_AGS}"
 
-    after_cl=$(psql_instance central "SELECT count(*) FROM public.changelog;")
-    echo "  phase3: public.changelog rows before=${before_cl}, after=${after_cl}"
-    [ "$after_cl" -ge "$before_cl" ] || fail "public.changelog shrank during synthetic import"
+    after_import_max_id=$(psql_instance central "SELECT COALESCE(max(id), 0) FROM public.changelog;")
 
-    echo "  PASS Phase 3 ($(( $(date +%s) - t3_start ))s)"
+    # Forward BUILDINGS_CONSTRUCTION_YEAR_SOURCE=synthetic via central/.env (loaded by tool compose env_file).
+    build_linear_images central "$PRIMARY_AGS"
+    set_env "$WORK/central/.env" BUILDINGS_CONSTRUCTION_YEAR_SOURCE synthetic
+    INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
+    INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
+        run_tools_cmd central "$PRIMARY_AGS" "phase3_synthetic_buildings.log" \
+        -t infdb-basedata-buildings -a "$PRIMARY_AGS" -n 1
+    set_env "$WORK/central/.env" BUILDINGS_CONSTRUCTION_YEAR_SOURCE census
+
+    sentinel_survives=$(psql_instance central \
+        "SELECT count(*) FROM public.changelog WHERE id = ${sentinel_id} AND tool = 'weekend-phase3-sentinel';")
+    after_le_sentinel=$(psql_instance central "SELECT count(*) FROM public.changelog WHERE id <= ${sentinel_id};")
+    rerun_cl_rows=$(psql_instance central \
+        "SELECT count(*) FROM public.changelog
+         WHERE id > ${after_import_max_id}
+           AND ags = '${PRIMARY_AGS}'
+           AND modified_by = '${TOOL_USER}';")
+    echo "  phase3: sentinel_id=${sentinel_id} survives=${sentinel_survives}, prior_rows=${before_le_sentinel}->${after_le_sentinel}, rerun_cl_rows=${rerun_cl_rows}"
+    [ "$sentinel_survives" -eq 1 ] || fail "Pre-existing changelog sentinel row ${sentinel_id} was lost or modified"
+    [ "$after_le_sentinel" -eq "$before_le_sentinel" ] \
+        || fail "Pre-existing changelog rows <= ${sentinel_id} changed (${before_le_sentinel} -> ${after_le_sentinel})"
+    [ "$rerun_cl_rows" -gt 0 ] \
+        || fail "Expected synthetic rerun to append at least 1 new public.changelog row as ${TOOL_USER}"
+    grep -qi "synthetic" "${WORK}/phase3_synthetic_buildings.log" \
+        || fail "Expected synthetic construction-year assignment log output in phase3_synthetic_buildings.log"
+
+    t3_dur=$(( $(date +%s) - t3_start ))
+    record_phase_evidence 3 "$t3_dur" \
+        "{\"synthetic_prob_rows\": ${synth_cnt}, \"sentinel_id\": ${sentinel_id}, \"rerun_changelog_rows\": ${rerun_cl_rows}}"
+    echo "  PASS Phase 3 (${t3_dur}s)"
 fi
 
 # ==============================================================================
@@ -387,12 +606,10 @@ if phase_enabled 4; then
     t4_start=$(date +%s)
     echo "=== PHASE 4: Real PG17 -> PG18 Selective TOC Backup/Restore Drill ==="
     PG17_PASS="$(random_password)"
-    PG17_PORT="$(free_port)"
     docker run -d --rm --name "$PG17_CONTAINER" \
         -e POSTGRES_USER=infdb_user \
         -e POSTGRES_PASSWORD="$PG17_PASS" \
         -e POSTGRES_DB=infdb \
-        -p "127.0.0.1:${PG17_PORT}:5432" \
         "$PG17_IMAGE" >/dev/null
 
     for attempt in $(seq 45); do
@@ -400,6 +617,9 @@ if phase_enabled 4; then
         [ "$attempt" -lt 45 ] || fail "PG17 drill container did not become ready"
         sleep 2
     done
+
+    pg17_major=$(docker exec "$PG17_CONTAINER" psql -U infdb_user -d infdb -At -c "SELECT current_setting('server_version_num')::int / 10000;")
+    [ "$pg17_major" -eq 17 ] || fail "Expected PG17 source major version 17, got ${pg17_major}"
 
     docker exec -i "$PG17_CONTAINER" psql -v ON_ERROR_STOP=1 -U infdb_user -d infdb <<'SQL'
 CREATE TABLE public.changelog (
@@ -464,15 +684,34 @@ SQL
     instance restore docker compose exec -T -u root postgres rm -f /var/tmp/infdb_pg17_backup.dump
     instance restore docker compose exec -T postgres bash -lc 'bash /docker-entrypoint-initdb.d/030_init-roles.sh'
 
+    restore_major=$(psql_instance restore "SELECT current_setting('server_version_num')::int / 10000;")
+    [ "$restore_major" -ge 18 ] || fail "Expected PG18+ restore target major version, got ${restore_major}"
+
     restored_bld=$(psql_instance restore "SELECT count(*) FROM basedata.buildings WHERE changelog_id = 10;")
     restored_lhd=$(psql_instance restore "SELECT count(*) FROM linear_heat_density.linear_heat_density WHERE changelog_id = 10;")
+    bld_fk=$(psql_instance restore \
+        "SELECT count(*) FROM pg_constraint
+         WHERE contype = 'f' AND convalidated
+           AND conrelid = 'basedata.buildings'::regclass
+           AND confrelid = 'public.changelog'::regclass;")
+    lhd_fk=$(psql_instance restore \
+        "SELECT count(*) FROM pg_constraint
+         WHERE contype = 'f' AND convalidated
+           AND conrelid = 'linear_heat_density.linear_heat_density'::regclass
+           AND confrelid = 'public.changelog'::regclass;")
+    assert_role_login restore "$TOOL_USER" "$TOOL_PASS"
     next_cl_id=$(psql_as_role restore "$TOOL_USER" "$TOOL_PASS" "SELECT public.fn_begin_changelog('pg18-drill', 'post-restore', 'ci', '09185149', 1);")
-    echo "  phase4: restored_bld=${restored_bld}, restored_lhd=${restored_lhd}, next_changelog_id=${next_cl_id}"
+    echo "  phase4: pg${pg17_major}->pg${restore_major}, restored_bld=${restored_bld}, restored_lhd=${restored_lhd}, bld_fk=${bld_fk}, lhd_fk=${lhd_fk}, next_changelog_id=${next_cl_id}"
     [ "$restored_bld" -eq 1 ] || fail "Expected 1 restored basedata.buildings row"
     [ "$restored_lhd" -eq 1 ] || fail "Expected 1 restored linear_heat_density row"
-    [ "$next_cl_id" -gt 25 ] || fail "Expected restored changelog sequence > 25, got ${next_cl_id}"
+    [ "$bld_fk" -eq 1 ] || fail "Expected 1 validated FK from basedata.buildings to public.changelog, got ${bld_fk}"
+    [ "$lhd_fk" -eq 1 ] || fail "Expected 1 validated FK from linear_heat_density to public.changelog, got ${lhd_fk}"
+    [ "$next_cl_id" -eq 26 ] || fail "Expected exact restored changelog sequence next ID 26, got ${next_cl_id}"
 
-    echo "  PASS Phase 4 ($(( $(date +%s) - t4_start ))s)"
+    t4_dur=$(( $(date +%s) - t4_start ))
+    record_phase_evidence 4 "$t4_dur" \
+        "{\"source_pg_major\": ${pg17_major}, \"target_pg_major\": ${restore_major}, \"restored_buildings\": ${restored_bld}, \"restored_lhd\": ${restored_lhd}, \"validated_fks\": $((bld_fk + lhd_fk)), \"next_changelog_id\": ${next_cl_id}}"
+    echo "  PASS Phase 4 (${t4_dur}s)"
 fi
 
 # ==============================================================================
@@ -482,6 +721,15 @@ if phase_enabled 5; then
     t5_start=$(date +%s)
     echo "=== PHASE 5: Multi-AGS Scale & Golden-Reference Plausibility Bands ==="
     ensure_central_instance
+
+    if [ "$PRIMARY_LINEAR_DONE" -ne 1 ]; then
+        echo "  phase5: running linear profile for primary AGS=${PRIMARY_AGS} (Phase 1 was skipped)..."
+        build_linear_images central "$PRIMARY_AGS"
+        INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
+        INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
+            run_tools_linear central "$PRIMARY_AGS" "phase5_primary_ags_linear.log"
+        PRIMARY_LINEAR_DONE=1
+    fi
 
     AGS_ARGS=("--ags" "$PRIMARY_AGS")
     if [ -n "$EXTRA_AGS" ] && [ "$EXTRA_AGS" != "$PRIMARY_AGS" ]; then
@@ -504,17 +752,36 @@ if phase_enabled 5; then
         AGS_ARGS+=("--ags" "$EXTRA_AGS")
     fi
 
-    CENTRAL_PORT=$(grep '^SERVICES_POSTGRES_EXPOSED_PORT=' "$WORK/central/.env" | cut -d= -f2)
-    CENTRAL_DB=$(grep '^SERVICES_POSTGRES_DB=' "$WORK/central/.env" | cut -d= -f2)
-    CENTRAL_USER=$(grep '^SERVICES_POSTGRES_USER=' "$WORK/central/.env" | cut -d= -f2)
-    CENTRAL_PASS=$(grep '^SERVICES_POSTGRES_PASSWORD=' "$WORK/central/.env" | cut -d= -f2)
+    CENTRAL_PORT=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_EXPOSED_PORT)
+    CENTRAL_DB=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_DB)
+    CENTRAL_USER=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_USER)
+    CENTRAL_PASS=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_PASSWORD)
 
-    INFDB_WEEKEND_DSN="postgresql://${CENTRAL_USER}:${CENTRAL_PASS}@127.0.0.1:${CENTRAL_PORT}/${CENTRAL_DB}" \
+    PGPASSWORD="$CENTRAL_PASS" \
+    INFDB_WEEKEND_DSN="host=127.0.0.1 port=${CENTRAL_PORT} dbname=${CENTRAL_DB} user=${CENTRAL_USER}" \
         "$PYTHON_BIN" "$REPO/tests/ci/check_weekend_plausibility.py" \
         "${AGS_ARGS[@]}" \
         --report-json "${WORK}/weekend_plausibility_report.json"
 
-    echo "  PASS Phase 5 ($(( $(date +%s) - t5_start ))s)"
+    t5_dur=$(( $(date +%s) - t5_start ))
+    record_phase_evidence 5 "$t5_dur" \
+        "{\"primary_ags\": \"${PRIMARY_AGS}\", \"extra_ags\": \"${EXTRA_AGS}\"}"
+    echo "  PASS Phase 5 (${t5_dur}s)"
 fi
 
-echo "PASS: Weekend Deep E2E Suite completed cleanly for phases [${SELECTED_PHASES}]"
+# Anti-false-green completeness gate: write the final report, then verify exact equality on the published artifact.
+write_final_report "pass"
+"$PYTHON_BIN" - "$REPORT_PATH" <<'PY'
+import json, sys
+from pathlib import Path
+
+report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+selected = report.get("selected_phases")
+completed = report.get("completed_phases")
+if sorted(completed) != sorted(selected) or len(completed) != len(set(completed)):
+    raise SystemExit(
+        f"FAIL: Published report completeness mismatch: selected={selected}, completed={completed}"
+    )
+PY
+SUITE_PASSED=1
+echo "PASS: Weekend Deep E2E Suite completed cleanly for phases [${SELECTED_PHASES}] (report: ${REPORT_PATH})"

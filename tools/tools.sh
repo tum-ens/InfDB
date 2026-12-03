@@ -107,8 +107,8 @@ AGS="$3"
 # Use the shared infdb network for all tool runs
 export INFDB_NETWORK="${INFDB_NETWORK:-infdb-${BASE_NAME}_network}"
 
-# Get
-PROJECT="infdb_${AGS}"
+# Get (allow CI/parallel runs to isolate the Compose project per run while preserving per-AGS uniqueness)
+PROJECT="${INFDB_TOOLS_COMPOSE_PROJECT_PREFIX:-infdb}_${AGS}"
 export AGS="$AGS"
 
 case "$1" in
