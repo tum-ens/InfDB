@@ -102,12 +102,36 @@ def _canonical_geofabrik_parts(region: str | None, subregion: str | None) -> tup
     return clean_region, clean_subregion, rel_path
 
 
-def _geofabrik_urls(region: str | None, subregion: str | None) -> tuple[str, str, str, str]:
+def _geofabrik_base_urls() -> list[str]:
+    """Return ordered Geofabrik-compatible base URLs from ``OSM_GEOFABRIK_BASE_URL`` or the default."""
+    raw = os.getenv("OSM_GEOFABRIK_BASE_URL", "").strip()
+    if not raw:
+        return [_GEOFABRIK_BASE_URL]
+    urls: list[str] = []
+    for item in raw.split(","):
+        cleaned = item.strip().rstrip("/")
+        if not cleaned:
+            continue
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"OSM: invalid OSM_GEOFABRIK_BASE_URL entry {item!r} (must be http(s)://...)")
+        if cleaned not in urls:
+            urls.append(cleaned)
+    return urls or [_GEOFABRIK_BASE_URL]
+
+
+def _geofabrik_urls(
+    region: str | None,
+    subregion: str | None,
+    *,
+    base_url: str = _GEOFABRIK_BASE_URL,
+) -> tuple[str, str, str, str]:
     """Return ``(rel_path, pbf_filename, pbf_url, md5_url)`` for a Geofabrik region/subregion pair."""
     _, _, rel_path = _canonical_geofabrik_parts(region, subregion)
     leaf = rel_path.rsplit("/", 1)[-1]
     pbf_name = f"{leaf}-latest.osm.pbf"
-    pbf_url = f"{_GEOFABRIK_BASE_URL}/{rel_path}-latest.osm.pbf"
+    base = base_url.rstrip("/")
+    pbf_url = f"{base}/{rel_path}-latest.osm.pbf"
     md5_url = f"{pbf_url}.md5"
     return rel_path, pbf_name, pbf_url, md5_url
 
@@ -210,7 +234,8 @@ def _prefetch_geofabrik_pbf(infdb: InfDB, cfg: dict, log) -> tuple[Path, str, st
     else:
         shared_file_lock = _shared_file_lock
 
-    rel_path, pbf_name, pbf_url, md5_url = _geofabrik_urls(cfg.get("region"), cfg.get("subregion"))
+    base_urls = _geofabrik_base_urls()
+    rel_path, pbf_name, _, _ = _geofabrik_urls(cfg.get("region"), cfg.get("subregion"), base_url=base_urls[0])
     cache_dir = _resolve_osm_cache_root(infdb) / rel_path
     cache_dir.mkdir(parents=True, exist_ok=True)
     lock_target = cache_dir / pbf_name
@@ -220,24 +245,42 @@ def _prefetch_geofabrik_pbf(infdb: InfDB, cfg: dict, log) -> tuple[Path, str, st
         return cache_dir / f"{digest}-{pbf_name}"
 
     with shared_file_lock(lock_target):
-        try:
-            expected_md5 = _fetch_remote_md5(md5_url, cache_dir, md5_path.name, log)
-        except Exception as err:
+        expected_md5: str | None = None
+        selected_pbf_url = ""
+        selected_md5_url = ""
+        last_err: Exception | None = None
+        for base_url in base_urls:
+            _, _, cand_pbf_url, cand_md5_url = _geofabrik_urls(
+                cfg.get("region"), cfg.get("subregion"), base_url=base_url
+            )
+            try:
+                expected_md5 = _fetch_remote_md5(cand_md5_url, cache_dir, md5_path.name, log)
+                selected_pbf_url = cand_pbf_url
+                selected_md5_url = cand_md5_url
+                break
+            except Exception as err:
+                last_err = err
+                if len(base_urls) > 1:
+                    log.warning("OSM: mirror %s failed for %s (%s); trying next base URL...", base_url, pbf_name, err)
+
+        if expected_md5 is None:
             if md5_path.is_file():
                 try:
                     cached_md5 = _parse_md5_text(md5_path.read_text(encoding="utf-8"))
                     cached_pbf = _gen_path(cached_md5)
                     if cached_pbf.is_file() and _file_md5(cached_pbf) == cached_md5:
                         log.warning(
-                            "OSM: could not refresh %s (%s); reusing MD5-verified cached %s.",
-                            md5_url,
-                            err,
+                            "OSM: could not refresh checksum (%s); reusing MD5-verified cached %s.",
+                            last_err,
                             cached_pbf,
                         )
                         return cached_pbf, pbf_name, cached_md5
                 except (OSError, ValueError):
                     pass
-            raise RuntimeError(f"OSM: failed to fetch Geofabrik checksum {md5_url}: {err}") from err
+            raise RuntimeError(f"OSM: failed to fetch Geofabrik checksum from {base_urls}: {last_err}") from last_err
+
+        pbf_url = selected_pbf_url
+        md5_url = selected_md5_url
 
         target_gen = _gen_path(expected_md5)
         if target_gen.is_file() and target_gen.stat().st_size > 0 and _file_md5(target_gen) == expected_md5:

@@ -357,3 +357,53 @@ def test_run_pgosm_import_falls_back_to_pgosm_download_when_prefetch_fails(monke
     ]
     assert len(docker_exec_calls) == 1
     assert all(not arg.startswith("--input-file=") for arg in docker_exec_calls[0])
+
+
+def test_geofabrik_base_urls_parses_default_override_and_rejects_invalid(monkeypatch):
+    osm, _ = _load_osm_module()
+    monkeypatch.delenv("OSM_GEOFABRIK_BASE_URL", raising=False)
+    assert osm._geofabrik_base_urls() == ["https://download.geofabrik.de"]
+
+    monkeypatch.setenv("OSM_GEOFABRIK_BASE_URL", "https://mirror.example.org/osm/, https://download.geofabrik.de/")
+    assert osm._geofabrik_base_urls() == ["https://mirror.example.org/osm", "https://download.geofabrik.de"]
+
+    monkeypatch.setenv("OSM_GEOFABRIK_BASE_URL", "ftp://invalid.example.org/osm")
+    with pytest.raises(ValueError, match="invalid OSM_GEOFABRIK_BASE_URL"):
+        osm._geofabrik_base_urls()
+
+
+def test_prefetch_geofabrik_pbf_falls_back_to_second_base_url(tmp_path, monkeypatch):
+    osm, _ = _load_osm_module()
+    monkeypatch.setenv("OSM_GEOFABRIK_BASE_URL", "https://primary.example.org/osm,https://backup.example.org/osm")
+    infdb = MagicMock()
+    infdb.get_toolname.return_value = "infdb-import"
+    infdb.get_config_path.return_value = str(tmp_path)
+    cfg = {"region": "europe/germany", "subregion": "bayern"}
+    log = MagicMock()
+
+    payload = b"mirror-pbf-bytes"
+    digest = hashlib.md5(payload).hexdigest()
+    seen_urls: list[str] = []
+
+    def fake_download(url, dest, _log, timeout=60):
+        seen_urls.append(url)
+        if url.startswith("https://primary.example.org"):
+            raise OSError("primary unreachable")
+        if url.endswith(".md5"):
+            dest.write_text(f"{digest}  bayern-latest.osm.pbf\n", encoding="utf-8")
+        else:
+            dest.write_bytes(payload)
+
+    with patch.object(osm, "_download_to_path", side_effect=fake_download):
+        result = osm._prefetch_geofabrik_pbf(infdb, cfg, log)
+
+    assert result is not None
+    cached_pbf, pbf_name, actual_md5 = result
+    assert pbf_name == "bayern-latest.osm.pbf"
+    assert actual_md5 == digest
+    assert cached_pbf.read_bytes() == payload
+    assert seen_urls == [
+        "https://primary.example.org/osm/europe/germany/bayern-latest.osm.pbf.md5",
+        "https://backup.example.org/osm/europe/germany/bayern-latest.osm.pbf.md5",
+        "https://backup.example.org/osm/europe/germany/bayern-latest.osm.pbf",
+    ]
