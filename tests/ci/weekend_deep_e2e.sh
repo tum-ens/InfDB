@@ -89,14 +89,16 @@ volume_exists() {
     docker volume inspect "$1" >/dev/null 2>&1
 }
 
-# Execute SQL over TCP (-h 127.0.0.1) so scram-sha-256 password auth is always exercised.
+# Execute SQL over the container's bridge IP (not 127.0.0.1 trust) so scram-sha-256 password auth is enforced.
 psql_as_role() {  # instance_name role password sql
     local name=$1 role=$2 pw=$3 sql=$4
     instance "$name" bash -c '
         set -a; source .env; set +a
-        docker compose exec -T -e PGPASSWORD="$1" postgres \
-            psql -h 127.0.0.1 -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
-            -U "$0" -d "$SERVICES_POSTGRES_DB" -At -c "$2"
+        docker compose exec -T -e PGPASSWORD="$1" postgres bash -lc '\''
+            pg_ip=$(hostname -i | awk "{print \$1}")
+            exec psql -h "$pg_ip" -v ON_ERROR_STOP=1 -v VERBOSITY=verbose \
+                -U "$1" -d "$2" -At -c "$3"
+        '\'' _ "$0" "$SERVICES_POSTGRES_DB" "$2"
     ' "$role" "$pw" "$sql"
 }
 
