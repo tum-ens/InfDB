@@ -19,6 +19,7 @@
 #   bash tests/ci/weekend_deep_e2e.sh                    # run all 5 phases
 #   WEEKEND_PHASES=1,4 bash tests/ci/weekend_deep_e2e.sh # run selected phases
 #   WEEKEND_EXTRA_AGS="" bash tests/ci/weekend_deep_e2e.sh # skip extra AGS in Phase 5
+#   CI_DEMO_IMPORT_VOLUME=infdb-ci-my-cache bash tests/ci/weekend_deep_e2e.sh # manual cache override (disallowed on schedule)
 #   bash tests/ci/weekend_deep_e2e.sh --list-phases      # print phase catalogue and exit
 #   bash tests/ci/weekend_deep_e2e.sh --cleanup-only     # after_script cleanup
 set -euo pipefail
@@ -30,7 +31,15 @@ PRIMARY_AGS="${WEEKEND_PRIMARY_AGS:-09185149}"
 EXTRA_AGS="${WEEKEND_EXTRA_AGS-09780139}"
 PHASES_RAW="${WEEKEND_PHASES:-all}"
 PG17_IMAGE="${WEEKEND_PG17_IMAGE:-postgis/postgis:17-3.5}"
-VOLUME="${CI_DEMO_IMPORT_VOLUME:-infdb-ci-demo-import-cache}"
+if [ -n "${CI_DEMO_IMPORT_VOLUME:-}" ]; then
+    VOLUME="$CI_DEMO_IMPORT_VOLUME"
+    IMPORT_VOLUME_DISPOSABLE=0
+else
+    VOLUME="infdb-ci-${RUN_ID}-weekend-import-data"
+    IMPORT_VOLUME_DISPOSABLE=1
+fi
+PGOSM_VOLUME="infdb-ci-${RUN_ID}-weekend-pgosm-data"
+PGOSM_CONTAINER="infdb-ci-${RUN_ID}-pgosm"
 UV_CACHE_VOLUME="infdb-ci-${RUN_ID}-weekend-uv-cache"
 INFDB_DB_IMAGE="infdb/db:ci-weekend-${RUN_ID}"
 INFDB_IMPORT_IMAGE="infdb/infdb-import:ci-weekend-${RUN_ID}"
@@ -87,6 +96,32 @@ phase_enabled() {
 
 volume_exists() {
     docker volume inspect "$1" >/dev/null 2>&1
+}
+
+volume_owned_by_run() {
+    local label
+    label=$(docker volume inspect -f '{{index .Labels "infdb.ci.run_id"}}' "$1" 2>/dev/null || true)
+    [ "$label" = "$RUN_ID" ]
+}
+
+create_disposable_volume() {
+    docker volume create --label "infdb.ci.weekend=1" --label "infdb.ci.run_id=${RUN_ID}" "$1" >/dev/null
+}
+
+remove_owned_volume() {
+    local vol=$1
+    if ! volume_exists "$vol"; then
+        return 0
+    fi
+    if ! volume_owned_by_run "$vol"; then
+        echo "Skipping volume removal for ${vol}: not owned by RUN_ID=${RUN_ID}" >&2
+        return 0
+    fi
+    if ! docker volume rm -f "$vol" >/dev/null 2>&1 || volume_exists "$vol"; then
+        echo "WARN: failed to remove disposable volume ${vol} (RUN_ID=${RUN_ID})" >&2
+        return 1
+    fi
+    return 0
 }
 
 # Execute SQL over the container's bridge IP (not 127.0.0.1 trust) so scram-sha-256 password auth is enforced.
@@ -205,7 +240,7 @@ PY
 write_final_report() {  # status
     local overall_status=$1
     [ -d "$WORK" ] || return 0
-    "$PYTHON_BIN" - "$REPORT_PATH" "$RUN_ID" "$overall_status" "$SELECTED_PHASES" "$EVIDENCE_FILE" "$CHECKS_FILE" "${WORK}/weekend_plausibility_report.json" "${CI_COMMIT_SHA:-local}" "${DB_IMAGE_ID:-}" "${IMPORT_IMAGE_ID:-}" <<'PY'
+    "$PYTHON_BIN" - "$REPORT_PATH" "$RUN_ID" "$overall_status" "$SELECTED_PHASES" "$EVIDENCE_FILE" "$CHECKS_FILE" "${WORK}/weekend_plausibility_report.json" "${CI_COMMIT_SHA:-local}" "${DB_IMAGE_ID:-}" "${IMPORT_IMAGE_ID:-}" "$VOLUME" "$IMPORT_VOLUME_DISPOSABLE" "$PGOSM_VOLUME" "${CI_PIPELINE_SOURCE:-local}" <<'PY'
 import json, sys
 from pathlib import Path
 
@@ -220,7 +255,11 @@ from pathlib import Path
     commit_sha,
     db_image_id,
     import_image_id,
-) = sys.argv[1:11]
+    import_volume,
+    import_volume_disposable,
+    pgosm_volume,
+    pipeline_source,
+) = sys.argv[1:15]
 selected = [int(x) for x in selected_raw.split() if x.strip()]
 phases = []
 ev = Path(evidence_path)
@@ -244,6 +283,10 @@ report = {
     "commit_sha": commit_sha,
     "db_image_id": db_image_id,
     "import_image_id": import_image_id,
+    "pipeline_source": pipeline_source,
+    "import_volume": import_volume,
+    "import_volume_disposable": import_volume_disposable == "1",
+    "pgosm_volume": pgosm_volume,
     "status": overall_status,
     "selected_phases": selected,
     "completed_phases": completed,
@@ -273,9 +316,9 @@ cleanup() {
         fi
     fi
 
-    docker rm -f "$PG17_CONTAINER" >/dev/null 2>&1 || true
+    docker rm -f "$PG17_CONTAINER" "$PGOSM_CONTAINER" >/dev/null 2>&1 || true
 
-    local inst ags tool_project cid net
+    local inst ags tool_project cid net cleanup_failed=0
     for inst in central consumer; do
         for ags in "$PRIMARY_AGS" "$EXTRA_AGS"; do
             [ -z "$ags" ] && continue
@@ -290,9 +333,21 @@ cleanup() {
     done
 
     remove_instances central consumer restore
-    docker volume rm -f "$UV_CACHE_VOLUME" >/dev/null 2>&1 || true
-    remove_workdir
+    if [ "$IMPORT_VOLUME_DISPOSABLE" -eq 1 ]; then
+        remove_owned_volume "$VOLUME" || cleanup_failed=1
+    fi
+    remove_owned_volume "$PGOSM_VOLUME" || cleanup_failed=1
+    remove_owned_volume "$UV_CACHE_VOLUME" || cleanup_failed=1
+    if [ "$cleanup_failed" -eq 0 ]; then
+        remove_workdir
+    else
+        echo "WARN: retaining ${WORK} ownership marker so after_script --cleanup-only can retry volume cleanup" >&2
+    fi
     docker rmi -f "$INFDB_DB_IMAGE" "$INFDB_IMPORT_IMAGE" >/dev/null 2>&1 || true
+    if [ "$cleanup_failed" -ne 0 ] && [ "${SUITE_PASSED}" -eq 1 ]; then
+        exit 1
+    fi
+    return "$cleanup_failed"
 }
 
 if [ "${1:-}" = "--cleanup-only" ]; then
@@ -300,7 +355,7 @@ if [ "${1:-}" = "--cleanup-only" ]; then
         VOLUME_OWNED=1
     fi
     cleanup
-    exit 0
+    exit $?
 fi
 
 SELECTED_PHASES=$("$PYTHON_BIN" "$REPO/tests/ci/check_weekend_plausibility.py" --parse-phases "$PHASES_RAW")
@@ -317,11 +372,23 @@ if [ "${CI_PIPELINE_SOURCE:-}" = "schedule" ]; then
         || fail "Scheduled weekend qualification requires all phases (1 2 3 4 5), got '${SELECTED_PHASES}'"
     [ -n "$EXTRA_AGS" ] && [ "$EXTRA_AGS" != "$PRIMARY_AGS" ] \
         || fail "Scheduled weekend qualification requires two distinct AGSs (PRIMARY=${PRIMARY_AGS}, EXTRA=${EXTRA_AGS:-empty})"
+    [ "$IMPORT_VOLUME_DISPOSABLE" -eq 1 ] \
+        || fail "Scheduled weekend qualification requires a fresh disposable import volume (unset CI_DEMO_IMPORT_VOLUME)"
+fi
+if [ "$IMPORT_VOLUME_DISPOSABLE" -eq 0 ]; then
+    [[ "$VOLUME" =~ ^infdb-ci-[A-Za-z0-9_.-]+$ ]] \
+        || fail "Manual CI_DEMO_IMPORT_VOLUME override must start with 'infdb-ci-', got '${VOLUME}'"
 fi
 
 validate_workdir || exit 1
 if [ -e "$WORK" ] && ! workdir_owned; then
     fail "Refusing to reuse non-owned existing directory $WORK"
+fi
+if [ "$IMPORT_VOLUME_DISPOSABLE" -eq 1 ] && volume_exists "$VOLUME"; then
+    fail "Disposable import volume $VOLUME already exists before test"
+fi
+if volume_exists "$PGOSM_VOLUME"; then
+    fail "Disposable pgosm volume $PGOSM_VOLUME already exists before test"
 fi
 if volume_exists "$UV_CACHE_VOLUME"; then
     fail "Disposable volume $UV_CACHE_VOLUME already exists before test"
@@ -335,7 +402,7 @@ VOLUME_OWNED=1
 trap cleanup EXIT
 
 print_versions
-echo "RUN_ID=${RUN_ID} PHASES=[${SELECTED_PHASES}] PRIMARY_AGS=${PRIMARY_AGS} EXTRA_AGS=${EXTRA_AGS:-none}"
+echo "RUN_ID=${RUN_ID} PHASES=[${SELECTED_PHASES}] PRIMARY_AGS=${PRIMARY_AGS} EXTRA_AGS=${EXTRA_AGS:-none} IMPORT_VOLUME=${VOLUME} (disposable=${IMPORT_VOLUME_DISPOSABLE})"
 
 if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
     export DOCKER_DEFAULT_PLATFORM=linux/amd64
@@ -351,7 +418,11 @@ docker build -t "$INFDB_DB_IMAGE" "$REPO/services/infdb-db"
 docker build -t "$INFDB_IMPORT_IMAGE" "$REPO/services/infdb-import"
 DB_IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$INFDB_DB_IMAGE")
 IMPORT_IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$INFDB_IMPORT_IMAGE")
-docker volume create "$UV_CACHE_VOLUME" >/dev/null
+if [ "$IMPORT_VOLUME_DISPOSABLE" -eq 1 ]; then
+    create_disposable_volume "$VOLUME"
+fi
+create_disposable_volume "$PGOSM_VOLUME"
+create_disposable_volume "$UV_CACHE_VOLUME"
 
 CENTRAL_READY=0
 PRIMARY_LINEAR_DONE=0
@@ -368,6 +439,8 @@ ensure_central_instance() {
     set_env "$WORK/central/.env" SERVICES_POSTGRES_TOOL_PASSWORD "$TOOL_PASS"
     set_env "$WORK/central/.env" SERVICES_POSTGRES_TOOL_SCHEMAS basedata
     set_env "$WORK/central/.env" INFDB_IMPORT_ON_START true
+    set_env "$WORK/central/.env" OSM_PGOSM_VOLUME "$PGOSM_VOLUME"
+    set_env "$WORK/central/.env" OSM_PGOSM_CONTAINER "$PGOSM_CONTAINER"
 
     "$PYTHON_BIN" "$REPO/tests/ci/configure_ci_import.py" \
         --configs "$WORK/central/configs" \

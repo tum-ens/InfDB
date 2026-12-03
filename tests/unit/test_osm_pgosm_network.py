@@ -407,3 +407,20 @@ def test_prefetch_geofabrik_pbf_falls_back_to_second_base_url(tmp_path, monkeypa
         "https://backup.example.org/osm/europe/germany/bayern-latest.osm.pbf.md5",
         "https://backup.example.org/osm/europe/germany/bayern-latest.osm.pbf",
     ]
+
+
+def test_pgosm_volume_and_container_env_overrides(monkeypatch) -> None:
+    osm, _ = _load_osm_module()
+    monkeypatch.delenv("OSM_PGOSM_VOLUME", raising=False)
+    monkeypatch.delenv("OSM_PGOSM_CONTAINER", raising=False)
+    assert osm._pgosm_volume() == "pgosm-data"
+    assert osm._pgosm_container() == "infdb_pgosm"
+
+    monkeypatch.setenv("OSM_PGOSM_VOLUME", "infdb-ci-99-weekend-pgosm-data")
+    monkeypatch.setenv("OSM_PGOSM_CONTAINER", "infdb-ci-99-pgosm")
+    assert osm._pgosm_volume() == "infdb-ci-99-weekend-pgosm-data"
+    assert osm._pgosm_container() == "infdb-ci-99-pgosm"
+
+    monkeypatch.setenv("OSM_PGOSM_VOLUME", "../bad/volume")
+    with pytest.raises(ValueError, match="invalid OSM_PGOSM_VOLUME"):
+        osm._pgosm_volume()

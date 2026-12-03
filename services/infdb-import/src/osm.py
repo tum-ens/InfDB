@@ -44,6 +44,25 @@ _PGOSM_IMAGE = "rustprooflabs/pgosm-flex"
 _PGOSM_PLATFORM = "linux/amd64"  # pgosm-flex publishes amd64 images only
 _PGOSM_CONTAINER = "infdb_pgosm"
 _PGOSM_VOLUME = "pgosm-data"  # caches the downloaded .osm.pbf between runs
+_SAFE_DOCKER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _pgosm_docker_name(env_var: str, default: str) -> str:
+    """Return a validated Docker container or volume name from ``env_var`` or ``default``."""
+    raw = os.getenv(env_var, "").strip()
+    if not raw:
+        return default
+    if not _SAFE_DOCKER_NAME_RE.match(raw):
+        raise ValueError(f"OSM: invalid {env_var} value {raw!r}")
+    return raw
+
+
+def _pgosm_container() -> str:
+    return _pgosm_docker_name("OSM_PGOSM_CONTAINER", _PGOSM_CONTAINER)
+
+
+def _pgosm_volume() -> str:
+    return _pgosm_docker_name("OSM_PGOSM_VOLUME", _PGOSM_VOLUME)
 
 
 # ------------------------------------------------------------------------------------
@@ -425,8 +444,11 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         log.warning("OSM: Geofabrik prefetch failed (%s); falling back to pgosm-flex download/archive.", err)
         prefetched = None
 
+    pgosm_container = _pgosm_container()
+    pgosm_volume = _pgosm_volume()
+
     # Remove any stale container left over from a previous failed run.
-    utils.do_cmd(infdb, ["docker", "rm", "-f", _PGOSM_CONTAINER])
+    utils.do_cmd(infdb, ["docker", "rm", "-f", pgosm_container])
 
     # The daemon's architecture matters, not the one of this import container.
     server_arch = _docker_server_arch()
@@ -454,7 +476,7 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         "run",
         "-d",
         "--name",
-        _PGOSM_CONTAINER,
+        pgosm_container,
         "--platform",
         _PGOSM_PLATFORM,
         *network_args,
@@ -474,7 +496,7 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         "-e",
         f"POSTGRES_PASSWORD={p['password']}",
         "-v",
-        f"{_PGOSM_VOLUME}:/app/output",
+        f"{pgosm_volume}:/app/output",
         _PGOSM_IMAGE,
     ]
     if utils.do_cmd(infdb, run_cmd) != 0:
@@ -488,19 +510,19 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         raise RuntimeError(f"OSM: failed to start pgosm-flex container.{hint}")
 
     try:
-        _wait_for_internal_pg(_PGOSM_CONTAINER, log)
+        _wait_for_internal_pg(pgosm_container, log)
         staged_input_file: str | None = None
         if prefetched is not None:
             pbf_path, container_filename, expected_md5 = prefetched
             staged_input_file = _stage_pbf_in_container(
-                infdb, _PGOSM_CONTAINER, pbf_path, container_filename, expected_md5, log
+                infdb, pgosm_container, pbf_path, container_filename, expected_md5, log
             )
 
         # Step 2: run the import (imports the whole subregion into staging).
         exec_cmd = [
             "docker",
             "exec",
-            _PGOSM_CONTAINER,
+            pgosm_container,
             "python3",
             "docker/pgosm_flex.py",
             f"--ram={cfg['ram']}",
@@ -526,7 +548,7 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
             raise RuntimeError("OSM: pgosm_flex.py import failed")
     finally:
         # Always remove the helper container; the .osm.pbf stays cached in the volume.
-        utils.do_cmd(infdb, ["docker", "rm", "-f", _PGOSM_CONTAINER])
+        utils.do_cmd(infdb, ["docker", "rm", "-f", pgosm_container])
 
 
 # ------------------------------------------------------------------------------------

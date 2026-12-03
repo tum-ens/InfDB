@@ -37,6 +37,8 @@ services:
             - WEBDAV_NEED_INTERNAL_USERNAME=${WEBDAV_NEED_INTERNAL_USERNAME:-}
             - WEBDAV_NEED_INTERNAL_ACCESS_TOKEN=${WEBDAV_NEED_INTERNAL_ACCESS_TOKEN:-}
             - OSM_GEOFABRIK_BASE_URL=${OSM_GEOFABRIK_BASE_URL:-}
+            - OSM_PGOSM_VOLUME=${OSM_PGOSM_VOLUME:-}
+            - OSM_PGOSM_CONTAINER=${OSM_PGOSM_CONTAINER:-}
 
     # Run this one-off service to set up FDW metadata without invoking the
     # importer, which drops/reloads local data schemas as part of its workflow.
