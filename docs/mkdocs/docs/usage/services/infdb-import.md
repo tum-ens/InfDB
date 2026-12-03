@@ -30,16 +30,16 @@ The configuration of the infdb-import service is controlled via environment vari
 # SERVICE ACTIVATION
 # ==============================================================================
 # Select profiles to activate
-COMPOSE_PROFILES=...,opendata,...  # (1)
+COMPOSE_PROFILES=...,import,...  # (1)
 
 # ==============================================================================
 # DATA IMPORTER AND LOADER (infdb-import)
 # ==============================================================================
-# Profile: opendata
+# Profile: import
 # Path to the yaml configuration file for the infdb-import "configs/config-infdb-import.yml"
 ```
 
-1.  **Activate service**: The `opendata` profile must be included in the list to activate the infdb-import service.
+1.  **Activate service**: The `import` profile must be included in the list to activate the infdb-import service (or run `bash infdb.sh import` directly).
 
 ### YAML Configuration
 
@@ -62,7 +62,7 @@ infdb-import:
     scope:
         - "09162000"  # Municipality Key (AGS)
     config-infdb: "config-infdb.yml"
-    
+
     # Database Connection (uses defaults if None)
     hosts:
         postgres:
@@ -71,8 +71,8 @@ infdb-import:
             db: None
             host: None
             exposed_port: None
-            epsg: None 
-            
+            epsg: None
+
     sources:
         zensus_2022:
             status: active
@@ -85,8 +85,16 @@ infdb-import:
                   url: https://www.destatis.de/static/DE/zensus/gitterdaten/Zensus2022_Bevoelkerungszahl.zip
 ```
 
+The Foreign Data Wrapper (FDW) to a central InfDB instance is configured in its own block `infdb-import.fdw`, beside `sources`. Set `fdw.status: active` to set it up before the import; see the template `configs/config-infdb-import.yml.template` for the connection settings.
+
 ## Data Storage
-The downloaded and processed raw data files are stored in a dedicated volume within the Docker environment (`infdb-import-data`). This ensures persistence between runs while allowing easy removal without enhanced privileges.
+The downloaded and processed raw data files are stored in a shared external Docker volume (`IMPORT_DATA_VOLUME`, default `infdb-import-data`). `infdb.sh start` and `infdb.sh import` create this volume on demand if it does not exist yet, while `infdb.sh remove` leaves it intact so other installations on the same host keep their cached downloads. To delete the shared cache explicitly, run `docker volume rm infdb-import-data`. When running services without `infdb.sh` (e.g., `services/infdb-http`), create the volume once via `docker volume create infdb-import-data`.
+
+!!! note "OpenStreetMap on ARM hosts (e.g. Apple Silicon)"
+    The OSM source starts the [pgosm-flex](https://github.com/rustprooflabs/pgosm-flex) container via the host Docker daemon. pgosm-flex only publishes `linux/amd64` images, so on ARM hosts it runs under amd64 emulation, which is noticeably slower. Docker Desktop provides this emulation by default (enable "Use Rosetta for x86_64/amd64 emulation" for better speed); on native Linux ARM hosts, register it once with `docker run --privileged --rm tonistiigi/binfmt --install amd64`.
+
+## Import Status
+At the end of a run, the import logs which steps succeeded and which failed: the BKG boundaries, every loader process and the derived building tables (`building_view`, `building_surface`). If any of them failed, the container exits with code 1, so `./infdb.sh import` and CI report the failed import. A failed step does not stop the others: the loaders still run when BKG fails (they use the boundaries already in the database), and Open-Meteo loads all remaining variables before it reports the failed ones with their grid id. OSM fails when the pgosm-flex import leaves the staging schema unpopulated.
 
 ## Developer Guide: Registering New Data Sources
 
@@ -105,7 +113,7 @@ The downloaded and processed raw data files are stored in a dedicated volume wit
 ### Registration Process
 
 1.  **Create Script**: Create a new script in `src/` (e.g., `src/mydata.py`).
-2.  **Implement Load Function**: Implement a `load(infdb: InfDB)` function.
+2.  **Implement Load Function**: Implement a `load(infdb: InfDB)` function. Log errors with the source and file or AGS, then let them propagate (or call `sys.exit(1)`), so the loader is reported as failed.
 3.  **Import**: In `main.py`, import your script:
     ```python
     from src import mydata
@@ -118,3 +126,12 @@ The downloaded and processed raw data files are stored in a dedicated volume wit
 
 ## License
 The infdb-import service is released under Apache License 2.0, a permissive Open Source license that allows for wide usage and distribution with minimal restrictions. See the [LICENSE](https://www.apache.org/licenses/LICENSE-2.0) file for more details.
+
+## Optional synthetic building probabilities
+
+After configuring the Zenodo source in the root `.env`, run
+`bash infdb.sh import --synthetic` to import normal source data and then load
+synthetic age/heating probabilities for the same YAML municipality scope.
+Use `bash infdb.sh import --synthetic-only` to reuse existing source data.
+See the [synthetic building import guide](../../tools/synthetic-building-import.md)
+for configuration, caching, validation, and output tables.

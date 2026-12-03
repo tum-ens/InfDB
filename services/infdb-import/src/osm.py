@@ -1,5 +1,6 @@
 import logging
 import subprocess
+import sys
 import time
 
 from pyinfdb import InfDB
@@ -25,6 +26,7 @@ log = logging.getLogger(__name__)
 # ====================================================================================
 
 _PGOSM_IMAGE = "rustprooflabs/pgosm-flex"
+_PGOSM_PLATFORM = "linux/amd64"  # pgosm-flex publishes amd64 images only
 _PGOSM_CONTAINER = "infdb_pgosm"
 _PGOSM_VOLUME = "pgosm-data"  # caches the downloaded .osm.pbf between runs
 
@@ -63,6 +65,19 @@ def _wait_for_internal_pg(name: str, log, tries: int = 45, delay: int = 2) -> No
     log.warning("OSM: pgosm internal Postgres not ready after %ds; proceeding anyway.", tries * delay)
 
 
+def _docker_server_arch() -> str:
+    """Architecture of the Docker daemon (e.g. 'amd64', 'arm64'); '' if unknown."""
+    try:
+        return subprocess.run(
+            ["docker", "version", "--format", "{{.Server.Arch}}"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
     """Run the two-step pgosm-flex workflow against the infdb database (external mode)."""
     log = infdb.get_worker_logger()
@@ -73,32 +88,65 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
     # Remove any stale container left over from a previous failed run.
     utils.do_cmd(infdb, ["docker", "rm", "-f", _PGOSM_CONTAINER])
 
+    # The daemon's architecture matters, not the one of this import container.
+    server_arch = _docker_server_arch()
+    emulated = server_arch not in ("", "amd64")
+    if emulated:
+        log.info(
+            "OSM: Docker host is %s; running amd64-only pgosm-flex image under emulation (%s). Expect a slower import.",
+            server_arch,
+            _PGOSM_PLATFORM,
+        )
+
     # Step 1: start pgosm-flex (boots its internal Postgres, stays alive for exec).
     # POSTGRES_HOST != localhost => pgosm-flex will NOT drop/create the DB; it writes
     # into the already-running infdb database.
     run_cmd = [
-        "docker", "run", "-d", "--name", _PGOSM_CONTAINER,
+        "docker",
+        "run",
+        "-d",
+        "--name",
+        _PGOSM_CONTAINER,
+        "--platform",
+        _PGOSM_PLATFORM,
         # Let the container reach a host-published database via
         # 'host.docker.internal'; ignored when POSTGRES_HOST is a real IP.
-        "--add-host", "host.docker.internal:host-gateway",
-        "-e", f"POSTGRES_HOST={p['host']}",
-        "-e", f"POSTGRES_PORT={p['exposed_port']}",
-        "-e", f"POSTGRES_DB={p['db']}",
-        "-e", f"POSTGRES_USER={p['user']}",
-        "-e", f"POSTGRES_PASSWORD={p['password']}",
-        "-v", f"{_PGOSM_VOLUME}:/app/output",
+        "--add-host",
+        "host.docker.internal:host-gateway",
+        "-e",
+        f"POSTGRES_HOST={p['host']}",
+        "-e",
+        f"POSTGRES_PORT={p['exposed_port']}",
+        "-e",
+        f"POSTGRES_DB={p['db']}",
+        "-e",
+        f"POSTGRES_USER={p['user']}",
+        "-e",
+        f"POSTGRES_PASSWORD={p['password']}",
+        "-v",
+        f"{_PGOSM_VOLUME}:/app/output",
         _PGOSM_IMAGE,
     ]
     if utils.do_cmd(infdb, run_cmd) != 0:
-        raise RuntimeError("OSM: failed to start pgosm-flex container")
+        hint = (
+            f" The Docker host is {server_arch}: enable amd64 emulation (Docker Desktop: "
+            "'Use Rosetta for x86_64/amd64 emulation'; Linux: "
+            "'docker run --privileged --rm tonistiigi/binfmt --install amd64')."
+            if emulated
+            else ""
+        )
+        raise RuntimeError(f"OSM: failed to start pgosm-flex container.{hint}")
 
     try:
         _wait_for_internal_pg(_PGOSM_CONTAINER, log)
 
         # Step 2: run the import (downloads the whole subregion, imports into staging).
         exec_cmd = [
-            "docker", "exec", _PGOSM_CONTAINER,
-            "python3", "docker/pgosm_flex.py",
+            "docker",
+            "exec",
+            _PGOSM_CONTAINER,
+            "python3",
+            "docker/pgosm_flex.py",
             f"--ram={cfg['ram']}",
             f"--region={cfg['region']}",
             f"--subregion={cfg['subregion']}",
@@ -198,8 +246,10 @@ def load(infdb: InfDB) -> bool:
             _run_pgosm_import(infdb, cfg)
             with engine.connect() as conn:
                 if not _staging_is_populated(conn, staging_schema):
-                    log.warning("OSM: staging schema '%s' still not populated after import; skipping.", staging_schema)
-                    return True
+                    raise RuntimeError(
+                        f"OSM: staging schema '{staging_schema}' is still not populated after the pgosm-flex "
+                        f"import of {cfg['region']}/{cfg['subregion']} (no {staging_schema}.pgosm_flex table)."
+                    )
         else:
             log.info("OSM: staging schema '%s' already present; skipping download.", staging_schema)
 
@@ -214,14 +264,9 @@ def load(infdb: InfDB) -> bool:
         with engine.connect() as conn:
             conn.execute(text(f"CREATE SCHEMA IF NOT EXISTS {target_schema};"))
             conn.execute(text(f"DROP TABLE IF EXISTS {target_schema}.{scope_table};"))
+            conn.execute(text(f"CREATE TABLE {target_schema}.{scope_table} (geom geometry(Geometry, {srid}));"))
             conn.execute(
-                text(f"CREATE TABLE {target_schema}.{scope_table} (geom geometry(Geometry, {srid}));")
-            )
-            conn.execute(
-                text(
-                    f"INSERT INTO {target_schema}.{scope_table} (geom) "
-                    f"VALUES (ST_GeomFromText(:wkt, {srid}));"
-                ),
+                text(f"INSERT INTO {target_schema}.{scope_table} (geom) VALUES (ST_GeomFromText(:wkt, {srid}));"),
                 {"wkt": clip_wkt},
             )
             conn.execute(text(f"CREATE INDEX ON {target_schema}.{scope_table} USING GIST (geom);"))
@@ -263,21 +308,16 @@ def load(infdb: InfDB) -> bool:
                         text(
                             f'CREATE TABLE {target_schema}."{dest}" AS '
                             f'SELECT t.* FROM {staging_schema}."{tbl}" t '
-                            f'JOIN {target_schema}.{scope_table} s '
+                            f"JOIN {target_schema}.{scope_table} s "
                             f"ON ST_Intersects({t_geom}, {s_geom});"
                         )
                     )
-                    conn.execute(
-                        text(f'CREATE INDEX ON {target_schema}."{dest}" USING GIST ("{geom_col}");')
-                    )
+                    conn.execute(text(f'CREATE INDEX ON {target_schema}."{dest}" USING GIST ("{geom_col}");'))
                     clipped += 1
                 else:
                     # Non-spatial metadata / lookup tables: copy in full.
                     conn.execute(
-                        text(
-                            f'CREATE TABLE {target_schema}."{dest}" AS '
-                            f'SELECT * FROM {staging_schema}."{tbl}";'
-                        )
+                        text(f'CREATE TABLE {target_schema}."{dest}" AS SELECT * FROM {staging_schema}."{tbl}";')
                     )
                     copied += 1
                 conn.commit()
@@ -300,4 +340,4 @@ def load(infdb: InfDB) -> bool:
 
     except Exception as err:
         log.exception("An error occurred while processing OSM data: %s", str(err))
-        return False
+        sys.exit(1)

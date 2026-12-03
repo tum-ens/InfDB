@@ -33,7 +33,7 @@ services:
     volumes:
       - infdb-pygeoapi-data:/workspaces/pygeoapi:ro
     ports:
-      - "${SERVICES_PYGEOAPI_PORT}:${SERVICES_PYGEOAPI_PORT}"
+      - "${SERVICES_BIND_IP:+${SERVICES_BIND_IP}:}${SERVICES_PYGEOAPI_PORT}:${SERVICES_PYGEOAPI_PORT}"
     command: run-with-hot-reload
     depends_on:
       pygeowatch:

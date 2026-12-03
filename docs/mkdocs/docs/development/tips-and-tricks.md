@@ -99,7 +99,7 @@ sudo apt-get install -y postgresql-common
 # Run the repository setup script (press Enter when prompted)
 sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh
 sudo apt-get update
-sudo apt-get install -y postgresql-client-17
+sudo apt-get install -y postgresql-client-18
 
 pg_dump --version
 ```

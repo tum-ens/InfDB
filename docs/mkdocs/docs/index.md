@@ -40,7 +40,7 @@ The architecture of InfDB as shown in figure below is composed of two main compo
 Check out the **[Usage Guide](usage/index.md)** to install, configure and run your instance.
 
 ## Demo
-The **[Linear Heat Density](linear-heat-density/index.md)** use case demonstrates the capabilities of InfDB in the context of municipal heat planning (KWP). 
+The **[Linear Heat Density](linear-heat-density/index.md)** use case demonstrates the capabilities of InfDB in the context of municipal heat planning (KWP).
 ![](linear-heat-density/liz-browser.png)
 
 ## Contribution
@@ -49,4 +49,4 @@ Check out the **[Developer Guide](development/index.md)** to learn how to contri
 
 ## Feedback and contributions
 
-The content of this documentation is brand new! If you encounter a mistake, notice missing content, or have any other input, please get in touch on [GitHub discussions](https://github.com/InfDB/InfDB/discussions), or submit an issue.
+The content of this documentation is brand new! If you encounter a mistake, notice missing content, or have any other input, please get in touch on [GitHub discussions](https://github.com/tum-ens/InfDB/discussions), or submit an issue.

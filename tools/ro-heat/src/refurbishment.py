@@ -63,15 +63,17 @@ def simulate_refurbishment(
         dist_params = dict(cfg["distribution_parameters"])
         dist_params["size"] = df.shape[0]
 
-        refurbishment_offsets = DataFrame(index=df.index)
-        n_refurbs = 0
+        offsets: Dict[str, np.ndarray] = {}
+        offsets_sum = np.zeros(df.shape[0], dtype=int)
 
-        # Keep sampling while at least one object is still <= until_year
-        while any(df[age_column] + refurbishment_offsets.sum(axis=1) <= until_year):
-            refurbishment_offsets[f"{component}_{n_refurbs}"] = (
-                distribution(random_number_generator, dist_params).round().astype(int)
-            )
-            n_refurbs += 1
+        # Keep sampling refurbishment offsets while at least one object is still <= until_year
+        while any(df[age_column] + offsets_sum <= until_year):
+            # Sample the next refurbishment offset in years for all buildings
+            offset = distribution(random_number_generator, dist_params).round().astype(int)
+            offsets[f"{component}_{len(offsets)}"] = offset
+            offsets_sum += offset
+
+        refurbishment_offsets = DataFrame(offsets, index=df.index)
 
         refurb_cum_sum = refurbishment_offsets.cumsum(axis=1).astype(int)
         refurb_years = refurb_cum_sum.add(df[age_column], axis=0)

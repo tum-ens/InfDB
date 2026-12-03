@@ -20,7 +20,7 @@ infdb-import:
         - "09185149" # Neuburg a. d. Donau (BY)
         # - "09%" # Bavaria (BY)
         # - "05%" # North Rhine-Westphalia (NRW)
-    multiproccesing: 
+    multiproccesing:
         status: active
         max_cores: 2    # max cores since of memory limitations to 2
     config-infdb: "config-infdb.yml" # only filename - change path in ".env" file "CONFIG_INFDB_PATH"
@@ -39,18 +39,35 @@ infdb-import:
             exposed_port: None
             epsg: None # 3035 (Europe)
         webdav:
-            username: need
-            access_token: "quake taunt tricycle uncrown barista drilling"
+            # Optional. For WebDAV-backed imports, inject credentials through
+            # WEBDAV_NEED_INTERNAL_USERNAME and
+            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN; never commit secrets here.
+            username: None
+            access_token: None
     fdw:
-        status: not-inactive # set to "active" to enable FDW setup
+        status: not-active # set to "active" to enable FDW setup
+        server_name: "infdb_central_server"
         central_db:
-            host: "host.docker.internal"  # Central InfDB instance host
-            port: 54328  # Central InfDB instance port
-            db: "infdb"  # Central InfDB database name
-            user: "infdb_user"  # Central InfDB user
-            password: "infdb"  # Central InfDB password
-        foreign_schema: "opendata"  # Schema to import via FDW
-        local_schema: "opendata_fdw"  # Local schema name for FDW mapping
+            # Set through deployment environment variables. Production must use
+            # the central database's private DNS/service endpoint and PostgreSQL
+            # service port, not a host-published development port.
+            host: "None"
+            port: "None"
+            db: "None"
+            user: "None"
+            password: "None"
+        # Legacy single-schema format still works, but multi-schema mappings allow
+        # access to several remote schemas (e.g. opendata, citydb, optional basedata)
+        # from a single local FDW setup.
+        # Uncomment basedata below only when the central database already hosts
+        # prebuilt basedata tables and grants access via SERVICES_POSTGRES_FDW_SCHEMAS=basedata.
+        schemas:
+            - foreign_schema: "opendata"
+              local_schema: "opendata_fdw"
+            - foreign_schema: "citydb"
+              local_schema: "citydb_fdw"
+            # - foreign_schema: "basedata"
+            #   local_schema: "basedata_fdw"
         read_only: true # default is True - set to False to allow write access to foreign tables (not recommended for production)
     sources:
         package:
@@ -73,7 +90,7 @@ infdb-import:
             status: active
             schema: opendata
             prefix: bavaria
-            path: 
+            path:
                 base: "{infdb-import/path/opendata}/opendata_bavaria"
             datasets:
                 gelaendemodell_1m:
@@ -82,14 +99,14 @@ infdb-import:
                     table_name: gelaendemodell_1m
                     target_resolution: 10.0
                     srid: 25832
-                    
+
                     state_prefix: "09"
                     base_url: "https://download2.bayernwolke.de/a/dgm/dgm1/"
                     tile_size_m: 1000
                     filename_template: "{e_km}_{n_km}.tif"
                 tatsaechliche_nutzung:
                     status: not-active
-                    name: Tatsächliche Nutzung (TN) 
+                    name: Tatsächliche Nutzung (TN)
                     table_name: tatsaechliche_nutzung
                     url: "https://geodaten.bayern.de/odd/m/3/daten/tn/Nutzung_kreis.gpkg"
         osm:
@@ -139,7 +156,7 @@ infdb-import:
             hesse_bergstrasse:
               status: not-active
               base_url: "https://gds.hessen.de/downloadcenter/{date}/3D-Daten/3D-Geb%C3%A4udemodelle/3D-Geb%C3%A4udemodelle%20LoD2/Landkreis%20Bergstrasse/{city_name}-LoD2.zip"
-                
+
         bkg:
             status: active
             path:
@@ -219,15 +236,16 @@ infdb-import:
                 # - weitere_nutzung_flaeche
         plz:
             status: active
-            url: "https://hub.arcgis.com/api/download/v1/items/5b203df4357844c8a6715d7d411a8341/geojson?layers=0"
-            filename: "plz-5stellig.geojson"
+            # Layer 0 (plz-5stellig) was retired in Sep 2026; layer 4 has no einwohner/qkm/note.
+            url: "https://hub.arcgis.com/api/download/v1/items/5b203df4357844c8a6715d7d411a8341/geojson?layers=4"
+            filename: "plz-gemeinde-kreis.geojson"
             path:
                 base: "{infdb-import/path/opendata}/plz/"
                 processed: "{infdb-import/path/processed}/plz/"
             schema: opendata
             prefix: postcodes
             layer:
-                - plz-5stellig
+                - plz-gemeinde-kreis
         tabula:
             status: active
             url:
@@ -240,9 +258,12 @@ infdb-import:
         zensus_2022:
             status: active
             resolutions:
-                - 10km
-                - 1km
-                - 100m
+              - label: 10km
+                resolution_meters: 10000
+              - label: 1km
+                resolution_meters: 1000
+              - label: 100m
+                resolution_meters: 100
             years:
                 - 2022
                 - 2011
@@ -775,9 +796,10 @@ infdb-import:
             layer:
                 - "gebaeudedaten_neuburg"
         dwd:
-            # DWD (Deutscher Wetterdienst) GeoPackage from the NEED cloud (WebDAV).
+            # DWD (Deutscher Wetterdienst) GeoPackage (WebDAV).
+            # Disabled by default because it requires project credentials.
             # All layers are discovered from the file and imported into 'schema'.
-            status: active
+            status: not-active
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/dwd-waether_enhanced.gpkg"
             protocol: webdav
             username: "need-intern"
@@ -809,8 +831,8 @@ infdb-import:
             status: not-active
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/Waermebedarf_NRW-allTables.gpkg"
             protocol: webdav
-            # username: "need-intern"
-            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN: "estimator coconut scalding division scrunch explode"
+            # Inject WEBDAV_NEED_INTERNAL_USERNAME and
+            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN from the deployment secret store.
             path:
                 base: "{infdb-import/path/opendata}/nrw-opencloud/"
                 processed: "{infdb-import/path/processed}/nrw-opencloud/"
@@ -821,4 +843,29 @@ infdb-import:
                 - "Gebaeude_Fortschreibung_moderat"
                 - "Gebaeude_Fortschreibung_hoch"
                 - "Gebaeude_Fortschreibung_erhoeht"
-
+        open_mastr:
+            status: not-active
+            path: "{infdb-import/path/opendata}/open_mastr/"
+            schema: open_mastr
+            # date: "latest"
+            date: "20261001"              # <--- new snapshot every 3 Months (10. Sep 2026) (e.g. 20260701, 20260401, 20260101)
+            number_of_processes: 0        # 0 means use recommended amount
+            data:
+              - "biomass"                 #  < 10s
+              - "hydro"                   #  < 10s
+              - "balancing_area"          #  < 10s
+              - "electricity_consumer"    #  < 10s
+              - "permit"                  #  < 10s
+              - "deleted_units"           #  < 15s
+              - "deleted_market_actors"   #  < 15s
+              - "retrofit_units"          #  < 10s
+              - "nuclear"                 #  < 10s
+              - "gas"                     #  < 10s
+              - "gsgk"                    #  < 10s
+              - "wind"                    #  < 30s
+              # - "combustion"              #  < 1m
+              # - "location"                #  < 5m
+              # - "market"                  #  < 5m
+              # - "grid"                    #  < 5m
+              # - "storage"                 #  < 15m
+              # - "solar"                   #  < 20m

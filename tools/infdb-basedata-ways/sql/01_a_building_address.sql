@@ -87,8 +87,8 @@ SELECT
     b.centroid,                                                               -- add centroid for distance calculations
     regexp_replace(trim(individual_street), '\s*\d+[\w,]*$', '') AS street
 FROM {output_schema}.buildings b
-JOIN citydb.property p ON b.feature_id = p.feature_id
-JOIN citydb.address a ON p.val_address_id = a.id
+JOIN {citydb_schema}.property p ON b.feature_id = p.feature_id
+JOIN {citydb_schema}.address a ON p.val_address_id = a.id
 CROSS JOIN LATERAL unnest(string_to_array(a.street, ';')) AS individual_street
 WHERE b.gemeindeschluessel = '{ags}';
 
@@ -129,7 +129,7 @@ FROM (
         ON ba.street = wn.name
         OR ba.street = wn.name_kurz
     WHERE ST_DWithin(ba.centroid, wn.geom, 1000)          -- distance from building centroid to way
-    ORDER BY ba.building_id, wn.geom <-> ba.centroid       -- nearest way to centroid as tiebreaker
+    ORDER BY ba.building_id, wn.geom <-> ba.centroid, wn.way_id
 ) w
 WHERE b.id = w.building_id
   AND b.gemeindeschluessel = '{ags}'

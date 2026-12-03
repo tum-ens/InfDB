@@ -36,16 +36,22 @@ bash tools/tools.sh -t ro-heat 09185149
 The `tools.py` script allows you to run a profile or a single tool for multiple AGS in parallel. The script uses the `uv` to manage the python packages and dependencies.
 ```bash
 # Profile
-uv run python3 tools/tools.py -p linear [-a AGS1,AGS2,... -n NUM_WORKERS -c]
+uv run python3 tools/tools.py -p linear [-a AGS1,AGS2,... | -s STATE] [-n NUM_WORKERS] [-c]
 
 # Single Tool
-uv run python3 tools/tools.py -t ro-heat [-a AGS1,AGS2,... -n NUM_WORKERS -c]
+uv run python3 tools/tools.py -t ro-heat [-a AGS1,AGS2,... | -s STATE] [-n NUM_WORKERS] [-c]
+
+# All AGS from Bavaria in the imported scope
+uv run python3 tools/tools.py -p linear --state 09
 ```
 By default, the script will run all available AGS in InfDB with 5 parallel workers. You can adjust this with the following optional parameters:
 
 - `-a AGS1,AGS2,...`: Comma-separated list of AGS
+- `-s STATE`, `--state STATE`: Only AGS from a federal state (`01`-`16`; `09` is Bavaria)
 - `-n NUM_WORKERS`: Number of parallel workers to use (default: 5)
 - `-c`: Clean database before running
+
+The script exits with code 0 when all AGS succeed, 1 when at least one AGS failed and 130 when you cancel it with Ctrl+C, so scripts and CI can tell a cancelled run from a complete one.
 
 AGS can be found on the website of the [Statistisches Bundesamt](https://www.statistikportal.de/de/gemeindeverzeichnis). A few examples for AGS:
 
@@ -57,15 +63,16 @@ AGS can be found on the website of the [Statistisches Bundesamt](https://www.sta
 If you want to or create or integrate your own software or scripts into the InfDB ecosystem, you can use the template for a devContainer provided by the InfDB. A more detailed description can be found under Tools -> [Tools Template](dev-container/index.md).
 
 ## Python Package
-Moreover, there is a python package `infdb` that can be used to interact with the InfDB database and services. It provides functionalities for database connections, logging, configuration management, and utility functions. You can find more information about the package in the [API -> pyinfdb](../api/pyinfdb/index.md).
+Moreover, there is a python package `pyinfdb` that can be used to interact with the InfDB database and services. It provides functionalities for database connections, logging, configuration management, and utility functions. You can find more information about the package in the [API -> pyinfdb](../api/pyinfdb/index.md).
 
 
 ## Currently Integrated Tools
+
 The following tools are currently integrated with InfDB:
 
 - **[InfDB-basedata-buildings](infdb-basedata-buildings/index.md)**: Containerized pipeline to generate fundamental building data
 - **[InfDB-basedata-ways](infdb-basedata-ways/index.md)**: Containerized pipeline to generate fundamental way data
+- **[Synthetic building import](synthetic-building-import.md)**: Download Zenodo probabilities and import them for selected municipalities
+- **web-urbs** (`tools/web-urbs`): Export aggregated hourly heat-demand JSON inputs for web-urbs
 - **[pylovo-generation](https://github.com/tum-ens/pylovo)**: Python tool for generating synthetic low-voltage distribution grids
 - **[EnTiSe](https://github.com/tum-ens/EnTiSe)**: Python tool for energy time series generation and management
-
-

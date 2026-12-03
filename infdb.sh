@@ -9,7 +9,7 @@
 #
 # Usage:
 #   ./infdb.sh start
-#   ./infdb.sh import
+#   ./infdb.sh import [--synthetic | --synthetic-only]
 #   ./infdb.sh stop
 #   ./infdb.sh remove [service_name] or "*" for all services
 #
@@ -27,7 +27,7 @@ print_usage() {
     cat <<'EOF'
 Usage:
   ./infdb.sh start
-  ./infdb.sh import
+  ./infdb.sh import [--synthetic | --synthetic-only]
   ./infdb.sh stop
   ./infdb.sh remove [service_name] or "*" for all services
 EOF
@@ -44,7 +44,15 @@ ensure_from_template() {
     fi
 }
 
+# The import data volume is shared by all infDB installations on this host and declared
+# `external: true` in the compose files, so no compose project owns it and `remove` (down -v)
+# of one installation cannot delete the data of the others. `docker volume create` is idempotent.
+ensure_import_data_volume() {
+    docker volume create "${IMPORT_DATA_VOLUME:-infdb-import-data}" >/dev/null
+}
+
 cmd_start() {
+    ensure_import_data_volume
     read -r -a selected_profiles <<< "$(read_profiles)"
     echo "Selected profiles: ${selected_profiles[*]}"
 
@@ -55,7 +63,11 @@ cmd_start() {
     docker compose pull --ignore-buildable
 
     echo "=== Starting infDB ==="
-    if [ $# -eq 0 ]; then
+    if [ $# -eq 0 ] && [ "${INFDB_IMPORT_ON_START:-false}" = "true" ]; then
+        # Optional import on start (#111): like `infdb.sh import`, this starts the other services
+        # in the background and runs the importer once in the foreground; its failure fails `start`.
+        cmd_import
+    elif [ $# -eq 0 ]; then
         docker compose up --pull never -d
     elif [ "$1" = "" ]; then
         docker compose up --pull never
@@ -64,18 +76,66 @@ cmd_start() {
     fi
 
     echo "=== Successfully started InfDB. ==="
+    if [ $# -gt 0 ] && [ "${INFDB_IMPORT_ON_START:-false}" = "true" ]; then
+        echo "INFDB_IMPORT_ON_START applies to a plain './infdb.sh start' only; run './infdb.sh import' instead."
+    fi
 }
 
 cmd_import() {
+    local synthetic=false
+    local synthetic_only=false
+    local compose_args=()
+    for arg in "$@"; do
+        case "$arg" in
+            --synthetic) synthetic=true ;;
+            --synthetic-only) synthetic=true; synthetic_only=true ;;
+            *) compose_args+=("$arg") ;;
+        esac
+    done
+    if [[ "$synthetic" == true && ${#compose_args[@]} -gt 0 ]]; then
+        echo "Synthetic import flags cannot be combined with Docker Compose arguments." >&2
+        return 1
+    fi
     ensure_from_template "configs/config-infdb-import.yml" "configs/config-infdb-import.yml.template"
+    ensure_import_data_volume
 
     read -r -a selected_profiles <<< "$(read_profiles)"
-    generate_compose "${selected_profiles[@]}" "import"
+    if [[ "$synthetic" == false ]]; then
+        generate_compose "${selected_profiles[@]}" "import"
+    else
+        generate_compose "${selected_profiles[@]}" "import" "synthetic"
+    fi
 
-    echo "=== Importing data ==="
-    docker compose --profile "import" up --remove-orphans "$@" 
+    # Start any non-running background services (e.g. postgres) and wait until healthy without
+    # recreating already-running services, then run the importer in the foreground so its
+    # exit code is propagated and compose.yml is always restored afterwards.
+    local background_profiles exit_code=0
+    background_profiles=$(printf '%s\n' "${selected_profiles[@]}" | { grep -vxE "import|synthetic" || true; } | paste -sd, -)
+    if [[ -n "$background_profiles" ]]; then
+        COMPOSE_PROFILES="$background_profiles" docker compose pull --ignore-buildable || exit_code=$?
+    fi
+    if [ "$exit_code" -eq 0 ] && [[ -n "$background_profiles" ]]; then
+        COMPOSE_PROFILES="$background_profiles" docker compose up --pull never --no-recreate -d --wait --remove-orphans || exit_code=$?
+    fi
+
+    if [[ "$synthetic" == false ]]; then
+        echo "=== Importing data ==="
+        if [ "$exit_code" -eq 0 ]; then
+            docker compose --profile "import" up --pull never --exit-code-from infdb-import "${compose_args[@]}" infdb-import || exit_code=$?
+        fi
+    else
+        if [ "$exit_code" -eq 0 ] && [[ "$synthetic_only" == false ]]; then
+            echo "=== Importing source data before synthetic predictions ==="
+            docker compose --profile import run --rm --build infdb-import || exit_code=$?
+        fi
+        if [ "$exit_code" -eq 0 ]; then
+            echo "=== Importing synthetic predictions for configured scope ==="
+            docker compose --profile synthetic run --rm --build synthetic-building-import || exit_code=$?
+        fi
+    fi
 
     generate_compose "${selected_profiles[@]}"
+    return "$exit_code"
 }
 
 cmd_stop() {
@@ -141,6 +201,9 @@ EOF
         import)
             echo  "services/infdb-import/compose.yml"
             ;;
+        synthetic)
+            echo "tools/synthetic-building-import/compose.yml"
+            ;;
         opencloud)
             echo "services/infdb-opencloud/docker-compose.yml"
             ;;
@@ -154,7 +217,7 @@ EOF
 # Setup before initialization of services that require it.
 setup_services() {
     local profiles=("$@")
-    
+
     for profile in "${profiles[@]}"; do
         case "$profile" in
             lizmap)

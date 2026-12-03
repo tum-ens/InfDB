@@ -7,6 +7,7 @@ threshold, description and the SQL) and never contains any run results.
 Usage:
     uv run python3 tools/infdb-basedata-ways/checks/gen_check_docs.py
 """
+
 from __future__ import annotations
 
 import os
@@ -53,8 +54,7 @@ def _render(checks: List[Check]) -> str:
     lines.append("|-------|----------|-----------|-------|-------------|")
     for check in checks:
         lines.append(
-            f"| `{check.name}` | {check.severity} | {check.threshold} "
-            f"| {check.owner or '—'} | {check.description} |"
+            f"| `{check.name}` | {check.severity} | {check.threshold} | {check.owner or '—'} | {check.description} |"
         )
     lines.append("")
 

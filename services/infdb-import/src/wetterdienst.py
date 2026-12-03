@@ -1,3 +1,10 @@
+"""Legacy DWD loader using wetterdienst (disabled in main.py).
+
+To re-enable, add a current ``wetterdienst`` dependency back to
+``services/infdb-import/pyproject.toml``, refresh ``uv.lock``, and uncomment
+the loader entry in ``services/infdb-import/main.py``.
+"""
+
 import logging
 import multiprocessing as mp
 from datetime import datetime

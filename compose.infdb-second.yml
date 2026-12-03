@@ -1,0 +1,22 @@
+include:
+  - path: services/infdb-db/compose.yml
+networks:
+  infdb_network:
+    name: infdb-second_network
+    driver: bridge
+services:
+  pgbouncer:
+    image: pgbouncer/pgbouncer:1.25.2
+    restart: unless-stopped
+    environment:
+      DATABASES_HOST: host.docker.internal
+      DATABASES_PORT: "54328"
+      DATABASES_USER: ${PGBOUNCER_BACKEND_USER}
+      DATABASES_PASSWORD: ${PGBOUNCER_BACKEND_PASSWORD}
+      DATABASES_DBNAME: infdb
+      DATABASES_POOL_MODE: session
+      PGBOUNCER_LISTEN_PORT: "6432"
+      # Internal-only for this private experiment network.
+      PGBOUNCER_AUTH_TYPE: any
+    networks:
+      - infdb_network

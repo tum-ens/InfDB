@@ -12,7 +12,7 @@ curl -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc --fail https://
 . /etc/os-release && \
 bash -c "echo 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $VERSION_CODENAME-pgdg main' > /etc/apt/sources.list.d/pgdg.list" && \
 apt update && \
-apt install -y postgresql-client-17
+apt install -y postgresql-client-18
 
 # COPY requiremets into the container
 COPY pyproject.toml /app/pyproject.toml

@@ -25,11 +25,11 @@ WITH scoped AS (
         bs.geometry,
         fl.flaeche
     FROM {input_schema}.building_surface bs
-    LEFT JOIN citydb.feature sf
+    LEFT JOIN {citydb_schema}.feature sf
            ON sf.objectid = bs.surface_gmlid
     LEFT JOIN LATERAL (
         SELECT MAX(p.val_string)::double precision AS flaeche
-        FROM citydb.property p
+        FROM {citydb_schema}.property p
         WHERE p.feature_id = sf.id
           AND p.name = 'Flaeche'
     ) fl ON TRUE

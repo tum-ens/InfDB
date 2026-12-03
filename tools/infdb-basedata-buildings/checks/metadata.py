@@ -5,6 +5,7 @@ its metadata. This module is the single source of truth for both the runner
 (``run_checks.py``) and the documentation generator (``gen_check_docs.py``), so
 the check definition and its documentation never drift apart.
 """
+
 from __future__ import annotations
 
 import os
@@ -73,10 +74,7 @@ def load_checks(sql_dir: str = SQL_DIR) -> List[Check]:
         return []
 
     checks: List[Check] = []
-    for file_name in sorted(
-        f for f in os.listdir(sql_dir)
-        if f.endswith(".sql") and not f.endswith("_template.sql")
-    ):
+    for file_name in sorted(f for f in os.listdir(sql_dir) if f.endswith(".sql") and not f.endswith("_template.sql")):
         path = os.path.join(sql_dir, file_name)
         with open(path, "r", encoding="utf-8") as handle:
             sql_text = handle.read()

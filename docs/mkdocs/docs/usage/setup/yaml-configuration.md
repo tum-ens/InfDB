@@ -51,7 +51,7 @@ infdb-import:
         - "09185149" # Neuburg a. d. Donau (BY)
         # - "09%" # Bavaria (BY)
         # - "05%" # North Rhine-Westphalia (NRW)
-    multiproccesing: 
+    multiproccesing:
         status: active
         max_cores: 2    # max cores since of memory limitations to 2
     config-infdb: "config-infdb.yml" # only filename - change path in ".env" file "CONFIG_INFDB_PATH"
@@ -70,8 +70,8 @@ infdb-import:
             exposed_port: None
             epsg: None # 3035 (Europe)
         webdav:
-            username: need
-            access_token: "moal taunt tricycle uncrown barista testing"
+            username: None # inject via WEBDAV_NEED_INTERNAL_USERNAME in .env when needed
+            access_token: None # inject via WEBDAV_NEED_INTERNAL_ACCESS_TOKEN in .env when needed
     sources:
         package:
             status: not-active
@@ -93,7 +93,7 @@ infdb-import:
             status: active
             schema: opendata
             prefix: bavaria
-            path: 
+            path:
                 base: "{infdb-import/path/opendata}/opendata_bavaria"
             datasets:
                 gelaendemodell_1m:
@@ -102,14 +102,14 @@ infdb-import:
                     table_name: gelaendemodell_1m
                     target_resolution: 10.0
                     srid: 25832
-                    
+
                     state_prefix: "09"
                     base_url: "https://download2.bayernwolke.de/a/dgm/dgm1/"
                     tile_size_m: 1000
                     filename_template: "{e_km}_{n_km}.tif"
                 tatsaechliche_nutzung:
                     status: not-active
-                    name: Tatsächliche Nutzung (TN) 
+                    name: Tatsächliche Nutzung (TN)
                     table_name: tatsaechliche_nutzung
                     url: "https://geodaten.bayern.de/odd/m/3/daten/tn/Nutzung_kreis.gpkg"
         lod2:
@@ -214,18 +214,17 @@ infdb-import:
                 # - versorgungspunkt
                 # - weitere_nutzung_flaeche
         plz:
-            status: active 
-            url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$6693aeaa-a1c3-4b08-8969-33ea8b9c6cc7/plz-5stellig.geojson"
-            protocol: webdav
-            username: "need"
-            access_token: "quake taunt tricycle uncrown barista drilling"
+            status: active
+            # Layer 0 (plz-5stellig) was retired in Sep 2026; layer 4 has no einwohner/qkm/note.
+            url: "https://hub.arcgis.com/api/download/v1/items/5b203df4357844c8a6715d7d411a8341/geojson?layers=4"
+            filename: "plz-gemeinde-kreis.geojson"
             path:
                 base: "{infdb-import/path/opendata}/plz/"
                 processed: "{infdb-import/path/processed}/plz/"
             schema: opendata
             prefix: postcodes
             layer:
-                - plz-5stellig
+                - plz-gemeinde-kreis
         tabula:
             status: active
             url:
@@ -785,7 +784,7 @@ infdb-import:
             url: "https://cloud.ocd.need.energy/remote.php/dav/spaces/1bb5c9f8-4002-4b43-a148-2489f970c921$5720d11a-72a9-4e88-abe1-3291e0711805/Waermebedarf_NRW-allTables.gpkg"
             protocol: webdav
             # username: "need-intern"
-            # WEBDAV_NEED_INTERNAL_ACCESS_TOKEN: "estimator coconut scalding division scrunch explode"
+            # Set WEBDAV_NEED_INTERNAL_ACCESS_TOKEN in .env (do not hardcode tokens in YAML)
             path:
                 base: "{infdb-import/path/opendata}/nrw-opencloud/"
                 processed: "{infdb-import/path/processed}/nrw-opencloud/"

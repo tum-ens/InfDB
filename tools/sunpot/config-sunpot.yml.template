@@ -1,0 +1,12 @@
+# Copy to config-sunpot.yml and fill in your own values. config-sunpot.yml is ignored by git.
+CITYDBV4_DB: citydb
+CITYDBV4_USER: citydb_user
+CITYDBV4_PASSWORD: citydb_password
+CITYDBV4_EPSG: 25832
+CITYDBV4_HOST: citydbv4
+# Paths relative to the repository root
+GML_DIR: data/sonthofen/opendata/lod2/gml/
+SUNSET_DIR: data/sonthofen/sunset/
+# LRZ GitLab user and a personal access token with read_registry scope for gitlab.lrz.de:5005.
+USERNAME:
+PASSWORD:

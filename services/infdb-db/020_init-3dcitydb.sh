@@ -8,9 +8,11 @@ echo "======================================"
 echo "Initializing 3DCityDB"
 echo "======================================"
 
-# Enable PostGIS extension
+# Enable PostGIS and pgRouting extensions (pgRouting is required by basedata-buildings
+# and cannot be created at runtime by a non-superuser SERVICES_POSTGRES_TOOL_USER).
 psql -v ON_ERROR_STOP=1 --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<-EOSQL
     CREATE EXTENSION IF NOT EXISTS postgis;
+    CREATE EXTENSION IF NOT EXISTS pgrouting SCHEMA public CASCADE;
 EOSQL
 
 # Set default values if not provided

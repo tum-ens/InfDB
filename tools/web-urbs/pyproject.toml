@@ -1,0 +1,12 @@
+[project]
+name = "web-urbs"
+version = "1"
+requires-python = "==3.12.*"
+dependencies = [
+    "pyinfdb",
+    "pandas",
+    "sqlalchemy",
+]
+
+[tool.uv.sources]
+pyinfdb = { path = "/workspaces/infdb_package", editable = true }

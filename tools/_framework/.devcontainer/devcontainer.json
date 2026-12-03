@@ -40,7 +40,7 @@
 	"customizations": {
 		"vscode": {
 			"settings": {
-				"python.defaultInterpreterPath": "choose-a-name/.venv/bin/python",
+				"python.defaultInterpreterPath": "/opt/venv/bin/python",
 				"python.terminal.activateEnvironment": true,
 				"terminal.integrated.cwd": "choose-a-name"
 			},

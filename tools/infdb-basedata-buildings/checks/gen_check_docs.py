@@ -7,6 +7,7 @@ threshold, description and the SQL) and never contains any run results.
 Usage:
     uv run python3 tools/infdb-basedata-buildings/checks/gen_check_docs.py
 """
+
 from __future__ import annotations
 
 import os
@@ -15,9 +16,7 @@ from typing import List
 from metadata import Check, load_checks
 
 # Repository-root-relative output path for the generated page.
-_DOC_REL_PATH = os.path.join(
-    "docs", "mkdocs", "docs", "tools", "infdb-basedata-buildings", "data-quality-checks.md"
-)
+_DOC_REL_PATH = os.path.join("docs", "mkdocs", "docs", "tools", "infdb-basedata-buildings", "data-quality-checks.md")
 
 # tools/infdb-basedata-buildings/checks/gen_check_docs.py -> repository root
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -54,8 +53,7 @@ def _render(checks: List[Check]) -> str:
     lines.append("|-------|----------|-----------|-------|-------------|")
     for check in checks:
         lines.append(
-            f"| `{check.name}` | {check.severity} | {check.threshold} "
-            f"| {check.owner or '—'} | {check.description} |"
+            f"| `{check.name}` | {check.severity} | {check.threshold} | {check.owner or '—'} | {check.description} |"
         )
     lines.append("")
 

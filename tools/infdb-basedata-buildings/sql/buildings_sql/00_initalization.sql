@@ -1,7 +1,7 @@
 -- ============================================================
 -- 00_initalization.sql
 -- Creates shared functions and tables for parallel AGS processing
--- 
+--
 -- Purpose:
 --   - Creates shared functions used across all workers
 --   - Uses advisory lock to prevent race conditions
@@ -38,8 +38,8 @@ BEGIN
         -- predate newly added helper functions, so a buildings table alone is not
         -- sufficient evidence that initialization is complete.
         IF NOT EXISTS (
-            SELECT 1 FROM pg_tables 
-            WHERE schemaname = '{output_schema}' 
+            SELECT 1 FROM pg_tables
+            WHERE schemaname = '{output_schema}'
               AND tablename = 'buildings'
         ) OR NOT EXISTS (
             SELECT 1
@@ -378,7 +378,7 @@ BEGIN
                     total := vor1919 + a1919bis1948 + a1949bis1978 + a1979bis1990
                            + a1991bis2000 + a2001bis2010 + a2011bis2019 + a2020undspaeter;
 
-                    IF total <= 0 THEN
+                    IF total IS NULL OR total <= 0 THEN
                         RETURN NULL;
                     END IF;
 
@@ -521,6 +521,7 @@ BEGIN
                 CREATE INDEX IF NOT EXISTS idx_buildings_building_use ON {output_schema}.buildings (building_use);
                 CREATE INDEX IF NOT EXISTS idx_buildings_building_type ON {output_schema}.buildings (building_type);
                 CREATE INDEX IF NOT EXISTS idx_buildings_gemeindeschluessel ON {output_schema}.buildings (gemeindeschluessel);
+                CREATE INDEX IF NOT EXISTS idx_buildings_postcode ON {output_schema}.buildings (postcode);
                 CREATE INDEX IF NOT EXISTS idx_buildings_feature_id ON {output_schema}.buildings (feature_id);
                 CREATE INDEX IF NOT EXISTS idx_buildings_height ON {output_schema}.buildings (height);
 
@@ -530,6 +531,21 @@ BEGIN
             WHEN OTHERS THEN
                 RAISE WARNING '[Init] Error creating buildings table: %', SQLERRM;
             END;
+
+            -- Keep existing installations compatible with newer pipeline columns.
+            -- CREATE TABLE IF NOT EXISTS does not evolve an already existing table.
+            ALTER TABLE {output_schema}.buildings
+                ADD COLUMN IF NOT EXISTS residential_floor_area double precision,
+                ADD COLUMN IF NOT EXISTS nonresidential_floor_area double precision,
+                ADD COLUMN IF NOT EXISTS mix_score int,
+                ADD COLUMN IF NOT EXISTS mix_rule text,
+                ADD COLUMN IF NOT EXISTS mix_confidence text,
+                ADD COLUMN IF NOT EXISTS mix_exclusion_reason text,
+                ADD COLUMN IF NOT EXISTS occupants int,
+                ADD COLUMN IF NOT EXISTS households int,
+                ADD COLUMN IF NOT EXISTS construction_year text,
+                ADD COLUMN IF NOT EXISTS postcode int,
+                ADD COLUMN IF NOT EXISTS address_street_id bigint;
 
             -- ============================================================
             -- SCRIPT 3: Grid Tables
@@ -677,6 +693,23 @@ BEGIN
             RAISE NOTICE '[Init] Resources already exist, skipping creation';
         END IF;
 
+        -- CREATE TABLE IF NOT EXISTS does not evolve an existing table. Apply
+        -- pipeline-column migrations on every initialization so
+        -- temp_buildings (created with LIKE buildings) always has the columns
+        -- expected by the current SQL scripts.
+        ALTER TABLE {output_schema}.buildings
+            ADD COLUMN IF NOT EXISTS residential_floor_area double precision,
+            ADD COLUMN IF NOT EXISTS nonresidential_floor_area double precision,
+            ADD COLUMN IF NOT EXISTS mix_score int,
+            ADD COLUMN IF NOT EXISTS mix_rule text,
+            ADD COLUMN IF NOT EXISTS mix_confidence text,
+            ADD COLUMN IF NOT EXISTS mix_exclusion_reason text,
+            ADD COLUMN IF NOT EXISTS occupants int,
+            ADD COLUMN IF NOT EXISTS households int,
+            ADD COLUMN IF NOT EXISTS construction_year text,
+            ADD COLUMN IF NOT EXISTS postcode int,
+            ADD COLUMN IF NOT EXISTS address_street_id bigint;
+
         -- CRITICAL: Release lock AFTER all creation is complete
         PERFORM pg_advisory_unlock(lock_key);
         RAISE NOTICE '[Init] Lock released';
@@ -692,8 +725,8 @@ BEGIN
 
         -- Double-check if resources are ready
         IF NOT EXISTS (
-            SELECT 1 FROM pg_tables 
-            WHERE schemaname = '{output_schema}' 
+            SELECT 1 FROM pg_tables
+            WHERE schemaname = '{output_schema}'
               AND tablename = 'buildings'
         ) THEN
             RAISE NOTICE '[Init] Resources not ready yet, waiting 2 more seconds...';

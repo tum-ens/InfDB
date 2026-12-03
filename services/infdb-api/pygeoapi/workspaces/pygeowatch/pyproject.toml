@@ -5,8 +5,8 @@ requires-python="==3.12.*"
 dependencies = [
   "pyyaml>=6.0.3",
   "psycopg[binary]==3.3.0",
-  "infdb"
+  "pyinfdb"
 ]
 
 [tool.uv.sources]
-infdb = { path = "/workspaces/infdb_package", editable = true }
+pyinfdb = { path = "/workspaces/infdb_package", editable = true }

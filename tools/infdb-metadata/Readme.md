@@ -75,7 +75,7 @@ infdb-metadata/
 ### Key Files
 
 #### `main.py`
-Bootstraps the InfDB helper, then runs `src/infdb_metadata.py`. 
+Bootstraps the InfDB helper, then runs `src/infdb_metadata.py`.
 
 #### `src/infdb_metadata.py`
 Core generator that:
@@ -94,6 +94,7 @@ Defines the runtime container, mounts `./mnt` for outputs, and wires environment
 ### Without infdb package
 1. **Configure credentials**
    - Add a `.env` next to `compose.yml` with either `DB_URL` or `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`.
+   - The tracked `.env` targets the local InfDB stack (`host.docker.internal`, port `54328`, the defaults from `.env.template`). Change `DB_HOST` and the credentials to read another database.
    - Optionally set `OUTPUT_DIR` to override `/app/mnt/data`.
    - Set `IRI_BASE` if you need a different base IRI for generated identifiers.
 
@@ -116,17 +117,17 @@ With infdb package, you will configure the database connection in ./configs/conf
 
 ## License and Citation
 
-This tool is licensed under the **MIT License** (MIT).  
-See [LICENSE](LICENSE) for rights and obligations.  
+This tool is licensed under the **MIT License** (MIT).
+See [LICENSE](LICENSE) for rights and obligations.
 See the *Cite this repository* function or [CITATION.cff](CITATION.cff) for citation.
 
 Copyright: [Institute of Energy Efficiency and Sustainable Building e3D, RWTH Aachen] | [MIT](LICENSE)
 
 ## Contact
 
-Minsheng Xu  
-Research Assosiate 
-Institute of Energy Efficiency and Sustainable Building e3D, RWTH Aachen  
+Minsheng Xu
+Research Assosiate
+Institute of Energy Efficiency and Sustainable Building e3D, RWTH Aachen
 Email: xu@e3d.rwth-aachen.de
 
 ---

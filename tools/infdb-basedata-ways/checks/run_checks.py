@@ -9,6 +9,7 @@ Nothing is written to the database: results are reported to the log only.
 This keeps the checks safe to run while several AGS are processed in parallel
 against the shared database.
 """
+
 from __future__ import annotations
 
 import logging
@@ -72,7 +73,11 @@ def run_checks(db: Any, format_params: Dict[str, Any], log: logging.Logger) -> L
         if result.passed:
             log.info(
                 "%s PASS name=%s ags=%s violations=%d threshold=%d",
-                _LOG_PREFIX, check.name, ags, result.violations, check.threshold,
+                _LOG_PREFIX,
+                check.name,
+                ags,
+                result.violations,
+                check.threshold,
             )
         else:
             level = logging.ERROR if check.is_error else logging.WARNING
@@ -80,13 +85,22 @@ def run_checks(db: Any, format_params: Dict[str, Any], log: logging.Logger) -> L
             log.log(
                 level,
                 "%s %s name=%s ags=%s violations=%d threshold=%d severity=%s -- %s",
-                _LOG_PREFIX, status, check.name, ags, result.violations,
-                check.threshold, check.severity, check.description,
+                _LOG_PREFIX,
+                status,
+                check.name,
+                ags,
+                result.violations,
+                check.threshold,
+                check.severity,
+                check.description,
             )
 
     failed = [r for r in results if not r.passed]
     log.info(
         "%s Finished for AGS %s: %d passed, %d flagged",
-        _LOG_PREFIX, ags, len(results) - len(failed), len(failed),
+        _LOG_PREFIX,
+        ags,
+        len(results) - len(failed),
+        len(failed),
     )
     return results

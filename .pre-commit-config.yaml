@@ -9,17 +9,18 @@ repos:
         args: ["--maxkb=2048"]
       - id: check-yaml
         # mkdocs configs use custom YAML tags that check-yaml cannot parse
-        exclude: ^(docs/mkdocs/mkdocs\.yml|src/infdb_package/mkdocs\.yml)
+        exclude: ^(docs/mkdocs/mkdocs\.yml|src/infdb_package/mkdocs\.yml|tools/ro-heat/\.devcontainer/docker-compose\.yml)$
+      - id: check-yaml
+        name: check Compose YAML syntax
+        args: ["--unsafe"]
+        files: ^tools/ro-heat/\.devcontainer/docker-compose\.yml$
       - id: check-toml
       - id: detect-private-key
-  - repo: local
+  # ruff reads Python files as UTF-8 only and reports E902 for any other encoding, even with a coding cookie.
+  # Keep rev at the ruff version in uv.lock.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.10
     hooks:
-      - id: check-utf8
-        name: "Check UTF-8 encoding"
-        entry: python tests/ci/encoding_check.py
-        language: system
-        files: \.py$
-        args:
-          - --exclude-dirs
-          - ".cache"
-          - ".venv"
+      - id: ruff-check
+        name: Check UTF-8 encoding
+        args: ["--select", "E902"]

@@ -26,10 +26,15 @@ ro-heat:
         input:
             schema: basedata
             simulation_year: 2023
+            heating_season_start: "10-01" # start of the heating season (mm-dd, whole day, UTC); remove start and end to heat all year
+            heating_season_end: "04-30" # end of the heating season (mm-dd, whole day); may wrap over New Year
             heating_setpoint: 20.0 # heating setpoint in °C
+            cooling_setpoint: 26.0 # cooling setpoint in °C
             random_seed: 42 # explain this value
             method: 1R0C_internal # 1R1C or 1R0C or 1R0C_internal
             Heated_Area_Ratio: 0.8 # ratio of heated area to total area (0-1)
+            air_change_rate: 0.5 # air changes per hour (1/h) for ventilation losses, TABULA; remove for no ventilation
+            internal_gains: 3.0 # internal gains in W/m² of reference floor area, TABULA; remove for no internal gains
         refurbishment:
             outer_wall:
                 quota: 0.33

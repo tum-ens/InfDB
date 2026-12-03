@@ -46,11 +46,14 @@ FROM (
         NULL::double precision AS z_min_asl,
         NULL::double precision AS z_max,
         NULL::double precision AS z_max_asl
-    FROM property sh
-    JOIN feature bf ON bf.id = sh.feature_id AND bf.objectclass_id = 901
-    JOIN feature sf ON sf.id = sh.val_feature_id
+    FROM {citydb_schema}.property sh
+    JOIN {citydb_schema}.feature bf ON bf.id = sh.feature_id AND bf.objectclass_id = 901
+    JOIN {helper_schema}.helper_bld_gemeindeschluessel bm
+      ON bm.building_objectid = bf.objectid
+     AND ('{ags}' = '' OR bm.gemeindeschluessel = '{ags}')
+    JOIN {citydb_schema}.feature sf ON sf.id = sh.val_feature_id
                    AND sf.objectclass_id = ANY (ARRAY[709, 710, 712])
-    JOIN geometry_data gd ON gd.feature_id = sf.id
+    JOIN {citydb_schema}.geometry_data gd ON gd.feature_id = sf.id
     WHERE sh.name = 'boundary'
       AND NOT EXISTS (
           SELECT 1 FROM {helper_schema}.helper_building_parts bp
@@ -77,12 +80,15 @@ FROM (
         NULL::double precision,
         NULL::double precision
     FROM {helper_schema}.helper_building_parts hbp
-    JOIN feature bf   ON bf.id   = hbp.parent_feature_id
-    JOIN feature part ON part.id = hbp.part_feature_id
-    JOIN property sh  ON sh.feature_id = part.id AND sh.name = 'boundary'
-    JOIN feature sf   ON sf.id = sh.val_feature_id
+    JOIN {citydb_schema}.feature bf   ON bf.id   = hbp.parent_feature_id
+    JOIN {helper_schema}.helper_bld_gemeindeschluessel bm
+      ON bm.building_objectid = bf.objectid
+     AND ('{ags}' = '' OR bm.gemeindeschluessel = '{ags}')
+    JOIN {citydb_schema}.feature part ON part.id = hbp.part_feature_id
+    JOIN {citydb_schema}.property sh  ON sh.feature_id = part.id AND sh.name = 'boundary'
+    JOIN {citydb_schema}.feature sf   ON sf.id = sh.val_feature_id
                    AND sf.objectclass_id = ANY (ARRAY[709, 710, 712])
-    JOIN geometry_data gd ON gd.feature_id = sf.id
+    JOIN {citydb_schema}.geometry_data gd ON gd.feature_id = sf.id
 
 ) sub
 LEFT JOIN {helper_schema}.helper_bld_gemeindeschluessel g
