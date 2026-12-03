@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import importlib.util
 import math
 import subprocess
@@ -30,7 +31,10 @@ def _load_validator():
 
 
 def _eval_rule_if(expr: str, env: dict[str, str]) -> bool:
-    """Evaluate simple GitLab CI `if:` expressions used in .gitlab-ci.yml."""
+    """Fail-closed evaluator for GitLab CI `if:` expressions used in .gitlab-ci.yml."""
+    for unsupported in ("&&", "!=", "=~", "!~", "(", ")"):
+        if unsupported in expr:
+            raise AssertionError(f"Unsupported GitLab CI rule operator {unsupported!r} in {expr!r}")
     if "||" in expr:
         return any(_eval_rule_if(part.strip(), env) for part in expr.split("||"))
     if "==" in expr:
@@ -38,11 +42,13 @@ def _eval_rule_if(expr: str, env: dict[str, str]) -> bool:
         lhs_val = env.get(lhs.lstrip("$"), "") if lhs.startswith("$") else lhs.strip("\"'")
         rhs_val = env.get(rhs.lstrip("$"), "") if rhs.startswith("$") else rhs.strip("\"'")
         return lhs_val == rhs_val
-    return False
+    raise AssertionError(f"Unsupported GitLab CI rule expression: {expr!r}")
 
 
-def _evaluate_job_when(rules: list[dict[str, Any]], env: dict[str, str]) -> str:
+def _evaluate_job_when(rules: list[dict[str, Any]] | None, env: dict[str, str]) -> str:
     """Return the effective GitLab `when` outcome for a job's rules list under `env`."""
+    if rules is None:
+        return "on_success"
     for rule in rules:
         if "if" in rule:
             if _eval_rule_if(rule["if"], env):
@@ -98,6 +104,11 @@ def test_evaluate_ags_metrics_accepts_plausible_and_catches_violations() -> None
     )
     errors = mod.evaluate_ags_metrics(bad)
     assert len(errors) == 10
+
+    # Anti-false-green: severe downstream output loss (100/4200 buildings) must fail even with plausible medians.
+    partial_loss = dataclasses.replace(good, demand_row_count=100)
+    loss_errors = mod.evaluate_ags_metrics(partial_loss)
+    assert any("demand coverage ratio" in err for err in loss_errors)
 
 
 def test_query_ags_metrics_uses_real_ro_heat_schema_and_floor_number() -> None:
@@ -203,7 +214,9 @@ def test_gitlab_ci_special_flag_precedence_selects_exactly_one_job(
     for name, cfg in ci.items():
         if name.startswith(".") or name in _NON_JOB_KEYS or not isinstance(cfg, dict):
             continue
-        outcome = _evaluate_job_when(cfg.get("rules", []), env)
+        if "extends" in cfg:
+            raise AssertionError(f"Job {name!r} uses `extends`, which must be resolved explicitly in rule tests")
+        outcome = _evaluate_job_when(cfg.get("rules"), env)
         if outcome == "on_success":
             auto_jobs.append(name)
         elif outcome != "never":

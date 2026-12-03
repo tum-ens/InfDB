@@ -21,6 +21,7 @@ class PlausibilityBounds:
 
     min_buildings: int = 1
     min_street_segments: int = 1
+    min_demand_coverage_ratio: float = 0.9
     min_specific_heat_kwh_m2_a: float = 20.0
     max_specific_heat_kwh_m2_a: float = 500.0
     min_lhd_kwh_m_a: float = 1.0
@@ -89,6 +90,13 @@ def evaluate_ags_metrics(
         errors.append(f"{prefix}: found {metrics.nonpositive_floor_area_rows} buildings with non-positive floor area")
     if metrics.demand_row_count < bounds.min_buildings:
         errors.append(f"{prefix}: expected >= {bounds.min_buildings} demand rows, got {metrics.demand_row_count}")
+    if metrics.building_count > 0:
+        coverage = metrics.demand_row_count / metrics.building_count
+        if coverage < bounds.min_demand_coverage_ratio:
+            errors.append(
+                f"{prefix}: demand coverage ratio {coverage:.3f} ({metrics.demand_row_count}/{metrics.building_count}) "
+                f"below minimum {bounds.min_demand_coverage_ratio:.2f}"
+            )
     if metrics.invalid_demand_rows != 0:
         errors.append(f"{prefix}: found {metrics.invalid_demand_rows} null/negative/non-finite demand rows")
 

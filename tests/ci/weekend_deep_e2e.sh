@@ -101,12 +101,20 @@ psql_as_role() {  # instance_name role password sql
 }
 
 assert_role_login() {  # instance_name role password
-    local name=$1 role=$2 pw=$3 actual
+    local name=$1 role=$2 pw=$3 actual bad_out bad_rc
     actual=$(psql_as_role "$name" "$role" "$pw" "SELECT current_user;")
     if [ "$actual" != "$role" ]; then
         fail "Expected TCP login as '${role}' on ${name}, got '${actual}'"
     fi
-    echo "  acl-login-ok[${name}]: verified TCP login for ${role}"
+    # Negative password control: verify TCP auth is enforced (not pg_hba trust).
+    set +e
+    bad_out=$(psql_as_role "$name" "$role" "wrong-${pw}" "SELECT 1;" 2>&1)
+    bad_rc=$?
+    set -e
+    if [ "$bad_rc" -eq 0 ] || ! printf '%s\n' "$bad_out" | grep -qE "28P01|password authentication failed"; then
+        fail "Expected wrong password for '${role}' on ${name} to fail with 28P01, got rc=${bad_rc}: ${bad_out}"
+    fi
+    echo "  acl-login-ok[${name}]: verified TCP password auth for ${role}"
 }
 
 # Require both a non-zero exit code AND an expected PostgreSQL SQLSTATE (e.g. 42501 or 25006).
@@ -163,7 +171,18 @@ run_tools_linear() {  # instance_name ags log_name [extra args...]
 }
 
 EVIDENCE_FILE="${WORK}/evidence.jsonl"
+CHECKS_FILE="${WORK}/checks.jsonl"
 COMPLETED_PHASES=()
+record_check() {  # check_id phase_num
+    local check_id=$1 phase_num=$2
+    "$PYTHON_BIN" - "$CHECKS_FILE" "$check_id" "$phase_num" <<'PY'
+import json, sys
+path, check_id, phase_num = sys.argv[1:4]
+with open(path, "a", encoding="utf-8") as handle:
+    handle.write(json.dumps({"id": check_id, "phase": int(phase_num), "passed": True}) + "\n")
+PY
+}
+
 record_phase_evidence() {  # phase_num duration_s json_details
     local phase_num=$1 duration_s=$2 details_json=$3
     COMPLETED_PHASES+=("$phase_num")
@@ -184,11 +203,22 @@ PY
 write_final_report() {  # status
     local overall_status=$1
     [ -d "$WORK" ] || return 0
-    "$PYTHON_BIN" - "$REPORT_PATH" "$RUN_ID" "$overall_status" "$SELECTED_PHASES" "$EVIDENCE_FILE" "${WORK}/weekend_plausibility_report.json" <<'PY'
+    "$PYTHON_BIN" - "$REPORT_PATH" "$RUN_ID" "$overall_status" "$SELECTED_PHASES" "$EVIDENCE_FILE" "$CHECKS_FILE" "${WORK}/weekend_plausibility_report.json" "${CI_COMMIT_SHA:-local}" "${DB_IMAGE_ID:-}" "${IMPORT_IMAGE_ID:-}" <<'PY'
 import json, sys
 from pathlib import Path
 
-report_path, run_id, overall_status, selected_raw, evidence_path, plaus_path = sys.argv[1:7]
+(
+    report_path,
+    run_id,
+    overall_status,
+    selected_raw,
+    evidence_path,
+    checks_path,
+    plaus_path,
+    commit_sha,
+    db_image_id,
+    import_image_id,
+) = sys.argv[1:11]
 selected = [int(x) for x in selected_raw.split() if x.strip()]
 phases = []
 ev = Path(evidence_path)
@@ -196,6 +226,12 @@ if ev.exists():
     for line in ev.read_text(encoding="utf-8").splitlines():
         if line.strip():
             phases.append(json.loads(line))
+checks = []
+ch = Path(checks_path)
+if ch.exists():
+    for line in ch.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            checks.append(json.loads(line))
 completed = [p["phase"] for p in phases if p.get("status") == "pass"]
 plausibility = None
 pl = Path(plaus_path)
@@ -203,9 +239,13 @@ if pl.exists():
     plausibility = json.loads(pl.read_text(encoding="utf-8"))
 report = {
     "run_id": run_id,
+    "commit_sha": commit_sha,
+    "db_image_id": db_image_id,
+    "import_image_id": import_image_id,
     "status": overall_status,
     "selected_phases": selected,
     "completed_phases": completed,
+    "checks": checks,
     "phases": phases,
     "plausibility": plausibility,
 }
@@ -263,6 +303,20 @@ fi
 
 SELECTED_PHASES=$("$PYTHON_BIN" "$REPO/tests/ci/check_weekend_plausibility.py" --parse-phases "$PHASES_RAW")
 
+# Validate AGS identifiers strictly to prevent SQL injection or misconfigured lists.
+[[ "$PRIMARY_AGS" =~ ^[0-9]{8}$ ]] || fail "WEEKEND_PRIMARY_AGS must be an 8-digit AGS, got '${PRIMARY_AGS}'"
+if [ -n "$EXTRA_AGS" ]; then
+    [[ "$EXTRA_AGS" =~ ^[0-9]{8}$ ]] || fail "WEEKEND_EXTRA_AGS must be an 8-digit AGS or empty, got '${EXTRA_AGS}'"
+fi
+
+# Scheduled release-qualification runs MUST execute all 5 phases and 2 distinct municipalities.
+if [ "${CI_PIPELINE_SOURCE:-}" = "schedule" ]; then
+    [ "$SELECTED_PHASES" = "1 2 3 4 5" ] \
+        || fail "Scheduled weekend qualification requires all phases (1 2 3 4 5), got '${SELECTED_PHASES}'"
+    [ -n "$EXTRA_AGS" ] && [ "$EXTRA_AGS" != "$PRIMARY_AGS" ] \
+        || fail "Scheduled weekend qualification requires two distinct AGSs (PRIMARY=${PRIMARY_AGS}, EXTRA=${EXTRA_AGS:-empty})"
+fi
+
 validate_workdir || exit 1
 if [ -e "$WORK" ] && ! workdir_owned; then
     fail "Refusing to reuse non-owned existing directory $WORK"
@@ -270,9 +324,11 @@ fi
 if volume_exists "$UV_CACHE_VOLUME"; then
     fail "Disposable volume $UV_CACHE_VOLUME already exists before test"
 fi
+rm -f "$REPORT_PATH"
 mkdir -p "$WORK"
 printf '%s\n' "$RUN_ID" > "$WORK/.infdb-ci-e2e-owner"
 : > "$EVIDENCE_FILE"
+: > "$CHECKS_FILE"
 VOLUME_OWNED=1
 trap cleanup EXIT
 
@@ -291,6 +347,8 @@ TOOL_PASS="$(random_password)"
 echo "=== 0. Build commit-specific PG18 DB and importer images ==="
 docker build -t "$INFDB_DB_IMAGE" "$REPO/services/infdb-db"
 docker build -t "$INFDB_IMPORT_IMAGE" "$REPO/services/infdb-import"
+DB_IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$INFDB_DB_IMAGE")
+IMPORT_IMAGE_ID=$(docker image inspect -f '{{.Id}}' "$INFDB_IMPORT_IMAGE")
 docker volume create "$UV_CACHE_VOLUME" >/dev/null
 
 CENTRAL_READY=0
@@ -376,18 +434,30 @@ if phase_enabled 1; then
     [ "$tool_cl_cnt" -gt 0 ] \
         || fail "Expected >0 public.changelog rows with modified_by='${TOOL_USER}' (tools may have used superuser)"
 
-    # Negative TCP ACL verification requiring SQLSTATE 42501 (insufficient_privilege).
+    # Negative TCP ACL verification requiring exact SQLSTATE 42501 (insufficient_privilege).
     assert_role_rejected central "$TOOL_USER" "$TOOL_PASS" "tool_user write opendata" \
-        "42501" "DELETE FROM opendata.scope WHERE false;"
+        "ERROR: +42501:" "DELETE FROM opendata.scope WHERE false;"
+    assert_role_rejected central "$TOOL_USER" "$TOOL_PASS" "tool_user update changelog" \
+        "ERROR: +42501:" "UPDATE public.changelog SET comment = 'tamper' WHERE false;"
     assert_role_rejected central "$FDW_USER" "$FDW_PASS" "fdw_user write basedata" \
-        "42501" "DELETE FROM basedata.buildings WHERE false;"
+        "ERROR: +42501:" "DELETE FROM basedata.buildings WHERE false;"
     assert_role_rejected central "$FDW_USER" "$FDW_PASS" "fdw_user create schema" \
-        "42501" "CREATE SCHEMA forbidden_fdw_schema;"
+        "ERROR: +42501:" "CREATE SCHEMA forbidden_fdw_schema;"
+
+    # Negative read check: fdw_user must not read schemas outside its configured grants.
+    psql_instance central "CREATE SCHEMA IF NOT EXISTS private_acl_check; CREATE TABLE IF NOT EXISTS private_acl_check.secret (id int);"
+    assert_role_rejected central "$FDW_USER" "$FDW_PASS" "fdw_user read ungranted schema" \
+        "ERROR: +42501:" "SELECT count(*) FROM private_acl_check.secret;"
+    psql_instance central "DROP SCHEMA IF EXISTS private_acl_check CASCADE;"
 
     fdw_buildings=$(psql_as_role central "$FDW_USER" "$FDW_PASS" "SELECT count(*) FROM basedata.buildings;")
     echo "  phase1: fdw_user readable basedata.buildings = ${fdw_buildings}"
     [ "$fdw_buildings" -gt 0 ] || fail "Expected fdw_user to read >0 basedata.buildings rows"
 
+    record_check "p1.changelog_owner" 1
+    record_check "p1.tcp_password_auth" 1
+    record_check "p1.tool_user_linear" 1
+    record_check "p1.negative_acl_42501" 1
     t1_dur=$(( $(date +%s) - t1_start ))
     record_phase_evidence 1 "$t1_dur" \
         "{\"tool_user_changelog_rows\": ${tool_cl_cnt}, \"fdw_buildings_readable\": ${fdw_buildings}}"
@@ -458,9 +528,9 @@ PY
     echo "  phase2: consumer opendata_fdw.scope = ${fdw_scope_cnt} rows"
     [ "$fdw_scope_cnt" -gt 0 ] || fail "Expected >0 rows via opendata_fdw.scope"
 
-    # Verify postgres_fdw updatable=false write rejection with exact PostgreSQL 18 SQLSTATE 55000.
+    # Verify postgres_fdw updatable=false write rejection with exact PostgreSQL 18 SQLSTATE 55000 (wrapped in ROLLBACK).
     assert_role_rejected consumer "$CONSUMER_USER" "$CONSUMER_PASS" "consumer FDW read_only DELETE" \
-        "55000" "DELETE FROM opendata_fdw.scope WHERE true;"
+        "ERROR: +55000:" "BEGIN; DELETE FROM opendata_fdw.scope WHERE false; ROLLBACK;"
 
     STAGE_REPORT="${WORK}/phase2_stage_report.json"
     "$PYTHON_BIN" "$REPO/scripts/prepare_ags_stage.py" \
@@ -483,28 +553,40 @@ PY
     STAGE_BUILD_ID=$("$PYTHON_BIN" -c 'import json, sys; print(json.load(open(sys.argv[1]))["stage_build_id"])' "$STAGE_REPORT")
     echo "  phase2: prepared stage_build_id=${STAGE_BUILD_ID}"
 
+    # Anti-false-green negative control: promoting an unvalidated build MUST fail (also bootstraps promotion tables).
+    if "$PYTHON_BIN" "$REPO/scripts/linear_stage_promotion.py" promote \
+        --ags "$PRIMARY_AGS" \
+        --simulation-year 2023 \
+        --pipeline-version "weekend-e2e" \
+        --build-id "$STAGE_BUILD_ID" \
+        --host "127.0.0.1" \
+        --port "$CONSUMER_PORT" \
+        --user "$CONSUMER_USER" \
+        --password "$CONSUMER_PASS" \
+        --database "$CONSUMER_DB" >/dev/null 2>&1; then
+        fail "Expected linear_stage_promotion.py promote to reject unvalidated build ${STAGE_BUILD_ID}"
+    fi
+    echo "  phase2: negative control passed (unvalidated stage promotion rejected)"
+
     # Verify non-empty staged relations and record stage validation before atomic promotion.
     staged_rels=$(psql_instance consumer \
         "SELECT count(*) FROM infdb_metadata.linear_stage_relations
          WHERE stage_build_id = '${STAGE_BUILD_ID}'::uuid AND row_count > 0;")
     echo "  phase2: non-empty staged relations = ${staged_rels}"
     [ "$staged_rels" -gt 0 ] || fail "Expected >0 non-empty staged relations for ${STAGE_BUILD_ID}"
-    psql_instance consumer "
-        CREATE TABLE IF NOT EXISTS infdb_metadata.linear_stage_validations (
-            stage_build_id uuid NOT NULL REFERENCES infdb_metadata.linear_stage_builds(stage_build_id),
-            validator text NOT NULL,
-            validated_at timestamptz NOT NULL DEFAULT now(),
-            passed boolean NOT NULL,
-            report jsonb NOT NULL DEFAULT '{}'::jsonb,
-            PRIMARY KEY (stage_build_id, validator)
-        );
+    updated_builds=$(psql_instance consumer "
         INSERT INTO infdb_metadata.linear_stage_validations (stage_build_id, validator, passed, report)
         VALUES ('${STAGE_BUILD_ID}'::uuid, 'weekend-e2e', true, jsonb_build_object('non_empty_relations', ${staged_rels}))
         ON CONFLICT (stage_build_id, validator) DO UPDATE SET passed = EXCLUDED.passed, validated_at = now();
-        UPDATE infdb_metadata.linear_stage_builds
-        SET status = 'validated', validated_at = now()
-        WHERE stage_build_id = '${STAGE_BUILD_ID}'::uuid AND status = 'materialized';
-    "
+        WITH upd AS (
+            UPDATE infdb_metadata.linear_stage_builds
+            SET status = 'validated', validated_at = now()
+            WHERE stage_build_id = '${STAGE_BUILD_ID}'::uuid AND status = 'materialized'
+            RETURNING stage_build_id
+        )
+        SELECT count(*) FROM upd;
+    ")
+    [ "$updated_builds" -eq 1 ] || fail "Expected exactly 1 stage build marked validated, got ${updated_builds}"
 
     "$PYTHON_BIN" "$REPO/scripts/linear_stage_promotion.py" promote \
         --ags "$PRIMARY_AGS" \
@@ -516,6 +598,12 @@ PY
         --user "$CONSUMER_USER" \
         --password "$CONSUMER_PASS" \
         --database "$CONSUMER_DB"
+
+    active_build=$(psql_instance consumer \
+        "SELECT stage_build_id::text FROM infdb_metadata.linear_stage_active_builds
+         WHERE ags = '${PRIMARY_AGS}' AND simulation_year = 2023 AND pipeline_version = 'weekend-e2e';")
+    [ "$active_build" = "$STAGE_BUILD_ID" ] \
+        || fail "Expected active stage build '${STAGE_BUILD_ID}', got '${active_build}'"
 
     build_linear_images consumer "$PRIMARY_AGS"
     INFDB_SOURCE_HOST="127.0.0.1" \
@@ -532,6 +620,10 @@ PY
     echo "  phase2: consumer linear_heat_density (${PRIMARY_AGS}) = ${consumer_lhd} rows"
     [ "$consumer_lhd" -gt 0 ] || fail "Expected >0 consumer linear_heat_density rows after --use-active-stage"
 
+    record_check "p2.fdw_readonly_55000" 2
+    record_check "p2.unvalidated_promote_rejected" 2
+    record_check "p2.active_stage_promoted" 2
+    record_check "p2.consumer_lhd_output" 2
     t2_dur=$(( $(date +%s) - t2_start ))
     record_phase_evidence 2 "$t2_dur" \
         "{\"fdw_scope_rows\": ${fdw_scope_cnt}, \"stage_build_id\": \"${STAGE_BUILD_ID}\", \"consumer_lhd_rows\": ${consumer_lhd}}"
@@ -557,12 +649,18 @@ if phase_enabled 3; then
 
     sentinel_id=$(psql_instance central \
         "SELECT public.fn_begin_changelog('weekend-phase3-sentinel', 'pre-synthetic', 'ci', '${PRIMARY_AGS}', 1);")
-    before_le_sentinel=$(psql_instance central "SELECT count(*) FROM public.changelog WHERE id <= ${sentinel_id};")
+    before_cl_hash=$(psql_instance central \
+        "SELECT md5(COALESCE(string_agg(row(c.*)::text, '|' ORDER BY id), ''))
+         FROM public.changelog c WHERE id <= ${sentinel_id};")
 
     instance central bash infdb.sh import --synthetic-only
-    synth_cnt=$(psql_instance central \
+    # Grant restricted tool_user read access to the newly created synthetic_building_energy schema.
+    psql_instance central \
+        "GRANT USAGE ON SCHEMA synthetic_building_energy TO \"${TOOL_USER}\";
+         GRANT SELECT ON ALL TABLES IN SCHEMA synthetic_building_energy TO \"${TOOL_USER}\";"
+    synth_cnt=$(psql_as_role central "$TOOL_USER" "$TOOL_PASS" \
         "SELECT count(*) FROM synthetic_building_energy.building_probabilities WHERE ags = '${PRIMARY_AGS}';")
-    echo "  phase3: synthetic_building_energy.building_probabilities (${PRIMARY_AGS}) = ${synth_cnt} rows"
+    echo "  phase3: tool_user readable synthetic_building_energy.building_probabilities (${PRIMARY_AGS}) = ${synth_cnt} rows"
     [ "$synth_cnt" -gt 0 ] || fail "Expected >0 synthetic_building_energy.building_probabilities rows for ${PRIMARY_AGS}"
 
     after_import_max_id=$(psql_instance central "SELECT COALESCE(max(id), 0) FROM public.changelog;")
@@ -576,23 +674,27 @@ if phase_enabled 3; then
         -t infdb-basedata-buildings -a "$PRIMARY_AGS" -n 1
     set_env "$WORK/central/.env" BUILDINGS_CONSTRUCTION_YEAR_SOURCE census
 
-    sentinel_survives=$(psql_instance central \
-        "SELECT count(*) FROM public.changelog WHERE id = ${sentinel_id} AND tool = 'weekend-phase3-sentinel';")
-    after_le_sentinel=$(psql_instance central "SELECT count(*) FROM public.changelog WHERE id <= ${sentinel_id};")
+    after_cl_hash=$(psql_instance central \
+        "SELECT md5(COALESCE(string_agg(row(c.*)::text, '|' ORDER BY id), ''))
+         FROM public.changelog c WHERE id <= ${sentinel_id};")
     rerun_cl_rows=$(psql_instance central \
         "SELECT count(*) FROM public.changelog
          WHERE id > ${after_import_max_id}
            AND ags = '${PRIMARY_AGS}'
            AND modified_by = '${TOOL_USER}';")
-    echo "  phase3: sentinel_id=${sentinel_id} survives=${sentinel_survives}, prior_rows=${before_le_sentinel}->${after_le_sentinel}, rerun_cl_rows=${rerun_cl_rows}"
-    [ "$sentinel_survives" -eq 1 ] || fail "Pre-existing changelog sentinel row ${sentinel_id} was lost or modified"
-    [ "$after_le_sentinel" -eq "$before_le_sentinel" ] \
-        || fail "Pre-existing changelog rows <= ${sentinel_id} changed (${before_le_sentinel} -> ${after_le_sentinel})"
+    echo "  phase3: prior_changelog_hash=${before_cl_hash}->${after_cl_hash}, rerun_cl_rows=${rerun_cl_rows}"
+    [ "$after_cl_hash" = "$before_cl_hash" ] \
+        || fail "Pre-existing changelog rows <= ${sentinel_id} were modified or deleted (hash mismatch)"
     [ "$rerun_cl_rows" -gt 0 ] \
         || fail "Expected synthetic rerun to append at least 1 new public.changelog row as ${TOOL_USER}"
-    grep -qi "synthetic" "${WORK}/phase3_synthetic_buildings.log" \
-        || fail "Expected synthetic construction-year assignment log output in phase3_synthetic_buildings.log"
+    grep -qE "synthetic=[1-9]" "${WORK}/phase3_synthetic_buildings.log" \
+        || fail "Expected strictly positive synthetic assignment count (synthetic=[1-9]) in phase3_synthetic_buildings.log"
 
+    # Mark primary linear outputs stale so Phase 5 recomputes a coherent linear pass after synthetic buildings.
+    PRIMARY_LINEAR_DONE=0
+    record_check "p3.synthetic_prob_readable" 3
+    record_check "p3.changelog_immutable_hash" 3
+    record_check "p3.synthetic_assignments_positive" 3
     t3_dur=$(( $(date +%s) - t3_start ))
     record_phase_evidence 3 "$t3_dur" \
         "{\"synthetic_prob_rows\": ${synth_cnt}, \"sentinel_id\": ${sentinel_id}, \"rerun_changelog_rows\": ${rerun_cl_rows}}"
@@ -700,6 +802,16 @@ SQL
            AND conrelid = 'linear_heat_density.linear_heat_density'::regclass
            AND confrelid = 'public.changelog'::regclass;")
     assert_role_login restore "$TOOL_USER" "$TOOL_PASS"
+    assert_role_login restore "$FDW_USER" "$FDW_PASS"
+    # Verify 030_init-roles.sh rerun actually granted read-only access on restored tables to fdw_user.
+    fdw_restored_bld=$(psql_as_role restore "$FDW_USER" "$FDW_PASS" "SELECT count(*) FROM basedata.buildings;")
+    [ "$fdw_restored_bld" -eq 1 ] || fail "Expected fdw_user to read 1 restored basedata.buildings row, got ${fdw_restored_bld}"
+    assert_role_rejected restore "$FDW_USER" "$FDW_PASS" "restore fdw_user write basedata" \
+        "ERROR: +42501:" "DELETE FROM basedata.buildings WHERE false;"
+    # Verify restored FK enforces referential integrity (orphan changelog_id must fail with 23503).
+    assert_role_rejected restore "$TOOL_USER" "$TOOL_PASS" "restore orphan FK insert" \
+        "ERROR: +23503:" "BEGIN; INSERT INTO basedata.buildings VALUES (999, '09185149', 999999); ROLLBACK;"
+
     next_cl_id=$(psql_as_role restore "$TOOL_USER" "$TOOL_PASS" "SELECT public.fn_begin_changelog('pg18-drill', 'post-restore', 'ci', '09185149', 1);")
     echo "  phase4: pg${pg17_major}->pg${restore_major}, restored_bld=${restored_bld}, restored_lhd=${restored_lhd}, bld_fk=${bld_fk}, lhd_fk=${lhd_fk}, next_changelog_id=${next_cl_id}"
     [ "$restored_bld" -eq 1 ] || fail "Expected 1 restored basedata.buildings row"
@@ -708,6 +820,10 @@ SQL
     [ "$lhd_fk" -eq 1 ] || fail "Expected 1 validated FK from linear_heat_density to public.changelog, got ${lhd_fk}"
     [ "$next_cl_id" -eq 26 ] || fail "Expected exact restored changelog sequence next ID 26, got ${next_cl_id}"
 
+    record_check "p4.pg17_to_pg18_majors" 4
+    record_check "p4.validated_fks_and_23503" 4
+    record_check "p4.roles_rerun_acl" 4
+    record_check "p4.exact_sequence_26" 4
     t4_dur=$(( $(date +%s) - t4_start ))
     record_phase_evidence 4 "$t4_dur" \
         "{\"source_pg_major\": ${pg17_major}, \"target_pg_major\": ${restore_major}, \"restored_buildings\": ${restored_bld}, \"restored_lhd\": ${restored_lhd}, \"validated_fks\": $((bld_fk + lhd_fk)), \"next_changelog_id\": ${next_cl_id}}"
@@ -763,17 +879,30 @@ if phase_enabled 5; then
         "${AGS_ARGS[@]}" \
         --report-json "${WORK}/weekend_plausibility_report.json"
 
+    record_check "p5.plausibility_and_coverage" 5
     t5_dur=$(( $(date +%s) - t5_start ))
     record_phase_evidence 5 "$t5_dur" \
         "{\"primary_ags\": \"${PRIMARY_AGS}\", \"extra_ags\": \"${EXTRA_AGS}\"}"
     echo "  PASS Phase 5 (${t5_dur}s)"
 fi
 
-# Anti-false-green completeness gate: write the final report, then verify exact equality on the published artifact.
-write_final_report "pass"
+# Anti-false-green completeness & check-ID manifest gate on the published artifact.
+FINAL_STATUS="pass"
+if [ "$SELECTED_PHASES" != "1 2 3 4 5" ] || [ -z "$EXTRA_AGS" ] || [ "$EXTRA_AGS" = "$PRIMARY_AGS" ]; then
+    FINAL_STATUS="partial"
+fi
+write_final_report "$FINAL_STATUS"
 "$PYTHON_BIN" - "$REPORT_PATH" <<'PY'
 import json, sys
 from pathlib import Path
+
+REQUIRED_CHECKS_BY_PHASE = {
+    1: {"p1.changelog_owner", "p1.tcp_password_auth", "p1.tool_user_linear", "p1.negative_acl_42501"},
+    2: {"p2.fdw_readonly_55000", "p2.unvalidated_promote_rejected", "p2.active_stage_promoted", "p2.consumer_lhd_output"},
+    3: {"p3.synthetic_prob_readable", "p3.changelog_immutable_hash", "p3.synthetic_assignments_positive"},
+    4: {"p4.pg17_to_pg18_majors", "p4.validated_fks_and_23503", "p4.roles_rerun_acl", "p4.exact_sequence_26"},
+    5: {"p5.plausibility_and_coverage"},
+}
 
 report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 selected = report.get("selected_phases")
@@ -782,6 +911,11 @@ if sorted(completed) != sorted(selected) or len(completed) != len(set(completed)
     raise SystemExit(
         f"FAIL: Published report completeness mismatch: selected={selected}, completed={completed}"
     )
+recorded_ids = {c["id"] for c in report.get("checks", []) if c.get("passed")}
+expected_ids = set().union(*(REQUIRED_CHECKS_BY_PHASE[p] for p in selected))
+missing = sorted(expected_ids - recorded_ids)
+if missing:
+    raise SystemExit(f"FAIL: Missing required check IDs in published report: {missing}")
 PY
 SUITE_PASSED=1
-echo "PASS: Weekend Deep E2E Suite completed cleanly for phases [${SELECTED_PHASES}] (report: ${REPORT_PATH})"
+echo "PASS (${FINAL_STATUS}): Weekend Deep E2E Suite completed cleanly for phases [${SELECTED_PHASES}] (report: ${REPORT_PATH})"
