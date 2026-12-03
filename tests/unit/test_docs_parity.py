@@ -43,8 +43,8 @@ def test_documented_env_vars_exist_in_env_template_or_compose() -> None:
         "SERVICES_POSTGRES_FDW_USER",
         "SERVICES_POSTGRES_TOOL_USER",
     ):
-        assert var in env_template, f"{var} missing from .env.template"
-        assert var in db_compose, f"{var} missing from services/infdb-db/compose.yml"
+        assert re.search(rf"\b{var}\b", env_template), f"{var} missing from .env.template"
+        assert re.search(rf"\b{var}\b", db_compose), f"{var} missing from services/infdb-db/compose.yml"
 
     for var in (
         "SYNTHETIC_ZENODO_RECORD_ID",
@@ -52,12 +52,15 @@ def test_documented_env_vars_exist_in_env_template_or_compose() -> None:
         "SYNTHETIC_DB_SCHEMA",
         "BUILDINGS_CONSTRUCTION_YEAR_SOURCE",
     ):
-        assert var in synth_doc, f"{var} missing from synthetic-building-import.md"
+        assert re.search(rf"\b{var}\b", synth_doc), f"{var} missing from synthetic-building-import.md"
         assert re.search(rf"\b{var}\b", env_template), f"{var} missing from .env.template"
 
 
 def test_infdb_db_doc_restore_commands_reference_real_changelog_objects() -> None:
     db_doc = (REPO_ROOT / "docs" / "mkdocs" / "docs" / "usage" / "services" / "infdb-db.md").read_text(encoding="utf-8")
+    changelog_sql = (REPO_ROOT / "services" / "infdb-db" / "sql" / "changelog.sql").read_text(encoding="utf-8")
     assert "changelog_id_seq" in db_doc
+    assert "BIGSERIAL PRIMARY KEY" in changelog_sql
     assert "030_init-roles.sh" in db_doc
+    assert (REPO_ROOT / "services" / "infdb-db" / "030_init-roles.sh").is_file()
     assert "pg_restore" in db_doc

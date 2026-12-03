@@ -74,18 +74,49 @@ def test_tools_compose_includes_exist_and_define_linear_profile() -> None:
 
 
 @pytest.mark.parametrize("profile", ["db", "import", "synthetic"])
-def test_docker_compose_config_renders_cleanly_with_env_template(profile: str) -> None:
+def test_docker_compose_config_renders_cleanly_with_env_template(profile: str, tmp_path: Path) -> None:
+    require_compose = os.environ.get("CI") == "true" or os.environ.get("INFDB_REQUIRE_DB_TESTS") == "1"
     if shutil.which("docker") is None:
+        if require_compose:
+            pytest.fail("docker CLI is required in CI for compose matrix validation")
         pytest.skip("docker CLI not installed in this environment")
     probe = subprocess.run(["docker", "compose", "version"], capture_output=True, text=True, check=False)
     if probe.returncode != 0:
+        if require_compose:
+            pytest.fail(f"docker compose plugin is required in CI: {probe.stderr}")
         pytest.skip("docker compose plugin not available")
 
     profiles = _extract_infdb_profile_paths()
-    compose_path = REPO_ROOT / profiles[profile][0]
+    # Mirror infdb.sh generate_compose(): top-level include + shared infdb_network + root .env.
+    env_file = tmp_path / ".env"
+    env_file.write_text((REPO_ROOT / ".env.template").read_text(encoding="utf-8"), encoding="utf-8")
+    wrapper = tmp_path / "compose.yml"
+    includes = [str(REPO_ROOT / rel) for rel in profiles[profile]]
+    wrapper.write_text(
+        yaml.safe_dump(
+            {
+                "name": "ci-compose-matrix",
+                "include": [{"path": p, "env_file": str(env_file)} for p in includes],
+                "networks": {"infdb_network": {"name": "infdb-ci-compose-matrix_network"}},
+            },
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
     env = {**os.environ, **_load_env_template()}
     proc = subprocess.run(
-        ["docker", "compose", "-f", str(compose_path), "--profile", profile, "config", "--quiet"],
+        [
+            "docker",
+            "compose",
+            "-f",
+            str(wrapper),
+            "--env-file",
+            str(env_file),
+            "--profile",
+            profile,
+            "config",
+            "--quiet",
+        ],
         cwd=str(REPO_ROOT),
         env=env,
         capture_output=True,

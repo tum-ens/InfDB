@@ -92,23 +92,37 @@ test:
       done
     - docker build -t "$POSTGIS_IMAGE" services/infdb-db
     - >-
-      docker run -d --rm --name "$POSTGIS_CONTAINER" --label "infdb-ci-postgis=$(date +%s)"
+      docker run -d --name "$POSTGIS_CONTAINER" --label "infdb-ci-postgis=$(date +%s)"
       -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=postgres
       -e SRID=25832 -p 127.0.0.1::5432 "$POSTGIS_IMAGE"
     - |
       for attempt in $(seq 60); do
         docker exec "$POSTGIS_CONTAINER" pg_isready -q -h 127.0.0.1 -U postgres -d postgres && break
-        [ "$attempt" -lt 60 ] || { echo "PostGIS did not become ready"; exit 1; }
+        if [ "$attempt" -eq 60 ]; then
+          echo "PostGIS did not become ready" >&2
+          docker logs --tail 50 "$POSTGIS_CONTAINER" >&2 || true
+          exit 1
+        fi
         sleep 2
       done
     - |
       pg_major=$(docker exec "$POSTGIS_CONTAINER" psql -U postgres -d postgres -At -c "SELECT current_setting('server_version_num')::int / 10000;")
       echo "Push test DB major version: PG${pg_major}"
       [ "$pg_major" -ge 18 ] || { echo "Expected PG18+ test container, got PG${pg_major}"; exit 1; }
-      docker exec "$POSTGIS_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d postgres -At \
-        -c "SELECT extname FROM pg_extension WHERE extname IN ('postgis', 'pgrouting') ORDER BY extname;"
-    - export INFDB_TEST_POSTGIS_DSN="postgresql://postgres:postgres@$(docker port "$POSTGIS_CONTAINER" 5432/tcp | head -n 1)/postgres"
-    - export INFDB_TEST_POSTGIS_CONTAINER="$POSTGIS_CONTAINER"  # the DB role tests run the init script inside it
+      ext_cnt=$(docker exec "$POSTGIS_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d postgres -At \
+        -c "SELECT count(*) FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE (e.extname = 'postgis') OR (e.extname = 'pgrouting' AND n.nspname = 'public');")
+      [ "$ext_cnt" -eq 2 ] || { echo "Expected postgis + public.pgrouting extensions, got count=${ext_cnt}"; exit 1; }
+      citydb_ok=$(docker exec "$POSTGIS_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d postgres -At \
+        -c "SELECT CASE WHEN to_regnamespace('citydb') IS NOT NULL AND to_regclass('public.changelog') IS NOT NULL THEN 1 ELSE 0 END;")
+      [ "$citydb_ok" -eq 1 ] || { echo "Expected citydb schema and public.changelog table in fresh PG18 DB"; exit 1; }
+      export POSTGIS_HOST_PORT="$(docker port "$POSTGIS_CONTAINER" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
+      export INFDB_TEST_POSTGIS_DSN="postgresql://postgres:postgres@127.0.0.1:${POSTGIS_HOST_PORT}/postgres"
+      export INFDB_TEST_POSTGIS_CONTAINER="$POSTGIS_CONTAINER"  # the DB role tests run the init script inside it
+      export SERVICES_POSTGRES_HOST="127.0.0.1"
+      export SERVICES_POSTGRES_EXPOSED_PORT="$POSTGIS_HOST_PORT"
+      export SERVICES_POSTGRES_USER="postgres"
+      export SERVICES_POSTGRES_PASSWORD="postgres"
+      export SERVICES_POSTGRES_DB="postgres"
     - pytest --cov=src --cov-report=xml --cov-report=html --junitxml=junit.xml
   after_script:
     - docker rm -f "$POSTGIS_CONTAINER" || true
@@ -300,15 +314,21 @@ security:
       done
       exit "$result"
 
-# Blocking secret-scanner check on tracked files using pinned gitleaks image.
+# Blocking secret-scanner check on pushed Git history using pinned gitleaks image (no cache pollution).
 gitleaks:
   stage: lint
   rules: *normal_pipeline_rules
+  cache: []
   before_script: []
   script:
-    - >-
-      docker run --rm -v "$CI_PROJECT_DIR:/repo:ro" zricethezav/gitleaks:v8.24.2
-      dir /repo --no-banner --redact --exit-code 1
+    - |
+      if [ -n "${CI_COMMIT_BEFORE_SHA:-}" ] && [ "$CI_COMMIT_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+        LOG_OPTS="${CI_COMMIT_BEFORE_SHA}..${CI_COMMIT_SHA}"
+      else
+        LOG_OPTS="-n 20 ${CI_COMMIT_SHA:-HEAD}"
+      fi
+      docker run --rm -v "$CI_PROJECT_DIR:/repo:ro" zricethezav/gitleaks:v8.24.2 \
+        git /repo --log-opts="$LOG_OPTS" --no-banner --redact --exit-code 1
 
 # Verify MkDocs build on non-default branches/MRs without overwriting GitLab Pages.
 docs-build:

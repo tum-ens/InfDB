@@ -71,8 +71,17 @@ def test_changelog_and_roles_sql_contracts_stay_aligned() -> None:
     changelog_sql = (REPO_ROOT / "services" / "infdb-db" / "sql" / "changelog.sql").read_text(encoding="utf-8")
     roles_sql = (REPO_ROOT / "services" / "infdb-db" / "sql" / "roles.sql").read_text(encoding="utf-8")
 
+    table_match = re.search(
+        r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+public\.changelog\s*\((.*?)\);",
+        changelog_sql,
+        re.IGNORECASE | re.DOTALL,
+    )
+    assert table_match is not None, "Could not locate CREATE TABLE public.changelog block in changelog.sql"
+    table_body = table_match.group(1)
     for col in ("id", "tool", "modified_at", "comment", "modified_by", "ags", "process_id"):
-        assert re.search(rf"\b{col}\b", changelog_sql), f"Missing column {col!r} in changelog.sql"
-    assert "fn_begin_changelog" in changelog_sql
+        assert re.search(rf"^\s*{col}\b", table_body, re.MULTILINE), f"Missing column {col!r} in public.changelog DDL"
+
+    assert re.search(r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.fn_begin_changelog\s*\(", changelog_sql, re.I)
     assert "infdb_changelog_owner" in roles_sql
-    assert "pgrouting" in roles_sql
+    assert re.search(r"CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+pgrouting\s+SCHEMA\s+public", roles_sql, re.I)
+    assert re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.fn_begin_changelog", roles_sql, re.I)
