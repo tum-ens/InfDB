@@ -70,10 +70,8 @@ class InfDB:
         """
         return InfdbClient(self.infdbconfig, self.get_logger())
 
-    def get_db_engine(self):
+    def get_db_engine(self) -> Any:
         """Returns a SQLAlchemy engine for the specified database.
-
-        Args: None
 
         Returns:
             A SQLAlchemy Engine instance connected to the same target DB.
@@ -95,7 +93,7 @@ class InfDB:
         """Returns final parameters dictionary for the postgres service."""
         return self.infdbconfig.get_db_parameters()
 
-    def get_config_value(self, keys: List[str], insert_toolname: bool = False):
+    def get_config_value(self, keys: List[str], insert_toolname: bool = False) -> Any:
         """Returns a value from the configuration by traversing a key path.
 
         Args:

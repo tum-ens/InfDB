@@ -385,7 +385,7 @@ class InfdbClient:
             format_params=format_params,
         )
 
-    def get_db_engine(self):
+    def get_db_engine(self) -> sqlalchemy.Engine:
         """Creates and returns a SQLAlchemy engine for the target DB.
 
         Returns:
