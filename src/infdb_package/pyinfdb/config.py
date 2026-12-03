@@ -178,15 +178,14 @@ class InfdbConfig:
 
         return db_params_service
 
-    def get_env_parameters(self, key) -> Optional[str]:
-        """Returns a dictionary of environment variables for this tool.
+    def get_env_parameters(self, key: str) -> Optional[str]:
+        """Returns the value of an environment variable for this tool.
 
         Args:
             key: Environment variable name (case-insensitive).
-            infdb: An InfDB object used for logging.
 
         Returns:
-            A dictionary of environment variables.
+            The resolved environment variable value.
 
         Raises:
             ValueError: If the environment variable ``key.upper()`` is not set.

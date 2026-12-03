@@ -279,6 +279,7 @@ def test_gitlab_ci_and_default_import_template_contracts() -> None:
         "lint",
         "type-check",
         "security",
+        "gitleaks",
     ]
     pages_rules = ci["pages"]["rules"]
     assert any("$CI_DEFAULT_BRANCH" in str(rule.get("if", "")) for rule in pages_rules)
