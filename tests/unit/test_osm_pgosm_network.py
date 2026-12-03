@@ -382,7 +382,7 @@ def test_prefetch_geofabrik_pbf_falls_back_to_second_base_url(tmp_path, monkeypa
     log = MagicMock()
 
     payload = b"mirror-pbf-bytes"
-    digest = hashlib.md5(payload).hexdigest()
+    digest = hashlib.md5(payload, usedforsecurity=False).hexdigest()
     seen_urls: list[str] = []
 
     def fake_download(url, dest, _log, timeout=60):
