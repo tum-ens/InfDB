@@ -455,6 +455,15 @@ def test_download_headers_scope_job_token_to_https_auth_host_only(monkeypatch) -
     assert osm._download_headers_for_url("https://git.example.org/api/v4/file") == {"JOB-TOKEN": "ephemeral-job-token"}
     assert osm._download_headers_for_url("http://git.example.org/api/v4/file") == {}
     assert osm._download_headers_for_url("https://download.geofabrik.de/europe/germany/bayern-latest.osm.pbf") == {}
+    assert osm._download_headers_for_url("https://evil.example\\@git.example.org/file") == {}
+    assert osm._download_headers_for_url("https://user@git.example.org/file") == {}
+    assert (
+        osm._redact_url_for_log("https://user:pass@storage.example.net/file.pbf?sig=secret#frag")
+        == "https://storage.example.net/file.pbf"
+    )
+    assert "topsecret" not in osm._redact_error_text(
+        RuntimeError("Max retries exceeded with url: /signed/bayern.pbf?token=topsecret (failed)")
+    )
 
     monkeypatch.delenv("OSM_GEOFABRIK_AUTH_HOST", raising=False)
     assert osm._download_headers_for_url("https://git.example.org/api/v4/file") == {}

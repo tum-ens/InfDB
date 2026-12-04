@@ -181,14 +181,39 @@ def _file_md5(path: Path) -> str:
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
 
 
+def _redact_url_for_log(url: str) -> str:
+    """Strip credentials, query strings, and fragments before logging a URL."""
+    parsed = urlparse(url)
+    if not parsed.scheme or not parsed.netloc:
+        return "<invalid-url>"
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{host}{port}{parsed.path}"
+
+
+_QUERY_PARAM_RE = re.compile(r"\?[^'\"\s\)\]]+")
+
+
+def _redact_error_text(err: BaseException) -> str:
+    """Strip URL query strings (e.g., presigned tokens) from exception messages before logging."""
+    return _QUERY_PARAM_RE.sub("?<redacted>", str(err))
+
+
 def _download_headers_for_url(url: str) -> dict[str, str]:
-    """Return host-scoped auth headers for ``url`` (never leaks JOB-TOKEN to other hosts or HTTP)."""
+    """Return host-scoped auth headers for ``url`` using urllib3's parser (matching requests)."""
     token = os.getenv("OSM_GEOFABRIK_JOB_TOKEN", "").strip()
     auth_host = os.getenv("OSM_GEOFABRIK_AUTH_HOST", "").strip().lower()
-    if not token or not auth_host:
+    if not token or not auth_host or "\\" in url:
         return {}
-    parsed = urlparse(url)
-    if parsed.scheme.lower() == "https" and (parsed.hostname or "").lower() == auth_host:
+    from urllib3.util import parse_url
+
+    try:
+        parsed = parse_url(url)
+    except Exception:
+        return {}
+    if (parsed.scheme or "").lower() == "https" and not parsed.auth and (parsed.host or "").lower() == auth_host:
         return {"JOB-TOKEN": token}
     return {}
 
@@ -216,18 +241,23 @@ def _stream_download(url: str, dest: Path, timeout: int, *, max_redirects: int =
                     if chunk:
                         out.write(chunk)
             return
-    raise RuntimeError(f"OSM: too many redirects while downloading {url}")
+    raise RuntimeError(f"OSM: too many redirects while downloading {_redact_url_for_log(url)}")
 
 
 def _download_to_path(url: str, dest: Path, log, timeout: int = 60) -> None:
     """Download ``url`` to ``dest``, retrying with forced IPv4 if dual-stack fails."""
     import requests
 
+    safe_url = _redact_url_for_log(url)
     try:
         _stream_download(url, dest, timeout=timeout)
         return
     except requests.exceptions.ConnectionError as first_err:
-        log.warning("OSM: download of %s failed (%s); retrying with IPv4 only...", url, first_err)
+        log.warning(
+            "OSM: download of %s failed (%s); retrying with IPv4 only...",
+            safe_url,
+            _redact_error_text(first_err),
+        )
 
     import urllib3.util.connection as urllib3_cn
 
@@ -242,7 +272,12 @@ def _download_to_path(url: str, dest: Path, log, timeout: int = 60) -> None:
                 addrs = [(af.name, sa[0]) for af, _, _, _, sa in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
             except OSError as dns_err:
                 addrs = [("DNS_ERROR", str(dns_err))]
-            log.error("OSM: IPv4 retry failed for %s (resolved=%s): %s", url, addrs, retry_err)
+            log.error(
+                "OSM: IPv4 retry failed for %s (resolved=%s): %s",
+                safe_url,
+                addrs,
+                _redact_error_text(retry_err),
+            )
             raise
         finally:
             urllib3_cn.allowed_gai_family = orig_gai
