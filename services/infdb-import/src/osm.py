@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from pyinfdb import InfDB
 from sqlalchemy import text
@@ -150,7 +150,10 @@ def _geofabrik_urls(
     leaf = rel_path.rsplit("/", 1)[-1]
     pbf_name = f"{leaf}-latest.osm.pbf"
     base = base_url.rstrip("/")
-    pbf_url = f"{base}/{rel_path}-latest.osm.pbf"
+    if "{filename}" in base:
+        pbf_url = base.replace("{filename}", pbf_name)
+    else:
+        pbf_url = f"{base}/{rel_path}-latest.osm.pbf"
     md5_url = f"{pbf_url}.md5"
     return rel_path, pbf_name, pbf_url, md5_url
 
@@ -175,16 +178,45 @@ def _file_md5(path: Path) -> str:
     return digest.hexdigest().lower()
 
 
-def _stream_download(url: str, dest: Path, timeout: int) -> None:
-    """Stream an HTTP(S) resource to ``dest`` via requests."""
+_REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+
+
+def _download_headers_for_url(url: str) -> dict[str, str]:
+    """Return host-scoped auth headers for ``url`` (never leaks JOB-TOKEN to other hosts or HTTP)."""
+    token = os.getenv("OSM_GEOFABRIK_JOB_TOKEN", "").strip()
+    auth_host = os.getenv("OSM_GEOFABRIK_AUTH_HOST", "").strip().lower()
+    if not token or not auth_host:
+        return {}
+    parsed = urlparse(url)
+    if parsed.scheme.lower() == "https" and (parsed.hostname or "").lower() == auth_host:
+        return {"JOB-TOKEN": token}
+    return {}
+
+
+def _stream_download(url: str, dest: Path, timeout: int, *, max_redirects: int = 5) -> None:
+    """Stream an HTTP(S) resource to ``dest`` via requests, re-scoping auth headers on every hop."""
     import requests
 
-    with requests.get(url, stream=True, timeout=timeout) as resp:
-        resp.raise_for_status()
-        with dest.open("wb") as out:
-            for chunk in resp.iter_content(chunk_size=_HASH_CHUNK_BYTES):
-                if chunk:
-                    out.write(chunk)
+    current_url = url
+    for _ in range(max_redirects + 1):
+        headers = _download_headers_for_url(current_url)
+        with requests.get(
+            current_url,
+            stream=True,
+            timeout=timeout,
+            headers=headers or None,
+            allow_redirects=False,
+        ) as resp:
+            if resp.status_code in _REDIRECT_STATUS_CODES and resp.headers.get("Location"):
+                current_url = urljoin(current_url, resp.headers["Location"])
+                continue
+            resp.raise_for_status()
+            with dest.open("wb") as out:
+                for chunk in resp.iter_content(chunk_size=_HASH_CHUNK_BYTES):
+                    if chunk:
+                        out.write(chunk)
+            return
+    raise RuntimeError(f"OSM: too many redirects while downloading {url}")
 
 
 def _download_to_path(url: str, dest: Path, log, timeout: int = 60) -> None:

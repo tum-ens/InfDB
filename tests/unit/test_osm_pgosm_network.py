@@ -104,10 +104,18 @@ def test_stream_download_writes_chunks(tmp_path: Path) -> None:
     dest = tmp_path / "chunked.osm.pbf"
     fake_resp = MagicMock()
     fake_resp.__enter__.return_value = fake_resp
+    fake_resp.status_code = 200
+    fake_resp.headers = {}
     fake_resp.iter_content.return_value = [b"part1-", b"", b"part2"]
     with patch.object(requests, "get", return_value=fake_resp) as mock_get:
         osm._stream_download("https://download.geofabrik.de/test.osm.pbf", dest, timeout=30)
-    mock_get.assert_called_once_with("https://download.geofabrik.de/test.osm.pbf", stream=True, timeout=30)
+    mock_get.assert_called_once_with(
+        "https://download.geofabrik.de/test.osm.pbf",
+        stream=True,
+        timeout=30,
+        headers=None,
+        allow_redirects=False,
+    )
     fake_resp.raise_for_status.assert_called_once()
     assert dest.read_bytes() == b"part1-part2"
 
@@ -424,3 +432,74 @@ def test_pgosm_volume_and_container_env_overrides(monkeypatch) -> None:
     monkeypatch.setenv("OSM_PGOSM_VOLUME", "../bad/volume")
     with pytest.raises(ValueError, match="invalid OSM_PGOSM_VOLUME"):
         osm._pgosm_volume()
+
+
+def test_geofabrik_urls_supports_filename_template() -> None:
+    osm, _ = _load_osm_module()
+    rel_path, pbf_name, pbf_url, md5_url = osm._geofabrik_urls(
+        "europe/germany",
+        "bayern",
+        base_url="https://git.example.org/api/v4/projects/1/packages/generic/osm/latest/{filename}",
+    )
+    assert rel_path == "europe/germany/bayern"
+    assert pbf_name == "bayern-latest.osm.pbf"
+    assert pbf_url == "https://git.example.org/api/v4/projects/1/packages/generic/osm/latest/bayern-latest.osm.pbf"
+    assert md5_url == "https://git.example.org/api/v4/projects/1/packages/generic/osm/latest/bayern-latest.osm.pbf.md5"
+
+
+def test_download_headers_scope_job_token_to_https_auth_host_only(monkeypatch) -> None:
+    osm, _ = _load_osm_module()
+    monkeypatch.setenv("OSM_GEOFABRIK_JOB_TOKEN", "ephemeral-job-token")
+    monkeypatch.setenv("OSM_GEOFABRIK_AUTH_HOST", "git.example.org")
+
+    assert osm._download_headers_for_url("https://git.example.org/api/v4/file") == {"JOB-TOKEN": "ephemeral-job-token"}
+    assert osm._download_headers_for_url("http://git.example.org/api/v4/file") == {}
+    assert osm._download_headers_for_url("https://download.geofabrik.de/europe/germany/bayern-latest.osm.pbf") == {}
+
+    monkeypatch.delenv("OSM_GEOFABRIK_AUTH_HOST", raising=False)
+    assert osm._download_headers_for_url("https://git.example.org/api/v4/file") == {}
+
+
+def test_stream_download_strips_job_token_on_cross_host_redirect(tmp_path, monkeypatch) -> None:
+    osm, _ = _load_osm_module()
+    monkeypatch.setenv("OSM_GEOFABRIK_JOB_TOKEN", "ephemeral-job-token")
+    monkeypatch.setenv("OSM_GEOFABRIK_AUTH_HOST", "git.example.org")
+
+    seen_calls: list[tuple[str, dict[str, str]]] = []
+
+    class FakeResp:
+        def __init__(self, status_code: int, location: str = "", body: bytes = b"") -> None:
+            self.status_code = status_code
+            self.headers = {"Location": location} if location else {}
+            self._body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def iter_content(self, chunk_size: int = 1024):
+            yield self._body
+
+    def fake_get(url, *, stream=True, timeout=60, headers=None, allow_redirects=False):
+        seen_calls.append((url, dict(headers or {})))
+        if url.startswith("https://git.example.org"):
+            return FakeResp(302, location="https://storage.example.net/signed/bayern-latest.osm.pbf")
+        return FakeResp(200, body=b"pbf-data")
+
+    import requests
+
+    monkeypatch.setattr(requests, "get", fake_get)
+    dest = tmp_path / "bayern-latest.osm.pbf"
+    osm._stream_download("https://git.example.org/api/v4/packages/bayern-latest.osm.pbf", dest, timeout=30)
+
+    assert dest.read_bytes() == b"pbf-data"
+    assert seen_calls == [
+        ("https://git.example.org/api/v4/packages/bayern-latest.osm.pbf", {"JOB-TOKEN": "ephemeral-job-token"}),
+        ("https://storage.example.net/signed/bayern-latest.osm.pbf", {}),
+    ]
