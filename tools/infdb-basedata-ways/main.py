@@ -6,7 +6,60 @@ Handles InfDB initialization, database connection, logging, and demo execution.
 # Import packages
 import os
 
-from pyinfdb import InfDB
+from pyinfdb import InfDB, provider_resolver
+
+
+def _select_basemap_schema(db, input_schemas, default_schema: str, scope=None) -> str:
+    """Select the basemap_verkehrslinie schema matching pyinfdb SQL provider resolution."""
+    relation = "basemap_verkehrslinie"
+    if scope and hasattr(db, "resolve_providers"):
+        try:
+            plan = db.resolve_providers(relation, scope, input_schemas)
+        except Exception:
+            plan = None
+        if plan and plan.get("mode") != "legacy":
+            decisions = plan.get("decisions") or []
+            if plan.get("mode") == "single" and decisions and decisions[0].get("schema"):
+                return str(decisions[0]["schema"])
+            per_ags = plan.get("per_ags") or {}
+            chosen_schemas = [sch for sch in per_ags.values() if sch]
+            if chosen_schemas:
+                return str(chosen_schemas[0])
+            for decision in decisions:
+                if decision.get("schema") and decision.get("covers"):
+                    return str(decision["schema"])
+    resolved = db.resolve_relation_schemas([relation], input_schemas) or {}
+    return str(resolved.get(relation) or default_schema)
+
+
+def _resolve_basemap_fid_column(db, input_schemas, default_schema: str, scope=None) -> str:
+    """Return the FID column of basemap_verkehrslinie ('ogc_fid' preferred, else 'fid')."""
+    schema = _select_basemap_schema(db, input_schemas, default_schema, scope=scope)
+    rows = db.execute_query(
+        """
+        SELECT
+            TRUE AS rel_exists,
+            a.attname
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        LEFT JOIN pg_catalog.pg_attribute a
+               ON a.attrelid = c.oid
+              AND a.attnum > 0
+              AND NOT a.attisdropped
+              AND a.attname IN ('ogc_fid', 'fid')
+        WHERE n.nspname = %s
+          AND c.relname = %s
+          AND c.relkind IN ('r', 'p', 'f', 'v', 'm')
+        """,
+        (schema, "basemap_verkehrslinie"),
+    )
+    if not rows:
+        raise RuntimeError(f"Relation {schema}.basemap_verkehrslinie not found")
+    found = {row[1] for row in rows if len(row) >= 2 and row[1]}
+    for candidate in ("ogc_fid", "fid"):
+        if candidate in found:
+            return candidate
+    raise RuntimeError(f"{schema}.basemap_verkehrslinie has neither an 'ogc_fid' nor a 'fid' column")
 
 
 def _sql_quote(s: str) -> str:
@@ -118,17 +171,12 @@ def main():
         SQL_DIR = os.path.join("sql")
         # execute SQL files
         with infdb.connect() as db:
+            format_params["basemap_fid_column"] = _resolve_basemap_fid_column(
+                db, input_schemas, input_schema, scope=format_params["scope"]
+            )
             db.execute_sql_files(SQL_DIR, format_params=format_params)
-            # refresh coverage metadata
-            try:
-                from pyinfdb import provider_resolver
-
-                provider_resolver.create_coverage_table(db)
-                for schema in input_schemas:
-                    provider_resolver.refresh_coverage_for_schema(schema, None, db)
-                log.info("Refreshed coverage metadata for schemas: %s", input_schemas)
-            except Exception as e:
-                log.warning("Failed to refresh coverage metadata: %s", e)
+            # refresh coverage metadata (skipped cleanly for restricted roles)
+            provider_resolver.try_refresh_coverage_metadata(db, input_schemas, log)
 
         # ===========================================================
         # Demonstrate database querying - remove or comment out if not needed
