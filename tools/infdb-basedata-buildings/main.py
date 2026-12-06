@@ -111,16 +111,9 @@ def main() -> None:
         log.info("BUILDINGS SQL scripts completed in %.2f seconds", end_time - start_time)
 
         # Refresh coverage metadata for input_schemas to speed up resolver probes
-        try:
-            from pyinfdb import provider_resolver
+        from pyinfdb import provider_resolver
 
-            provider_resolver.create_coverage_table(db)
-            for schema in input_schemas:
-                # Only refresh relations known for this tool by scanning schema tables
-                provider_resolver.refresh_coverage_for_schema(schema, None, db)
-            log.info("Refreshed coverage metadata for schemas: %s", input_schemas)
-        except Exception as e:
-            log.warning("Failed to refresh coverage metadata: %s", e)
+        provider_resolver.try_refresh_coverage_metadata(db, input_schemas, log)
 
     log.info("Successfully finished %s tool", infdb.get_toolname())
     infdb.stop_logger()

@@ -39,8 +39,8 @@ METADATA_SCHEMA = "infdb_metadata"
 METADATA_TABLE = "provider_coverage"
 
 
-def create_coverage_table(db_client) -> None:
-    """Create the metadata schema/table if it doesn't exist."""
+def create_coverage_table(db_client, *, create_schema: bool = True) -> None:
+    """Create the metadata schema (when requested) and table if they don't exist."""
     create_schema_sql = f"CREATE SCHEMA IF NOT EXISTS {METADATA_SCHEMA};"
     create_table_sql = f"""
     CREATE TABLE IF NOT EXISTS {METADATA_SCHEMA}.{METADATA_TABLE} (
@@ -65,8 +65,79 @@ def create_coverage_table(db_client) -> None:
     CREATE INDEX IF NOT EXISTS idx_{METADATA_TABLE}_provider_relation
         ON {METADATA_SCHEMA}.{METADATA_TABLE} (provider_schema, relation_name);
     """
-    db_client.execute_query(create_schema_sql)
+    if create_schema:
+        db_client.execute_query(create_schema_sql)
     db_client.execute_query(create_table_sql)
+
+
+def _probe_coverage_metadata_access(db_client) -> tuple[bool, bool, bool]:
+    """Read-only pg_catalog probe returning ``(schema_exists, table_exists, can_write)``.
+
+    Queries ``pg_namespace`` and ``pg_class`` directly (avoiding ACL-throwing
+    ``to_regclass`` lookups) and checks every required PostgreSQL privilege
+    with separate ``AND`` predicates (since comma-separated lists in
+    ``has_*_privilege`` are ANY-OF).
+    """
+    sql = """
+    SELECT
+        n.oid IS NOT NULL AS schema_exists,
+        c.oid IS NOT NULL AS table_exists,
+        CASE
+            WHEN n.oid IS NULL THEN
+                has_database_privilege(current_user, current_database(), 'CREATE')
+            WHEN c.oid IS NULL THEN
+                has_schema_privilege(current_user, n.oid, 'USAGE')
+                AND has_schema_privilege(current_user, n.oid, 'CREATE')
+            ELSE
+                has_schema_privilege(current_user, n.oid, 'USAGE')
+                AND has_table_privilege(current_user, c.oid, 'SELECT')
+                AND has_table_privilege(current_user, c.oid, 'INSERT')
+                AND has_table_privilege(current_user, c.oid, 'UPDATE')
+                AND has_table_privilege(current_user, c.oid, 'DELETE')
+        END AS can_write
+    FROM (SELECT 1) AS _probe
+    LEFT JOIN pg_catalog.pg_namespace n ON n.nspname = %s
+    LEFT JOIN pg_catalog.pg_class c
+           ON c.relnamespace = n.oid
+          AND c.relname = %s
+          AND c.relkind IN ('r', 'p');
+    """
+    try:
+        rows = db_client.execute_query(sql, (METADATA_SCHEMA, METADATA_TABLE))
+        if rows and rows[0] and len(rows[0]) >= 3:
+            return bool(rows[0][0]), bool(rows[0][1]), bool(rows[0][2])
+        return False, False, False
+    except Exception:
+        return False, False, False
+
+
+def can_write_coverage_metadata(db_client) -> bool:
+    """Read-only catalog check: may the current role write coverage metadata? Fail-safe False."""
+    _, _, can_write = _probe_coverage_metadata_access(db_client)
+    return can_write
+
+
+def try_refresh_coverage_metadata(db_client, input_schemas: Iterable[str], logger) -> bool:
+    """Refresh coverage metadata if the role may write it; skip quietly otherwise."""
+    schema_exists, table_exists, can_write = _probe_coverage_metadata_access(db_client)
+    if not can_write:
+        logger.info(
+            "Skipping coverage metadata refresh: current database role does not have write privileges on %s.%s",
+            METADATA_SCHEMA,
+            METADATA_TABLE,
+        )
+        return False
+    schemas = list(input_schemas)
+    try:
+        if not table_exists:
+            create_coverage_table(db_client, create_schema=not schema_exists)
+        for schema in schemas:
+            refresh_coverage_for_schema(schema, None, db_client)
+        logger.info("Refreshed coverage metadata for schemas: %s", schemas)
+        return True
+    except Exception as e:
+        logger.warning("Failed to refresh coverage metadata: %s", e)
+        return False
 
 
 def refresh_coverage_for_schema(
