@@ -108,8 +108,11 @@ def test_tool_sql_functions_and_procedures_are_schema_qualified() -> None:
     assert _find_unqualified_sql_routines("CREATE FUNCTION public . ok_fn() RETURNS void AS $$ $$;") == []
     assert _find_unqualified_sql_routines('CREATE FUNCTION "f.g"() RETURNS void AS $$ $$;') == ['"f.g"']
 
+    submodule_dir = REPO_ROOT / "tools" / "pylovo-generation" / "src" / "pylovo"
     violations: list[str] = []
     for sql_file in sorted((REPO_ROOT / "tools").rglob("*.sql")):
+        if submodule_dir in sql_file.parents:
+            continue
         raw = sql_file.read_text(encoding="utf-8")
         for routine_name in _find_unqualified_sql_routines(raw):
             rel = sql_file.relative_to(REPO_ROOT)
