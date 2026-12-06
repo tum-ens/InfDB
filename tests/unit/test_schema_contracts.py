@@ -85,3 +85,36 @@ def test_changelog_and_roles_sql_contracts_stay_aligned() -> None:
     assert "infdb_changelog_owner" in roles_sql
     assert re.search(r"CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+pgrouting\s+SCHEMA\s+public", roles_sql, re.I)
     assert re.search(r"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.fn_begin_changelog", roles_sql, re.I)
+
+
+def _find_unqualified_sql_routines(sql_text: str) -> list[str]:
+    """Return unqualified routine names from CREATE [OR REPLACE] FUNCTION/PROCEDURE statements."""
+    # Strip SQL block comments, line comments, and single-quoted string literals
+    cleaned = re.sub(r"/\*.*?\*/", " ", sql_text, flags=re.DOTALL)
+    cleaned = re.sub(r"--[^\n]*", " ", cleaned)
+    cleaned = re.sub(r"'(?:''|[^'])*'", "''", cleaned)
+    ident = r'(?:"(?:""|[^"])*"|\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_$]*)'
+    create_routine_re = re.compile(
+        rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:FUNCTION|PROCEDURE)\s+"
+        rf"(?P<first>{ident})(?:\s*\.\s*(?P<second>{ident}))?\s*\(",
+        re.IGNORECASE,
+    )
+    return [m.group("first") for m in create_routine_re.finditer(cleaned) if m.group("second") is None]
+
+
+def test_tool_sql_functions_and_procedures_are_schema_qualified() -> None:
+    """Prevent unqualified CREATE FUNCTION/PROCEDURE in tool SQL (3DCityDB sets search_path=citydb,public)."""
+    assert _find_unqualified_sql_routines("SELECT 'CREATE FUNCTION ignored()';") == []
+    assert _find_unqualified_sql_routines("CREATE FUNCTION public . ok_fn() RETURNS void AS $$ $$;") == []
+    assert _find_unqualified_sql_routines('CREATE FUNCTION "f.g"() RETURNS void AS $$ $$;') == ['"f.g"']
+
+    violations: list[str] = []
+    for sql_file in sorted((REPO_ROOT / "tools").rglob("*.sql")):
+        raw = sql_file.read_text(encoding="utf-8")
+        for routine_name in _find_unqualified_sql_routines(raw):
+            rel = sql_file.relative_to(REPO_ROOT)
+            violations.append(f"{rel}: {routine_name}")
+    assert not violations, (
+        "Unqualified CREATE FUNCTION/PROCEDURE in tool SQL fails under restricted roles "
+        f"(search_path starts with citydb): {violations}"
+    )
