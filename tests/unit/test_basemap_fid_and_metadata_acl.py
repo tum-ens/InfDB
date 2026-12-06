@@ -49,8 +49,8 @@ def _load_import_utils():
         return module
 
 
-def test_import_layers_enforces_ogc_fid_and_unset_fid(tmp_path: Path) -> None:
-    """ogr2ogr must always name the PG FID column ogc_fid and unset source GPKG FIDs."""
+def test_import_layers_enforces_ogc_fid_only_when_requested_and_basemap_requests_it(tmp_path: Path) -> None:
+    """Default import_layers preserves source FIDs (e.g. bkg_vg5000_gem.id); basemap requests ogc_fid + -unsetFid."""
     import_utils = _load_import_utils()
     captured: list[list[str]] = []
 
@@ -72,6 +72,17 @@ def test_import_layers_enforces_ogc_fid_and_unset_fid(tmp_path: Path) -> None:
         captured.append(list(args))
 
     with patch.object(import_utils, "_ogr2ogr", side_effect=fake_ogr2ogr):
+        # Default call (e.g. bkg) must NOT override FID column or unset source FIDs
+        import_utils.import_layers(
+            str(tmp_path / "bkg.gpkg"),
+            ["vg5000_gem"],
+            "opendata",
+            FakeInfDB(),
+            prefix="bkg",
+            scope=False,
+            overwrite=True,
+        )
+        # Basemap-style calls explicitly request ogc_fid + -unsetFid for overwrite and append
         import_utils.import_layers(
             str(tmp_path / "by.gpkg"),
             ["verkehrslinie_bdlm"],
@@ -81,6 +92,8 @@ def test_import_layers_enforces_ogc_fid_and_unset_fid(tmp_path: Path) -> None:
             layer_names=["verkehrslinie"],
             scope=False,
             overwrite=True,
+            fid_column="ogc_fid",
+            unset_fid=True,
         )
         import_utils.import_layers(
             str(tmp_path / "nw.gpkg"),
@@ -91,15 +104,25 @@ def test_import_layers_enforces_ogc_fid_and_unset_fid(tmp_path: Path) -> None:
             layer_names=["verkehrslinie"],
             scope=False,
             overwrite=False,
+            fid_column="ogc_fid",
+            unset_fid=True,
         )
 
-    assert len(captured) == 2
-    for argv in captured:
+    assert len(captured) == 3
+    default_lco = [captured[0][i + 1] for i in range(len(captured[0]) - 1) if captured[0][i] == "-lco"]
+    assert not any(opt.startswith("FID=") for opt in default_lco), f"Default call must not override FID: {captured[0]}"
+    assert "-unsetFid" not in captured[0]
+
+    for argv in captured[1:]:
         lco_pairs = [argv[i + 1] for i in range(len(argv) - 1) if argv[i] == "-lco"]
         assert "FID=ogc_fid" in lco_pairs, f"Expected -lco FID=ogc_fid in {argv}"
         assert "-unsetFid" in argv, f"Expected -unsetFid in {argv}"
-    assert "-overwrite" in captured[0]
-    assert "-append" in captured[1]
+    assert "-overwrite" in captured[1]
+    assert "-append" in captured[2]
+
+    basemap_src = (IMPORTER_SRC / "basemap.py").read_text(encoding="utf-8")
+    assert 'fid_column="ogc_fid"' in basemap_src
+    assert "unset_fid=True" in basemap_src
 
 
 def test_basedata_ways_sql_uses_resolved_fid_placeholder_and_resets_stale_street_ids() -> None:

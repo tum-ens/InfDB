@@ -767,6 +767,8 @@ def import_layers(
     layer_names=None,
     scope=True,
     overwrite=True,
+    fid_column: Optional[str] = None,
+    unset_fid: bool = False,
 ):
     epsg = (infdb.get_db_parameters_dict() or {}).get("epsg")
     dst = _pg_connstring_for_gdal(infdb)
@@ -828,13 +830,12 @@ def import_layers(
                 "GEOMETRY_NAME=geom",
                 "-lco",
                 "PRECISION=NO",
-                "-lco",
-                "FID=ogc_fid",
-                "-unsetFid",
                 "-t_srs",
                 f"EPSG:{epsg}",
                 # "-makevalid",
             ]
+            + (["-lco", f"FID={fid_column}"] if fid_column else [])
+            + (["-unsetFid"] if unset_fid else [])
             + (["-overwrite"] if layer_overwrite else ["-append"])
             + clipsrc_opt
             + [src_layer]
