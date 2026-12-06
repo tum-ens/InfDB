@@ -407,3 +407,13 @@ def test_weekend_script_scopes_fdw_setup_project_and_prunes_unused_networks() ->
     )
     assert expected_run in text
     assert "--profile fdw-setup down --remove-orphans" in text
+
+
+def test_weekend_script_provides_docker_psql_fallback_for_stage_scripts() -> None:
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    assert "ensure_host_psql()" in text
+    assert (
+        'exec docker run --rm -i --network host -e PGPASSWORD -e PGSSLMODE -e PGOPTIONS "${pg_image}" psql "\\$@"'
+        in text
+    )
+    assert text.index("ensure_host_psql\n") < text.index("scripts/prepare_ags_stage.py")

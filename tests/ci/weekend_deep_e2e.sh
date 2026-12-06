@@ -310,6 +310,32 @@ prune_unused_ci_networks() {
     fi
 }
 
+ensure_host_psql() {
+    if command -v psql >/dev/null 2>&1; then
+        return 0
+    fi
+    local inst pg_cid="" pg_image=""
+    for inst in consumer central; do
+        if [ -d "$WORK/$inst" ]; then
+            pg_cid=$(instance "$inst" docker compose ps -q postgres 2>/dev/null || true)
+            if [ -n "$pg_cid" ]; then
+                pg_image=$(docker inspect -f '{{.Config.Image}}' "$pg_cid" 2>/dev/null || true)
+                [ -n "$pg_image" ] && break
+            fi
+        fi
+    done
+    pg_image=${pg_image:-postgres:18}
+    mkdir -p "$WORK/bin"
+    cat > "$WORK/bin/psql" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+exec docker run --rm -i --network host -e PGPASSWORD -e PGSSLMODE -e PGOPTIONS "${pg_image}" psql "\$@"
+EOF
+    chmod +x "$WORK/bin/psql"
+    export PATH="$WORK/bin:$PATH"
+    echo "  psql-shim: installed Docker fallback (${pg_image}) at ${WORK}/bin/psql"
+}
+
 cleanup() {
     set +e
     echo "=== Cleaning up Weekend Deep E2E resources (RUN_ID=${RUN_ID}) ==="
@@ -626,6 +652,8 @@ PY
     # Verify postgres_fdw updatable=false write rejection with exact PostgreSQL 18 SQLSTATE 55000 (wrapped in ROLLBACK).
     assert_role_rejected consumer "$CONSUMER_USER" "$CONSUMER_PASS" "consumer FDW read_only DELETE" \
         "ERROR: +55000:" "BEGIN; DELETE FROM opendata_fdw.scope WHERE false; ROLLBACK;"
+
+    ensure_host_psql
 
     STAGE_REPORT="${WORK}/phase2_stage_report.json"
     "$PYTHON_BIN" "$REPO/scripts/prepare_ags_stage.py" \
