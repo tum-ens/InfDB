@@ -301,6 +301,15 @@ PY
 VOLUME_OWNED=0
 SUITE_PASSED=0
 
+prune_unused_ci_networks() {
+    # Only run daemon-wide network prune inside CI (where weekend-deep-e2e holds
+    # exclusive resource_group: infdb-docker-e2e) so manual local runs never remove
+    # unrelated empty networks on a developer workstation.
+    if [ "${CI:-}" = "true" ]; then
+        docker network prune -f >/dev/null 2>&1 || true
+    fi
+}
+
 cleanup() {
     set +e
     echo "=== Cleaning up Weekend Deep E2E resources (RUN_ID=${RUN_ID}) ==="
@@ -333,6 +342,12 @@ cleanup() {
     done
 
     remove_instances central consumer restore
+    # Remove any leftover Phase-2 fdw-setup compose network and (in CI) reclaim unused
+    # Docker bridge subnets so repeated E2E runs do not hit Docker's address-pool ceiling.
+    while IFS= read -r net; do
+        [ -n "$net" ] && docker network rm "$net" >/dev/null 2>&1 || true
+    done < <(docker network ls -q --filter "label=com.docker.compose.project=ci-${RUN_ID}-consumer-fdw")
+    prune_unused_ci_networks
     if [ "$IMPORT_VOLUME_DISPOSABLE" -eq 1 ]; then
         remove_owned_volume "$VOLUME" || cleanup_failed=1
     fi
@@ -403,6 +418,9 @@ trap cleanup EXIT
 
 print_versions
 echo "RUN_ID=${RUN_ID} PHASES=[${SELECTED_PHASES}] PRIMARY_AGS=${PRIMARY_AGS} EXTRA_AGS=${EXTRA_AGS:-none} IMPORT_VOLUME=${VOLUME} (disposable=${IMPORT_VOLUME_DISPOSABLE})"
+
+# Reclaim unused Docker bridge networks in CI before creating per-run instance/tool networks.
+prune_unused_ci_networks
 
 if [ "$(uname -s)" = "Darwin" ] && [ "$(uname -m)" = "arm64" ]; then
     export DOCKER_DEFAULT_PLATFORM=linux/amd64
@@ -596,7 +614,9 @@ PY
 
     instance consumer bash -c '
         set -a; source .env; set +a
-        docker compose -f services/infdb-import/compose.yml --profile fdw-setup run --rm infdb-fdw-setup
+        fdw_proj="${BASE_NAME}-fdw"
+        trap "docker compose -p \"${fdw_proj}\" -f services/infdb-import/compose.yml --profile fdw-setup down --remove-orphans >/dev/null 2>&1 || true" EXIT
+        docker compose -p "${fdw_proj}" -f services/infdb-import/compose.yml --profile fdw-setup run --rm infdb-fdw-setup
     '
 
     fdw_scope_cnt=$(psql_instance consumer "SELECT count(*) FROM opendata_fdw.scope;")

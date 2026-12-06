@@ -353,7 +353,8 @@ exit 0
             "CI_WEEKEND_E2E_REPORT": str(report),
         }
 
-        # 1. Simulate a failed removal of import-data: owner file MUST stay so after_script can retry.
+        # 1. Simulate a failed removal of import-data (without CI=true):
+        #    owner file MUST stay so after_script can retry, and daemon-wide network prune must NOT run locally.
         proc1 = subprocess.run(
             ["bash", str(REPO_ROOT / "tests/ci/weekend_deep_e2e.sh"), "--cleanup-only"],
             env={**base_env, "FAIL_RM_VOL": f"infdb-ci-{run_id}-weekend-import-data"},
@@ -367,11 +368,15 @@ exit 0
         assert (state_dir / f"infdb-ci-{run_id}-weekend-pgosm-data").exists()
         # Owned uv-cache was removed.
         assert not (state_dir / f"infdb-ci-{run_id}-weekend-uv-cache").exists()
+        log_after_local = log_file.read_text(encoding="utf-8")
+        assert f"label=com.docker.compose.project=ci-{run_id}-consumer-fdw" in log_after_local
+        assert "network prune -f" not in log_after_local
 
-        # 2. Retry succeeds and removes both owned import-data and workdir, while keeping manual override untouched.
+        # 2. Retry under CI=true succeeds, removes owned import-data & workdir, prunes unused networks,
+        #    and keeps manual override untouched.
         proc2 = subprocess.run(
             ["bash", str(REPO_ROOT / "tests/ci/weekend_deep_e2e.sh"), "--cleanup-only"],
-            env=base_env,
+            env={**base_env, "CI": "true"},
             capture_output=True,
             text=True,
             check=False,
@@ -384,6 +389,21 @@ exit 0
         log_text = log_file.read_text(encoding="utf-8")
         assert f"volume rm -f infdb-ci-{run_id}-weekend-import-data" in log_text
         assert "volume rm -f infdb-ci-manual-shared" not in log_text
+        assert "network prune -f" in log_text
     finally:
         if work.exists():
             shutil.rmtree(work, ignore_errors=True)
+
+
+def test_weekend_script_scopes_fdw_setup_project_and_prunes_unused_networks() -> None:
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    assert 'if [ "${CI:-}" = "true" ]; then' in text
+    assert "docker network prune -f" in text
+    assert text.count("prune_unused_ci_networks") >= 3
+    assert 'fdw_proj="${BASE_NAME}-fdw"' in text
+    expected_run = (
+        'docker compose -p "${fdw_proj}" -f services/infdb-import/compose.yml '
+        "--profile fdw-setup run --rm infdb-fdw-setup"
+    )
+    assert expected_run in text
+    assert "--profile fdw-setup down --remove-orphans" in text
