@@ -50,8 +50,7 @@ CREATE INDEX IF NOT EXISTS chain_edges_v_idx ON chain_edges (v); -- lookup edges
 -- 2) Connected components via union-find over chain_edges
 DROP TABLE IF EXISTS chain_membership;
 
-CREATE OR REPLACE FUNCTION _build_chain_membership()
-RETURNS void LANGUAGE plpgsql AS $$
+DO $$
 DECLARE
     r       RECORD;   -- current edge row (u, v)
     root_a  text;     -- root representative for u
@@ -60,6 +59,7 @@ DECLARE
     v_rows  integer;  -- number of rows updated in a flatten pass
 BEGIN
     -- Initialize union-find parent pointers: each node is its own parent
+    DROP TABLE IF EXISTS pg_temp._uf_parent;
     CREATE TEMP TABLE _uf_parent (
         node   text PRIMARY KEY, -- node id (way id)
         parent text NOT NULL     -- parent pointer (root if parent=node)
@@ -124,9 +124,6 @@ BEGIN
 
     -- _uf_parent dropped automatically at end of transaction (ON COMMIT DROP)
 END $$;
-
-SELECT _build_chain_membership();
-DROP FUNCTION IF EXISTS _build_chain_membership();
 
 CREATE INDEX IF NOT EXISTS chain_membership_component_idx ON chain_membership (component_id); -- group by component
 CREATE INDEX IF NOT EXISTS chain_membership_node_idx      ON chain_membership (node);        -- lookup by node
