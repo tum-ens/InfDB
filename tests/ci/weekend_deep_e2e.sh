@@ -697,10 +697,12 @@ PY
          WHERE stage_build_id = '${STAGE_BUILD_ID}'::uuid AND row_count > 0;")
     echo "  phase2: non-empty staged relations = ${staged_rels}"
     [ "$staged_rels" -gt 0 ] || fail "Expected >0 non-empty staged relations for ${STAGE_BUILD_ID}"
-    updated_builds=$(psql_instance consumer "
+    psql_instance consumer "
         INSERT INTO infdb_metadata.linear_stage_validations (stage_build_id, validator, passed, report)
         VALUES ('${STAGE_BUILD_ID}'::uuid, 'weekend-e2e', true, jsonb_build_object('non_empty_relations', ${staged_rels}))
         ON CONFLICT (stage_build_id, validator) DO UPDATE SET passed = EXCLUDED.passed, validated_at = now();
+    " >/dev/null
+    updated_builds=$(psql_instance consumer "
         WITH upd AS (
             UPDATE infdb_metadata.linear_stage_builds
             SET status = 'validated', validated_at = now()

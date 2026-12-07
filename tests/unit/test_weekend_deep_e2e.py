@@ -417,3 +417,12 @@ def test_weekend_script_provides_docker_psql_fallback_for_stage_scripts() -> Non
         in text
     )
     assert text.index("ensure_host_psql\n") < text.index("scripts/prepare_ags_stage.py")
+
+
+def test_weekend_script_updated_builds_query_is_single_statement() -> None:
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    start = text.index('updated_builds=$(psql_instance consumer "')
+    end = text.index('")', start)
+    captured_sql = text[start:end]
+    assert "INSERT INTO infdb_metadata.linear_stage_validations" not in captured_sql
+    assert "SELECT count(*) FROM upd;" in captured_sql
