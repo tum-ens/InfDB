@@ -1,6 +1,6 @@
 -- name: area_plausibility
 -- tool: infdb-basedata-buildings
--- severity: warn
+-- severity: error
 -- description: Building footprint area must be physically plausible (0 < area <= 100000 m²), and every building must have a surface record with a positive area.
 -- threshold: 0
 -- owner: kadir

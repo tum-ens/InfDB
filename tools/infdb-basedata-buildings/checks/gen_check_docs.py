@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from typing import List
 
-from metadata import Check, load_checks
+from metadata import Check, load_checks  # type: ignore[import-not-found]
 
 # Repository-root-relative output path for the generated page.
 _DOC_REL_PATH = os.path.join("docs", "mkdocs", "docs", "tools", "infdb-basedata-buildings", "data-quality-checks.md")
@@ -33,6 +33,13 @@ def _render(checks: List[Check]) -> str:
         "AGS-scoped SQL statement that runs after the tool's pipeline has "
         "finished and returns the rows that violate an expectation. A check "
         "passes when the number of returned rows is at most its `threshold`."
+    )
+    lines.append("")
+    lines.append(
+        "The checks run only when the environment variable `SILENT_CHECKS` is `on` "
+        "(default `off`); the weekly CI pipeline sets it. A check with severity `warn` "
+        "is only logged. If a check with severity `error` is not passed, or a check "
+        "cannot be executed, the tool run fails."
     )
     lines.append("")
     lines.append(

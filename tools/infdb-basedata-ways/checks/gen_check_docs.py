@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from typing import List
 
-from metadata import Check, load_checks
+from metadata import Check, load_checks  # type: ignore[import-not-found]
 
 # tools/<tool>/checks/gen_check_docs.py -> tool directory name and repository root
 _TOOL_NAME = os.path.basename(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -34,6 +34,13 @@ def _render(checks: List[Check]) -> str:
         "the tool's pipeline has finished and returns the rows that violate an "
         "expectation. A check passes when the number of returned rows is at "
         "most its `threshold`."
+    )
+    lines.append("")
+    lines.append(
+        "The checks run only when the environment variable `SILENT_CHECKS` is `on` "
+        "(default `off`); the weekly CI pipeline sets it. A check with severity `warn` "
+        "is only logged. If a check with severity `error` is not passed, or a check "
+        "cannot be executed, the tool run fails."
     )
     lines.append("")
     lines.append(

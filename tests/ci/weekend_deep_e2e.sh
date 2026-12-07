@@ -840,6 +840,9 @@ if phase_enabled 5; then
     echo "=== PHASE 5: Multi-AGS Scale & Golden-Reference Plausibility Bands ==="
     ensure_central_instance
 
+    # Run the data-quality checks inside the tools (off by default, so the daily runs skip them).
+    export SILENT_CHECKS=on
+
     if [ "$PRIMARY_LINEAR_DONE" -ne 1 ]; then
         echo "  phase5: running linear profile for primary AGS=${PRIMARY_AGS} (Phase 1 was skipped)..."
         build_linear_images central "$PRIMARY_AGS"

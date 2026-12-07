@@ -33,7 +33,7 @@ original source selection is retained. See [configuration and usage](usage.md#co
 
 ### Geometry Checks
 
-Read-only checks under `checks/sql` list buildings whose geometry needs a closer look (#136): missing, empty or invalid footprints and centroids (`building_geometry_invalid`), an SRID other than the configured EPSG (`building_geometry_srid`) and implausible shapes such as slivers or parts scattered far apart (`building_geometry_implausible_shape`, a heuristic). Each file starts with a `-- key: value` header (name, severity `warn`, threshold) and returns one row per flagged building of an AGS. The checks never change data. The tool runs them automatically after its SQL pipeline, together with the other checks listed under [Data Quality Checks](data-quality-checks.md). To run one by hand:
+Read-only checks under `checks/sql` list buildings whose geometry needs a closer look (#136): missing, empty or invalid footprints and centroids (`building_geometry_invalid`), an SRID other than the configured EPSG (`building_geometry_srid`) and implausible shapes such as slivers or parts scattered far apart (`building_geometry_implausible_shape`, a heuristic). Each file starts with a `-- key: value` header (name, severity `warn`, threshold) and returns one row per flagged building of an AGS. The checks never change data. With `SILENT_CHECKS=on` (set by the weekly CI run, default `off`) the tool runs them after its SQL pipeline, together with the other checks listed under [Data Quality Checks](data-quality-checks.md). To run one by hand:
 
 ```bash
 sed -e 's/{output_schema}/basedata/g' -e 's/{ags}/09185149/g' -e 's/{EPSG}/25832/g' \

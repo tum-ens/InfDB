@@ -2,13 +2,15 @@
 
 This page lists the data-quality checks for the `infdb-basedata-buildings` tool. Each check is a read-only, AGS-scoped SQL statement that runs after the tool's pipeline has finished and returns the rows that violate an expectation. A check passes when the number of returned rows is at most its `threshold`.
 
+The checks run only when the environment variable `SILENT_CHECKS` is `on` (default `off`); the weekly CI pipeline sets it. A check with severity `warn` is only logged. If a check with severity `error` is not passed, or a check cannot be executed, the tool run fails.
+
 This page is generated from the check files under `checks/sql`; do not edit it by hand. Regenerate it with `uv run python3 tools/infdb-basedata-buildings/checks/gen_check_docs.py`.
 
 ## Overview
 
 | Check | Severity | Threshold | Owner | Description |
 |-------|----------|-----------|-------|-------------|
-| `area_plausibility` | warn | 0 | kadir | Building footprint area must be physically plausible (0 < area <= 100000 m²), and every building must have a surface record with a positive area. |
+| `area_plausibility` | error | 0 | kadir | Building footprint area must be physically plausible (0 < area <= 100000 m²), and every building must have a surface record with a positive area. |
 | `building_geometry_implausible_shape` | warn | 0 | simon | Valid footprints still look like buildings: not a sliver (compactness 4*pi*area/perimeter^2 below 0.05) and not parts scattered far apart (convex hull more than 5 times the area). Heuristic hint for manual review (#136). |
 | `building_geometry_invalid` | warn | 0 | simon | Every building has a non-empty, valid footprint and centroid (#136). |
 | `building_geometry_srid` | warn | 0 | simon | Building footprints and centroids use the configured EPSG; a mismatch (e.g. table created under an older EPSG setting) breaks distances and areas (#136). |
@@ -18,7 +20,7 @@ This page is generated from the check files under `checks/sql`; do not edit it b
 ## `area_plausibility`
 
 - **Tool:** `infdb-basedata-buildings`
-- **Severity:** warn
+- **Severity:** error
 - **Threshold:** 0
 - **Owner:** kadir
 - **Source:** `checks/sql/area_plausibility.sql`
@@ -28,7 +30,7 @@ Building footprint area must be physically plausible (0 < area <= 100000 m²), a
 ```sql
 -- name: area_plausibility
 -- tool: infdb-basedata-buildings
--- severity: warn
+-- severity: error
 -- description: Building footprint area must be physically plausible (0 < area <= 100000 m²), and every building must have a surface record with a positive area.
 -- threshold: 0
 -- owner: kadir

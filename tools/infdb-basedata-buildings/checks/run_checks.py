@@ -8,17 +8,41 @@ of returned rows is at most its declared ``threshold``.
 Nothing is written to the database: results are reported to the log only.
 This keeps the checks safe to run while several AGS are processed in parallel
 against the shared database.
+
+The checks only run when the environment variable ``SILENT_CHECKS`` is ``on``
+(default ``off``, so normal and daily runs are unaffected). In that mode a check
+with severity ``error`` that is not passed, or a check whose SQL fails, makes
+the tool exit with an error. Checks with severity ``warn`` are only logged.
 """
 
 from __future__ import annotations
 
 import logging
+import os
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
 from .metadata import Check, load_checks
 
 _LOG_PREFIX = "[data-quality]"
+_ENV_VAR = "SILENT_CHECKS"
+
+
+class SilentCheckError(RuntimeError):
+    """Raised when checks are enabled and an ``error`` check fails or a check cannot run."""
+
+
+def checks_enabled() -> bool:
+    """Reads ``SILENT_CHECKS``: ``on`` enables the checks, ``off`` or unset disables them.
+
+    Any other value raises, so a typo cannot silently disable the checks.
+    """
+    raw = os.environ.get(_ENV_VAR, "off").strip().lower()
+    if raw in ("", "off"):
+        return False
+    if raw == "on":
+        return True
+    raise ValueError(f"{_ENV_VAR} must be 'on' or 'off', got {raw!r}")
 
 
 @dataclass
@@ -42,6 +66,9 @@ def _run_one(db: Any, check: Check, format_params: Dict[str, Any], log: logging.
 def run_checks(db: Any, format_params: Dict[str, Any], log: logging.Logger) -> List[CheckResult]:
     """Runs all checks for the given AGS and logs the outcome of each.
 
+    Does nothing unless ``SILENT_CHECKS=on``. Raises ``SilentCheckError`` when a
+    check cannot run or an ``error`` check is not passed.
+
     Args:
         db: Connected InfDB client exposing ``execute_query``.
         format_params: Substitution values for the check SQL (needs at least
@@ -51,8 +78,12 @@ def run_checks(db: Any, format_params: Dict[str, Any], log: logging.Logger) -> L
     Returns:
         One CheckResult per check, in execution order.
     """
-    checks = load_checks()
     ags = format_params.get("ags")
+    if not checks_enabled():
+        log.info("%s Skipped for AGS %s (%s is not 'on')", _LOG_PREFIX, ags, _ENV_VAR)
+        return []
+
+    checks = load_checks()
 
     if not checks:
         log.info("%s No checks found; skipping.", _LOG_PREFIX)
@@ -64,9 +95,9 @@ def run_checks(db: Any, format_params: Dict[str, Any], log: logging.Logger) -> L
     for check in checks:
         try:
             result = _run_one(db, check, format_params, log)
-        except Exception as exc:  # a broken check must not abort the pipeline
+        except Exception as exc:  # a check that cannot run is a failure, never a pass
             log.error("%s ERROR name=%s ags=%s (%s)", _LOG_PREFIX, check.name, ags, exc)
-            continue
+            raise SilentCheckError(f"check {check.name} could not run for AGS {ags}: {exc}") from exc
 
         results.append(result)
 
@@ -103,4 +134,8 @@ def run_checks(db: Any, format_params: Dict[str, Any], log: logging.Logger) -> L
         len(results) - len(failed),
         len(failed),
     )
+
+    failed_errors = [r.check.name for r in failed if r.check.is_error]
+    if failed_errors:
+        raise SilentCheckError(f"error check(s) failed for AGS {ags}: {', '.join(failed_errors)}")
     return results

@@ -124,7 +124,7 @@ def main() -> None:
             log.warning("Failed to refresh coverage metadata: %s", e)
 
         # Run read-only data-quality checks for this AGS and log the outcome.
-        # These do not modify the database and never abort the pipeline.
+        # Read-only; runs only with SILENT_CHECKS=on and then fails the run on an error check.
         run_checks(db, format_params, log)
 
     log.info("Successfully finished %s tool", infdb.get_toolname())
