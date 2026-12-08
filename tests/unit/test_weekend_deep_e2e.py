@@ -6,6 +6,7 @@ import dataclasses
 import importlib.util
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -426,3 +427,15 @@ def test_weekend_script_updated_builds_query_is_single_statement() -> None:
     captured_sql = text[start:end]
     assert "INSERT INTO infdb_metadata.linear_stage_validations" not in captured_sql
     assert "SELECT count(*) FROM upd;" in captured_sql
+
+
+def test_tools_sql_temp_tables_use_temp_keyword() -> None:
+    block_comments = re.compile(r"/\*.*?\*/", re.DOTALL)
+    line_comments = re.compile(r"--[^\n]*")
+    pattern = re.compile(r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(temp_[a-zA-Z0-9_]+)", re.IGNORECASE)
+    offenders: list[str] = []
+    for sql_file in sorted((REPO_ROOT / "tools").rglob("*.sql")):
+        cleaned = line_comments.sub("", block_comments.sub("", sql_file.read_text(encoding="utf-8")))
+        for match in pattern.finditer(cleaned):
+            offenders.append(f"{sql_file.relative_to(REPO_ROOT)}: {match.group(0)}")
+    assert offenders == [], "Intermediate temp_* tables must use CREATE TEMP TABLE:\n" + "\n".join(offenders)
