@@ -2,8 +2,8 @@ import os
 import time
 from typing import Any, Dict
 
-from checks.run_checks import run_checks
 from pyinfdb import InfDB
+from pyinfdb.checks import run_checks
 from src.construction_year import prepare_predictions, resolve_settings
 
 

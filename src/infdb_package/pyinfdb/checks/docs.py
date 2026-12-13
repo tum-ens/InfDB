@@ -5,35 +5,32 @@ current definitions. It documents *what* each check verifies (name, severity,
 threshold, description and the SQL) and never contains any run results.
 
 Usage:
-    uv run python3 tools/infdb-basedata-ways/checks/gen_check_docs.py
+    uv run python -m pyinfdb.checks.docs <tool-directory-name>
 """
 
 from __future__ import annotations
 
+import argparse
 import os
-from typing import List
+from typing import List, Optional
 
-from metadata import Check, load_checks  # type: ignore[import-not-found]
+from .metadata import Check, load_checks
 
-# tools/<tool>/checks/gen_check_docs.py -> tool directory name and repository root
-_TOOL_NAME = os.path.basename(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-
-# Repository-root-relative output path for the generated page.
-_DOC_REL_PATH = os.path.join("docs", "mkdocs", "docs", "tools", _TOOL_NAME, "data-quality-checks.md")
+# src/infdb_package/pyinfdb/checks/docs.py -> repository root
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", ".."))
 
 
-def _render(checks: List[Check]) -> str:
+def _render(tool: str, checks: List[Check]) -> str:
     """Renders the full markdown page for the given checks."""
     lines: List[str] = []
     lines.append("# Data Quality Checks")
     lines.append("")
     lines.append(
-        f"This page lists the data-quality checks for the `{_TOOL_NAME}` tool. "
-        "Each check is a read-only, AGS-scoped SQL statement that runs after "
-        "the tool's pipeline has finished and returns the rows that violate an "
-        "expectation. A check passes when the number of returned rows is at "
-        "most its `threshold`."
+        "This page lists the data-quality checks for the "
+        f"`{tool}` tool. Each check is a read-only, "
+        "AGS-scoped SQL statement that runs after the tool's pipeline has "
+        "finished and returns the rows that violate an expectation. A check "
+        "passes when the number of returned rows is at most its `threshold`."
     )
     lines.append("")
     lines.append(
@@ -46,7 +43,7 @@ def _render(checks: List[Check]) -> str:
     lines.append(
         "This page is generated from the check files under `checks/sql`; do "
         "not edit it by hand. Regenerate it with "
-        f"`uv run python3 tools/{_TOOL_NAME}/checks/gen_check_docs.py`."
+        f"`uv run python -m pyinfdb.checks.docs {tool}`."
     )
     lines.append("")
 
@@ -85,11 +82,15 @@ def _render(checks: List[Check]) -> str:
     return "\n".join(lines)
 
 
-def main() -> None:
-    checks = load_checks()
-    content = _render(checks)
+def main(argv: Optional[List[str]] = None) -> None:
+    parser = argparse.ArgumentParser(description="Generate the data-quality check page of a tool.")
+    parser.add_argument("tool", help="directory name under tools/, e.g. infdb-basedata-ways")
+    tool = parser.parse_args(argv).tool
 
-    out_path = os.path.join(_REPO_ROOT, _DOC_REL_PATH)
+    checks = load_checks(os.path.join(_REPO_ROOT, "tools", tool, "checks", "sql"))
+    content = _render(tool, checks)
+
+    out_path = os.path.join(_REPO_ROOT, "docs", "mkdocs", "docs", "tools", tool, "data-quality-checks.md")
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w", encoding="utf-8") as handle:
         handle.write(content)

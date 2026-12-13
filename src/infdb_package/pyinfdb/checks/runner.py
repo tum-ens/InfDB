@@ -1,6 +1,6 @@
-"""Run data-quality checks for infdb-basedata-ways and log the outcome.
+"""Run the data-quality checks of a tool and log the outcome.
 
-The checks are read-only, AGS-scoped SELECT statements (see ``checks/sql``).
+The checks are read-only, AGS-scoped SELECT statements (a tool's ``checks/sql``).
 They run after the tool's SQL pipeline has finished for an AGS. Each check
 returns the rows that violate an expectation; a check passes when the number
 of returned rows is at most its declared ``threshold``.
@@ -26,6 +26,9 @@ from .metadata import Check, load_checks
 
 _LOG_PREFIX = "[data-quality]"
 _ENV_VAR = "SILENT_CHECKS"
+
+# Relative to the tool directory, which is the working directory of a tool run.
+DEFAULT_SQL_DIR = os.path.join("checks", "sql")
 
 
 class SilentCheckError(RuntimeError):
@@ -63,17 +66,20 @@ def _run_one(db: Any, check: Check, format_params: Dict[str, Any], log: logging.
     return CheckResult(check=check, violations=violations, passed=passed)
 
 
-def run_checks(db: Any, format_params: Dict[str, Any], log: logging.Logger) -> List[CheckResult]:
+def run_checks(
+    db: Any, format_params: Dict[str, Any], log: logging.Logger, sql_dir: str = DEFAULT_SQL_DIR
+) -> List[CheckResult]:
     """Runs all checks for the given AGS and logs the outcome of each.
 
     Does nothing unless ``SILENT_CHECKS=on``. Raises ``SilentCheckError`` when a
-    check cannot run or an ``error`` check is not passed.
+    check cannot run, ``sql_dir`` is missing or an ``error`` check is not passed.
 
     Args:
         db: Connected InfDB client exposing ``execute_query``.
         format_params: Substitution values for the check SQL (needs at least
             ``output_schema`` and ``ags``).
         log: Logger to report the outcome to.
+        sql_dir: Directory holding the check SQL files of the calling tool.
 
     Returns:
         One CheckResult per check, in execution order.
@@ -83,7 +89,10 @@ def run_checks(db: Any, format_params: Dict[str, Any], log: logging.Logger) -> L
         log.info("%s Skipped for AGS %s (%s is not 'on')", _LOG_PREFIX, ags, _ENV_VAR)
         return []
 
-    checks = load_checks()
+    try:
+        checks = load_checks(sql_dir)
+    except FileNotFoundError as exc:
+        raise SilentCheckError(f"check directory not found: {os.path.abspath(sql_dir)}") from exc
 
     if not checks:
         log.info("%s No checks found; skipping.", _LOG_PREFIX)

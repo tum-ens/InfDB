@@ -1,34 +1,19 @@
-"""SILENT_CHECKS on/off behaviour of the data-quality check runner of both tools."""
+"""SILENT_CHECKS on/off behaviour of the shared data-quality check runner and its wiring into the tools."""
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
 import logging
-import sys
 from pathlib import Path
-from types import ModuleType
-from typing import Any
 
 import pytest
+from pyinfdb.checks import SilentCheckError, run_checks
 
 ROOT = Path(__file__).resolve().parents[2]
-TOOLS = ["infdb-basedata-buildings", "infdb-basedata-ways"]
+# Every tool (and the tool template) that ships checks.
+TOOLS = sorted(path.parents[1].name for path in (ROOT / "tools").glob("*/checks/sql"))
 
-
-def load_runner(tool: str) -> ModuleType:
-    """Imports ``tools/<tool>/checks/run_checks.py`` as part of a private package."""
-    package_dir = ROOT / "tools" / tool / "checks"
-    package = "silent_" + tool.replace("-", "_")
-    if package not in sys.modules:
-        spec = importlib.util.spec_from_file_location(
-            package, package_dir / "__init__.py", submodule_search_locations=[str(package_dir)]
-        )
-        assert spec is not None and spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[package] = module
-        spec.loader.exec_module(module)
-    return importlib.import_module(f"{package}.run_checks")
+LOG = logging.getLogger("silent-checks-test")
+PARAMS = {"ags": "09780139", "output_schema": "basedata"}
 
 
 class FakeDb:
@@ -49,96 +34,78 @@ class FakeDb:
         return []
 
 
-def make_checks(module: ModuleType) -> list[Any]:
-    check = module.Check if hasattr(module, "Check") else None
-    assert check is not None
-    return [
-        check(
-            name="a_warn",
-            tool="t",
-            severity="warn",
-            description="",
-            threshold=0,
-            owner="",
-            sql="SELECT 'a_warn' WHERE ags='{ags}'",
-            file_name="a.sql",
-        ),
-        check(
-            name="b_error",
-            tool="t",
-            severity="error",
-            description="",
-            threshold=0,
-            owner="",
-            sql="SELECT 'b_error' WHERE ags='{ags}'",
-            file_name="b.sql",
-        ),
-    ]
-
-
-@pytest.fixture(params=TOOLS)
-def runner(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    module = load_runner(request.param)
-    monkeypatch.setattr(module, "load_checks", lambda: make_checks(module))
-    return module
-
-
-LOG = logging.getLogger("silent-checks-test")
-PARAMS = {"ags": "09780139", "output_schema": "basedata"}
+@pytest.fixture
+def sql_dir(tmp_path: Path) -> str:
+    for name, severity in (("a_warn", "warn"), ("b_error", "error")):
+        (tmp_path / f"{name}.sql").write_text(
+            f"-- name: {name}\n-- severity: {severity}\nSELECT '{name}' WHERE ags='{{ags}}'\n", encoding="utf-8"
+        )
+    return str(tmp_path)
 
 
 @pytest.mark.parametrize("value", [None, "off", "OFF", ""])
-def test_off_or_unset_runs_nothing(runner: ModuleType, monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+def test_off_or_unset_runs_nothing(sql_dir: str, monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
     if value is None:
         monkeypatch.delenv("SILENT_CHECKS", raising=False)
     else:
         monkeypatch.setenv("SILENT_CHECKS", value)
     db = FakeDb({"b_error": 5})
-    assert runner.run_checks(db, PARAMS, LOG) == []
+    assert run_checks(db, PARAMS, LOG, sql_dir) == []
     assert db.queries == []
 
 
 @pytest.mark.parametrize("value", ["strcit", "true", "1", "warn"])
-def test_unknown_value_fails_closed(runner: ModuleType, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+def test_unknown_value_fails_closed(sql_dir: str, monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     monkeypatch.setenv("SILENT_CHECKS", value)
     with pytest.raises(ValueError, match="SILENT_CHECKS"):
-        runner.run_checks(FakeDb({}), PARAMS, LOG)
+        run_checks(FakeDb({}), PARAMS, LOG, sql_dir)
 
 
-def test_on_passes_when_nothing_is_flagged(runner: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_on_passes_when_nothing_is_flagged(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SILENT_CHECKS", "on")
     db = FakeDb({})
-    results = runner.run_checks(db, PARAMS, LOG)
+    results = run_checks(db, PARAMS, LOG, sql_dir)
     assert [r.passed for r in results] == [True, True]
     assert len(db.queries) == 2
 
 
 def test_on_only_logs_a_flagged_warn_check(
-    runner: ModuleType, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    sql_dir: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setenv("SILENT_CHECKS", "on")
     with caplog.at_level(logging.WARNING, logger=LOG.name):
-        results = runner.run_checks(FakeDb({"a_warn": 3}), PARAMS, LOG)
+        results = run_checks(FakeDb({"a_warn": 3}), PARAMS, LOG, sql_dir)
     assert [r.passed for r in results] == [False, True]
     assert "WARN name=a_warn" in caplog.text
 
 
-def test_on_raises_for_a_failed_error_check(runner: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_on_raises_for_a_failed_error_check(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SILENT_CHECKS", "on")
-    with pytest.raises(runner.SilentCheckError, match="b_error"):
-        runner.run_checks(FakeDb({"b_error": 1}), PARAMS, LOG)
+    with pytest.raises(SilentCheckError, match="b_error"):
+        run_checks(FakeDb({"b_error": 1}), PARAMS, LOG, sql_dir)
 
 
-def test_on_raises_when_a_check_cannot_run(runner: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_on_raises_when_a_check_cannot_run(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SILENT_CHECKS", "on")
-    with pytest.raises(runner.SilentCheckError, match="a_warn could not run"):
-        runner.run_checks(FakeDb({}, broken="a_warn"), PARAMS, LOG)
+    with pytest.raises(SilentCheckError, match="a_warn could not run"):
+        run_checks(FakeDb({}, broken="a_warn"), PARAMS, LOG, sql_dir)
+
+
+def test_on_raises_when_the_check_directory_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    with pytest.raises(SilentCheckError, match="check directory not found"):
+        run_checks(FakeDb({}), PARAMS, LOG, str(tmp_path / "nope"))
+
+
+def test_the_template_ships_the_checks_folder() -> None:
+    assert "_framework" in TOOLS
 
 
 @pytest.mark.parametrize("tool", TOOLS)
-def test_compose_defaults_to_off(tool: str) -> None:
-    compose = (ROOT / "tools" / tool / "compose.yml").read_text(encoding="utf-8")
-    assert "SILENT_CHECKS: ${SILENT_CHECKS:-off}" in compose
+def test_tool_with_checks_runs_them_and_defaults_to_off(tool: str) -> None:
+    tool_dir = ROOT / "tools" / tool
+    assert "run_checks(db, format_params, log)" in (tool_dir / "main.py").read_text(encoding="utf-8")
+    assert "${SILENT_CHECKS:-off}" in (tool_dir / "compose.yml").read_text(encoding="utf-8")
 
 
 def test_weekend_phase_5_turns_the_checks_on() -> None:

@@ -7,6 +7,7 @@ Handles InfDB initialization, database connection, logging, and demo execution.
 import os
 
 from pyinfdb import InfDB, provider_resolver
+from pyinfdb.checks import run_checks
 
 
 def _select_basemap_schema(db, input_schemas, default_schema: str, scope=None) -> str:
@@ -180,8 +181,6 @@ def main():
 
             # Run read-only data-quality checks for this AGS and log the outcome.
             # Read-only; runs only with SILENT_CHECKS=on and then fails the run on an error check.
-            from checks.run_checks import run_checks
-
             run_checks(db, format_params, log)
 
         # ===========================================================
