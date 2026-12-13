@@ -263,6 +263,9 @@ weekend-deep-e2e:
     when: always
     paths:
       - weekend-e2e-report.json
+      - silent-checks-reports/
+    reports:
+      junit: silent-checks-reports/*.xml
     expire_in: 2 weeks
 
 # Nightly dispatcher (triggered by a daily GitLab Pipeline Schedule with NIGHTLY_README_DISPATCH=1).

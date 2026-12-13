@@ -5,7 +5,9 @@ They run after the tool's SQL pipeline has finished for an AGS. Each check
 returns the rows that violate an expectation; a check passes when the number
 of returned rows is at most its declared ``threshold``.
 
-Nothing is written to the database: results are reported to the log only.
+Nothing is written to the database: results go to the log. In a CI job
+(``CI=true``, set by GitLab) they are also written to a JUnit XML report
+``reports/<tool>_<ags>.xml`` next to the check SQL directory.
 This keeps the checks safe to run while several AGS are processed in parallel
 against the shared database.
 
@@ -20,8 +22,9 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
+from .junit import write_report
 from .metadata import Check, load_checks
 
 _LOG_PREFIX = "[data-quality]"
@@ -66,6 +69,45 @@ def _run_one(db: Any, check: Check, format_params: Dict[str, Any], log: logging.
     return CheckResult(check=check, violations=violations, passed=passed)
 
 
+def _run_and_log(
+    db: Any, check: Check, format_params: Dict[str, Any], log: logging.Logger, results: List[CheckResult]
+) -> None:
+    """Runs one check, logs its outcome and appends it to ``results``."""
+    ags = format_params.get("ags")
+    try:
+        result = _run_one(db, check, format_params, log)
+    except Exception as exc:  # a check that cannot run is a failure, never a pass
+        log.error("%s ERROR name=%s ags=%s (%s)", _LOG_PREFIX, check.name, ags, exc)
+        raise SilentCheckError(f"check {check.name} could not run for AGS {ags}: {exc}") from exc
+
+    results.append(result)
+
+    if result.passed:
+        log.info(
+            "%s PASS name=%s ags=%s violations=%d threshold=%d",
+            _LOG_PREFIX,
+            check.name,
+            ags,
+            result.violations,
+            check.threshold,
+        )
+    else:
+        level = logging.ERROR if check.is_error else logging.WARNING
+        status = "FAIL" if check.is_error else "WARN"
+        log.log(
+            level,
+            "%s %s name=%s ags=%s violations=%d threshold=%d severity=%s -- %s",
+            _LOG_PREFIX,
+            status,
+            check.name,
+            ags,
+            result.violations,
+            check.threshold,
+            check.severity,
+            check.description,
+        )
+
+
 def run_checks(
     db: Any, format_params: Dict[str, Any], log: logging.Logger, sql_dir: str = DEFAULT_SQL_DIR
 ) -> List[CheckResult]:
@@ -100,40 +142,22 @@ def run_checks(
 
     log.info("%s Running %d check(s) for AGS %s", _LOG_PREFIX, len(checks), ags)
 
+    tool = checks[0].tool or "unknown-tool"
+    report_path = os.path.join(os.path.dirname(os.path.normpath(sql_dir)), "reports", f"{tool}_{ags}.xml")
+
     results: List[CheckResult] = []
-    for check in checks:
-        try:
-            result = _run_one(db, check, format_params, log)
-        except Exception as exc:  # a check that cannot run is a failure, never a pass
-            log.error("%s ERROR name=%s ags=%s (%s)", _LOG_PREFIX, check.name, ags, exc)
-            raise SilentCheckError(f"check {check.name} could not run for AGS {ags}: {exc}") from exc
-
-        results.append(result)
-
-        if result.passed:
-            log.info(
-                "%s PASS name=%s ags=%s violations=%d threshold=%d",
-                _LOG_PREFIX,
-                check.name,
-                ags,
-                result.violations,
-                check.threshold,
-            )
-        else:
-            level = logging.ERROR if check.is_error else logging.WARNING
-            status = "FAIL" if check.is_error else "WARN"
-            log.log(
-                level,
-                "%s %s name=%s ags=%s violations=%d threshold=%d severity=%s -- %s",
-                _LOG_PREFIX,
-                status,
-                check.name,
-                ags,
-                result.violations,
-                check.threshold,
-                check.severity,
-                check.description,
-            )
+    broken: Optional[Tuple[Check, str]] = None
+    try:
+        for check in checks:
+            _run_and_log(db, check, format_params, log, results)
+    except SilentCheckError as exc:
+        broken = (checks[len(results)], str(exc.__cause__))
+        raise
+    finally:
+        # Only GitLab reads the report; a local run has the log.
+        if os.environ.get("CI") == "true":
+            write_report(report_path, f"{tool}.{ags}", [(r.check, r.violations, r.passed) for r in results], broken)
+            log.info("%s Report written to %s", _LOG_PREFIX, report_path)
 
     failed = [r for r in results if not r.passed]
     log.info(

@@ -332,6 +332,13 @@ cleanup() {
         done
     done
 
+    # Keep the data-quality reports for CI; the instance copies they are written to are removed below.
+    local reports=("$WORK"/*/tools/*/checks/reports/*.xml)
+    if [ -e "${reports[0]}" ]; then
+        mkdir -p "$REPO/silent-checks-reports"
+        cp "${reports[@]}" "$REPO/silent-checks-reports/"
+    fi
+
     remove_instances central consumer restore
     if [ "$IMPORT_VOLUME_DISPOSABLE" -eq 1 ]; then
         remove_owned_volume "$VOLUME" || cleanup_failed=1

@@ -37,7 +37,8 @@ def _render(tool: str, checks: List[Check]) -> str:
         "The checks run only when the environment variable `SILENT_CHECKS` is `on` "
         "(default `off`); the weekly CI pipeline sets it. A check with severity `warn` "
         "is only logged. If a check with severity `error` is not passed, or a check "
-        "cannot be executed, the tool run fails."
+        "cannot be executed, the tool run fails. In a CI job such a run also writes a JUnit "
+        "XML report, which GitLab shows in the pipeline's test results."
     )
     lines.append("")
     lines.append(

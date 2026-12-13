@@ -24,3 +24,5 @@ services:
             - UV_LINK_MODE=copy
             # on: run the data-quality checks and fail the run on an error check (off by default)
             - SILENT_CHECKS=${SILENT_CHECKS:-off}
+            # set by GitLab; the checks then also write a JUnit report
+            - CI=${CI:-false}

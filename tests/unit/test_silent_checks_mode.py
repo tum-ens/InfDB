@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -34,13 +35,30 @@ class FakeDb:
         return []
 
 
+@pytest.fixture(autouse=True)
+def outside_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The test job itself runs with ``CI=true``; each test decides whether it is in CI."""
+    monkeypatch.delenv("CI", raising=False)
+
+
 @pytest.fixture
 def sql_dir(tmp_path: Path) -> str:
+    directory = tmp_path / "sql"
+    directory.mkdir()
     for name, severity in (("a_warn", "warn"), ("b_error", "error")):
-        (tmp_path / f"{name}.sql").write_text(
-            f"-- name: {name}\n-- severity: {severity}\nSELECT '{name}' WHERE ags='{{ags}}'\n", encoding="utf-8"
+        (directory / f"{name}.sql").write_text(
+            f"-- name: {name}\n-- tool: demo\n-- severity: {severity}\nSELECT '{name}' WHERE ags='{{ags}}'\n",
+            encoding="utf-8",
         )
-    return str(tmp_path)
+    return str(directory)
+
+
+def read_report(sql_dir: str) -> ET.Element:
+    return ET.parse(Path(sql_dir).parent / "reports" / "demo_09780139.xml").getroot()
+
+
+def outcomes(report: ET.Element) -> dict[str, list[str]]:
+    return {case.attrib["name"]: [child.tag for child in case] for case in report}
 
 
 @pytest.mark.parametrize("value", [None, "off", "OFF", ""])
@@ -97,6 +115,48 @@ def test_on_raises_when_the_check_directory_is_missing(tmp_path: Path, monkeypat
         run_checks(FakeDb({}), PARAMS, LOG, str(tmp_path / "nope"))
 
 
+def test_report_marks_flagged_checks_of_both_severities(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    monkeypatch.setenv("CI", "true")
+    with pytest.raises(SilentCheckError):
+        run_checks(FakeDb({"a_warn": 2, "b_error": 1}), PARAMS, LOG, sql_dir)
+    report = read_report(sql_dir)
+    assert report.attrib["name"] == "silent-checks.demo.09780139"
+    assert (report.attrib["tests"], report.attrib["failures"], report.attrib["errors"]) == ("2", "2", "0")
+    assert outcomes(report) == {"[warn] a_warn": ["failure"], "[error] b_error": ["failure"]}
+
+
+def test_report_is_written_when_a_check_cannot_run(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    monkeypatch.setenv("CI", "true")
+    with pytest.raises(SilentCheckError):
+        run_checks(FakeDb({}, broken="b_error"), PARAMS, LOG, sql_dir)
+    report = read_report(sql_dir)
+    assert (report.attrib["tests"], report.attrib["errors"]) == ("2", "1")
+    assert outcomes(report) == {"[warn] a_warn": [], "[error] b_error": ["error"]}
+
+
+def test_no_report_when_off(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "off")
+    monkeypatch.setenv("CI", "true")
+    run_checks(FakeDb({}), PARAMS, LOG, sql_dir)
+    assert not (Path(sql_dir).parent / "reports").exists()
+
+
+def test_no_report_outside_ci(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    run_checks(FakeDb({}), PARAMS, LOG, sql_dir)
+    assert not (Path(sql_dir).parent / "reports").exists()
+
+
+def test_weekend_job_publishes_the_reports() -> None:
+    script = (ROOT / "tests/ci/weekend_deep_e2e.sh").read_text(encoding="utf-8")
+    cleanup = script.split("cleanup() {", 1)[1]
+    assert cleanup.index("checks/reports/*.xml") < cleanup.index("remove_instances central")
+    ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
+    assert "junit: silent-checks-reports/*.xml" in ci
+
+
 def test_the_template_ships_the_checks_folder() -> None:
     assert "_framework" in TOOLS
 
@@ -105,7 +165,9 @@ def test_the_template_ships_the_checks_folder() -> None:
 def test_tool_with_checks_runs_them_and_defaults_to_off(tool: str) -> None:
     tool_dir = ROOT / "tools" / tool
     assert "run_checks(db, format_params, log)" in (tool_dir / "main.py").read_text(encoding="utf-8")
-    assert "${SILENT_CHECKS:-off}" in (tool_dir / "compose.yml").read_text(encoding="utf-8")
+    compose = (tool_dir / "compose.yml").read_text(encoding="utf-8")
+    assert "${SILENT_CHECKS:-off}" in compose
+    assert "${CI:-false}" in compose
 
 
 def test_weekend_phase_5_turns_the_checks_on() -> None:
