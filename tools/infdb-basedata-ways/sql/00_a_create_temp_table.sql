@@ -14,7 +14,7 @@ DROP TABLE IF EXISTS ways_tem; -- ensure clean temp table for this session
 CREATE TEMP TABLE ways_tem AS
 WITH src AS (
   SELECT
-    v.ogc_fid::text AS src_id,          -- source feature id as text
+    v.{basemap_fid_column}::text AS src_id,          -- source feature id as text
     v.klasse,                           -- feature class
     v.objektart,                        -- feature type
     v.geom,                             -- source geometry (may be multi-part)

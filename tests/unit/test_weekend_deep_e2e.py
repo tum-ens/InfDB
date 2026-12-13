@@ -5,8 +5,11 @@ from __future__ import annotations
 import dataclasses
 import importlib.util
 import math
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -247,3 +250,140 @@ def test_gitlab_ci_weekend_job_configuration() -> None:
     assert job["timeout"] == "6h"
     assert any("weekend_deep_e2e.sh --cleanup-only" in line for line in job["after_script"])
     assert "weekend-e2e-report.json" in job["artifacts"]["paths"]
+
+
+def test_weekend_script_uses_disposable_import_volume_by_default() -> None:
+    script = (REPO_ROOT / "tests/ci/weekend_deep_e2e.sh").read_text(encoding="utf-8")
+    assert 'VOLUME="infdb-ci-${RUN_ID}-weekend-import-data"' in script
+    assert 'PGOSM_VOLUME="infdb-ci-${RUN_ID}-weekend-pgosm-data"' in script
+    assert "infdb-ci-demo-import-cache" not in script
+    assert '"import_volume_disposable": import_volume_disposable == "1"' in script
+
+
+def _write_docker_stub(tmp_path: Path, body: str) -> tuple[Path, Path]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    log_file = tmp_path / "docker.log"
+    stub = bin_dir / "docker"
+    stub.write_text(f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> {str(log_file)!r}\n{body}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    return bin_dir, log_file
+
+
+def test_weekend_schedule_rejects_shared_import_volume_override_without_docker(tmp_path: Path) -> None:
+    bin_dir, log_file = _write_docker_stub(tmp_path, "exit 97")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "CI_PIPELINE_SOURCE": "schedule",
+        "CI_DEMO_IMPORT_VOLUME": "infdb-ci-shared-cache",
+    }
+    proc = subprocess.run(
+        ["bash", str(REPO_ROOT / "tests/ci/weekend_deep_e2e.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert proc.returncode != 97
+    assert "fresh disposable import volume" in (proc.stdout + proc.stderr)
+    assert not log_file.exists()
+
+
+def test_weekend_manual_override_requires_ci_prefix_without_docker(tmp_path: Path) -> None:
+    bin_dir, log_file = _write_docker_stub(tmp_path, "exit 97")
+    env = {
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "CI_PIPELINE_SOURCE": "web",
+        "CI_DEMO_IMPORT_VOLUME": "infdb-import-data",
+    }
+    proc = subprocess.run(
+        ["bash", str(REPO_ROOT / "tests/ci/weekend_deep_e2e.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert proc.returncode != 97
+    assert "must start with 'infdb-ci-'" in (proc.stdout + proc.stderr)
+    assert not log_file.exists()
+
+
+def test_weekend_cleanup_only_respects_volume_ownership_labels_and_retry(tmp_path: Path) -> None:
+    run_id = "4242"
+    work = Path(tempfile.mkdtemp(prefix="infdb-ci-e2e-test-cleanup-", dir=Path("/").joinpath("tmp")))
+    report = tmp_path / "report.json"
+    try:
+        (work / ".infdb-ci-e2e-owner").write_text(f"{run_id}\n", encoding="utf-8")
+        # Stub tracks existing volumes and their infdb.ci.run_id labels via files.
+        state_dir = tmp_path / "vols"
+        state_dir.mkdir()
+        (state_dir / f"infdb-ci-{run_id}-weekend-import-data").write_text(run_id, encoding="utf-8")
+        (state_dir / f"infdb-ci-{run_id}-weekend-pgosm-data").write_text("other-run", encoding="utf-8")
+        (state_dir / f"infdb-ci-{run_id}-weekend-uv-cache").write_text(run_id, encoding="utf-8")
+        (state_dir / "infdb-ci-manual-shared").write_text(run_id, encoding="utf-8")
+
+        stub_body = f"""
+STATE={str(state_dir)!r}
+if [ "$1" = "volume" ] && [ "$2" = "inspect" ]; then
+  if [ "$3" = "-f" ]; then
+    vol="$5"
+    [ -f "$STATE/$vol" ] || exit 1
+    cat "$STATE/$vol"
+    exit 0
+  fi
+  [ -f "$STATE/$3" ] && exit 0 || exit 1
+fi
+if [ "$1" = "volume" ] && [ "$2" = "rm" ]; then
+  vol="$4"
+  if [ "${{FAIL_RM_VOL:-}}" = "$vol" ]; then
+    exit 1
+  fi
+  rm -f "$STATE/$vol"
+  exit 0
+fi
+exit 0
+"""
+        bin_dir, log_file = _write_docker_stub(tmp_path, stub_body)
+        base_env = {
+            "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+            "CI_JOB_ID": run_id,
+            "CI_WEEKEND_E2E_WORKDIR": str(work),
+            "CI_WEEKEND_E2E_REPORT": str(report),
+        }
+
+        # 1. Simulate a failed removal of import-data: owner file MUST stay so after_script can retry.
+        proc1 = subprocess.run(
+            ["bash", str(REPO_ROOT / "tests/ci/weekend_deep_e2e.sh"), "--cleanup-only"],
+            env={**base_env, "FAIL_RM_VOL": f"infdb-ci-{run_id}-weekend-import-data"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc1.returncode != 0
+        assert (work / ".infdb-ci-e2e-owner").exists()
+        # Unowned pgosm volume must NEVER be removed even though workdir is owned.
+        assert (state_dir / f"infdb-ci-{run_id}-weekend-pgosm-data").exists()
+        # Owned uv-cache was removed.
+        assert not (state_dir / f"infdb-ci-{run_id}-weekend-uv-cache").exists()
+
+        # 2. Retry succeeds and removes both owned import-data and workdir, while keeping manual override untouched.
+        proc2 = subprocess.run(
+            ["bash", str(REPO_ROOT / "tests/ci/weekend_deep_e2e.sh"), "--cleanup-only"],
+            env=base_env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc2.returncode == 0
+        assert not (state_dir / f"infdb-ci-{run_id}-weekend-import-data").exists()
+        assert (state_dir / f"infdb-ci-{run_id}-weekend-pgosm-data").exists()
+        assert (state_dir / "infdb-ci-manual-shared").exists()
+        assert not work.exists()
+        log_text = log_file.read_text(encoding="utf-8")
+        assert f"volume rm -f infdb-ci-{run_id}-weekend-import-data" in log_text
+        assert "volume rm -f infdb-ci-manual-shared" not in log_text
+    finally:
+        if work.exists():
+            shutil.rmtree(work, ignore_errors=True)

@@ -218,7 +218,11 @@ readme-demo-e2e:
       allow_failure: true
   script:
     - source .venv/bin/activate
-    - bash tests/ci/readme_demo_e2e.sh
+    - |
+      export OSM_GEOFABRIK_BASE_URL="${OSM_GEOFABRIK_BASE_URL:-https://download.geofabrik.de,${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/osm-geofabrik/latest/{filename}}"
+      export OSM_GEOFABRIK_AUTH_HOST="${OSM_GEOFABRIK_AUTH_HOST:-${CI_SERVER_HOST}}"
+      export OSM_GEOFABRIK_JOB_TOKEN="${OSM_GEOFABRIK_JOB_TOKEN:-${CI_JOB_TOKEN}}"
+      bash tests/ci/readme_demo_e2e.sh
   after_script:
     - bash tests/ci/readme_demo_e2e.sh --cleanup-only || true
 
@@ -248,7 +252,11 @@ weekend-deep-e2e:
       allow_failure: true
   script:
     - source .venv/bin/activate
-    - bash tests/ci/weekend_deep_e2e.sh
+    - |
+      export OSM_GEOFABRIK_BASE_URL="${OSM_GEOFABRIK_BASE_URL:-https://download.geofabrik.de,${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/osm-geofabrik/latest/{filename}}"
+      export OSM_GEOFABRIK_AUTH_HOST="${OSM_GEOFABRIK_AUTH_HOST:-${CI_SERVER_HOST}}"
+      export OSM_GEOFABRIK_JOB_TOKEN="${OSM_GEOFABRIK_JOB_TOKEN:-${CI_JOB_TOKEN}}"
+      bash tests/ci/weekend_deep_e2e.sh
   after_script:
     - bash tests/ci/weekend_deep_e2e.sh --cleanup-only || true
   artifacts:

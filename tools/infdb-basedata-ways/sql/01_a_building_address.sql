@@ -39,7 +39,7 @@
 -- ============================================================
 CREATE TEMP TABLE temp_way_names AS
 SELECT
-    v.ogc_fid::bigint AS way_id,  -- cast to bigint to match address_street_id column type
+    v.{basemap_fid_column}::bigint AS way_id,  -- cast to bigint to match address_street_id column type
     v.geom,
     v.name,
     v.name_kurz
@@ -118,6 +118,13 @@ CREATE INDEX ON temp_building_addresses USING GIST (centroid);              -- i
 -- - Only update rows for this `{ags}`.
 -- - `IS DISTINCT FROM` avoids unnecessary writes and correctly handles NULL comparisons.
 -- ============================================================
+-- Clear stale street assignments for this AGS before matching so regenerated
+-- basemap FIDs never leave unmatched buildings pointing to an unrelated way.
+UPDATE {output_schema}.buildings
+SET address_street_id = NULL
+WHERE gemeindeschluessel = '{ags}'
+  AND address_street_id IS NOT NULL;
+
 UPDATE {output_schema}.buildings AS b
 SET address_street_id = w.way_id
 FROM (

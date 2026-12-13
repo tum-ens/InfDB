@@ -9,7 +9,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from pyinfdb import InfDB
 from sqlalchemy import text
@@ -44,6 +44,25 @@ _PGOSM_IMAGE = "rustprooflabs/pgosm-flex"
 _PGOSM_PLATFORM = "linux/amd64"  # pgosm-flex publishes amd64 images only
 _PGOSM_CONTAINER = "infdb_pgosm"
 _PGOSM_VOLUME = "pgosm-data"  # caches the downloaded .osm.pbf between runs
+_SAFE_DOCKER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def _pgosm_docker_name(env_var: str, default: str) -> str:
+    """Return a validated Docker container or volume name from ``env_var`` or ``default``."""
+    raw = os.getenv(env_var, "").strip()
+    if not raw:
+        return default
+    if not _SAFE_DOCKER_NAME_RE.match(raw):
+        raise ValueError(f"OSM: invalid {env_var} value {raw!r}")
+    return raw
+
+
+def _pgosm_container() -> str:
+    return _pgosm_docker_name("OSM_PGOSM_CONTAINER", _PGOSM_CONTAINER)
+
+
+def _pgosm_volume() -> str:
+    return _pgosm_docker_name("OSM_PGOSM_VOLUME", _PGOSM_VOLUME)
 
 
 # ------------------------------------------------------------------------------------
@@ -131,7 +150,10 @@ def _geofabrik_urls(
     leaf = rel_path.rsplit("/", 1)[-1]
     pbf_name = f"{leaf}-latest.osm.pbf"
     base = base_url.rstrip("/")
-    pbf_url = f"{base}/{rel_path}-latest.osm.pbf"
+    if "{filename}" in base:
+        pbf_url = base.replace("{filename}", pbf_name)
+    else:
+        pbf_url = f"{base}/{rel_path}-latest.osm.pbf"
     md5_url = f"{pbf_url}.md5"
     return rel_path, pbf_name, pbf_url, md5_url
 
@@ -156,27 +178,86 @@ def _file_md5(path: Path) -> str:
     return digest.hexdigest().lower()
 
 
-def _stream_download(url: str, dest: Path, timeout: int) -> None:
-    """Stream an HTTP(S) resource to ``dest`` via requests."""
+_REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+
+
+def _redact_url_for_log(url: str) -> str:
+    """Strip credentials, query strings, and fragments before logging a URL."""
+    parsed = urlparse(url)
+    if not parsed.scheme or not parsed.netloc:
+        return "<invalid-url>"
+    host = parsed.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = f":{parsed.port}" if parsed.port else ""
+    return f"{parsed.scheme}://{host}{port}{parsed.path}"
+
+
+_QUERY_PARAM_RE = re.compile(r"\?[^'\"\s\)\]]+")
+
+
+def _redact_error_text(err: BaseException) -> str:
+    """Strip URL query strings (e.g., presigned tokens) from exception messages before logging."""
+    return _QUERY_PARAM_RE.sub("?<redacted>", str(err))
+
+
+def _download_headers_for_url(url: str) -> dict[str, str]:
+    """Return host-scoped auth headers for ``url`` using urllib3's parser (matching requests)."""
+    token = os.getenv("OSM_GEOFABRIK_JOB_TOKEN", "").strip()
+    auth_host = os.getenv("OSM_GEOFABRIK_AUTH_HOST", "").strip().lower()
+    if not token or not auth_host or "\\" in url:
+        return {}
+    from urllib3.util import parse_url
+
+    try:
+        parsed = parse_url(url)
+    except Exception:
+        return {}
+    if (parsed.scheme or "").lower() == "https" and not parsed.auth and (parsed.host or "").lower() == auth_host:
+        return {"JOB-TOKEN": token}
+    return {}
+
+
+def _stream_download(url: str, dest: Path, timeout: int, *, max_redirects: int = 5) -> None:
+    """Stream an HTTP(S) resource to ``dest`` via requests, re-scoping auth headers on every hop."""
     import requests
 
-    with requests.get(url, stream=True, timeout=timeout) as resp:
-        resp.raise_for_status()
-        with dest.open("wb") as out:
-            for chunk in resp.iter_content(chunk_size=_HASH_CHUNK_BYTES):
-                if chunk:
-                    out.write(chunk)
+    current_url = url
+    for _ in range(max_redirects + 1):
+        headers = _download_headers_for_url(current_url)
+        with requests.get(
+            current_url,
+            stream=True,
+            timeout=timeout,
+            headers=headers or None,
+            allow_redirects=False,
+        ) as resp:
+            if resp.status_code in _REDIRECT_STATUS_CODES and resp.headers.get("Location"):
+                current_url = urljoin(current_url, resp.headers["Location"])
+                continue
+            resp.raise_for_status()
+            with dest.open("wb") as out:
+                for chunk in resp.iter_content(chunk_size=_HASH_CHUNK_BYTES):
+                    if chunk:
+                        out.write(chunk)
+            return
+    raise RuntimeError(f"OSM: too many redirects while downloading {_redact_url_for_log(url)}")
 
 
 def _download_to_path(url: str, dest: Path, log, timeout: int = 60) -> None:
     """Download ``url`` to ``dest``, retrying with forced IPv4 if dual-stack fails."""
     import requests
 
+    safe_url = _redact_url_for_log(url)
     try:
         _stream_download(url, dest, timeout=timeout)
         return
     except requests.exceptions.ConnectionError as first_err:
-        log.warning("OSM: download of %s failed (%s); retrying with IPv4 only...", url, first_err)
+        log.warning(
+            "OSM: download of %s failed (%s); retrying with IPv4 only...",
+            safe_url,
+            _redact_error_text(first_err),
+        )
 
     import urllib3.util.connection as urllib3_cn
 
@@ -191,7 +272,12 @@ def _download_to_path(url: str, dest: Path, log, timeout: int = 60) -> None:
                 addrs = [(af.name, sa[0]) for af, _, _, _, sa in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
             except OSError as dns_err:
                 addrs = [("DNS_ERROR", str(dns_err))]
-            log.error("OSM: IPv4 retry failed for %s (resolved=%s): %s", url, addrs, retry_err)
+            log.error(
+                "OSM: IPv4 retry failed for %s (resolved=%s): %s",
+                safe_url,
+                addrs,
+                _redact_error_text(retry_err),
+            )
             raise
         finally:
             urllib3_cn.allowed_gai_family = orig_gai
@@ -425,8 +511,11 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         log.warning("OSM: Geofabrik prefetch failed (%s); falling back to pgosm-flex download/archive.", err)
         prefetched = None
 
+    pgosm_container = _pgosm_container()
+    pgosm_volume = _pgosm_volume()
+
     # Remove any stale container left over from a previous failed run.
-    utils.do_cmd(infdb, ["docker", "rm", "-f", _PGOSM_CONTAINER])
+    utils.do_cmd(infdb, ["docker", "rm", "-f", pgosm_container])
 
     # The daemon's architecture matters, not the one of this import container.
     server_arch = _docker_server_arch()
@@ -454,7 +543,7 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         "run",
         "-d",
         "--name",
-        _PGOSM_CONTAINER,
+        pgosm_container,
         "--platform",
         _PGOSM_PLATFORM,
         *network_args,
@@ -474,7 +563,7 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         "-e",
         f"POSTGRES_PASSWORD={p['password']}",
         "-v",
-        f"{_PGOSM_VOLUME}:/app/output",
+        f"{pgosm_volume}:/app/output",
         _PGOSM_IMAGE,
     ]
     if utils.do_cmd(infdb, run_cmd) != 0:
@@ -488,19 +577,19 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
         raise RuntimeError(f"OSM: failed to start pgosm-flex container.{hint}")
 
     try:
-        _wait_for_internal_pg(_PGOSM_CONTAINER, log)
+        _wait_for_internal_pg(pgosm_container, log)
         staged_input_file: str | None = None
         if prefetched is not None:
             pbf_path, container_filename, expected_md5 = prefetched
             staged_input_file = _stage_pbf_in_container(
-                infdb, _PGOSM_CONTAINER, pbf_path, container_filename, expected_md5, log
+                infdb, pgosm_container, pbf_path, container_filename, expected_md5, log
             )
 
         # Step 2: run the import (imports the whole subregion into staging).
         exec_cmd = [
             "docker",
             "exec",
-            _PGOSM_CONTAINER,
+            pgosm_container,
             "python3",
             "docker/pgosm_flex.py",
             f"--ram={cfg['ram']}",
@@ -526,7 +615,7 @@ def _run_pgosm_import(infdb: InfDB, cfg: dict) -> None:
             raise RuntimeError("OSM: pgosm_flex.py import failed")
     finally:
         # Always remove the helper container; the .osm.pbf stays cached in the volume.
-        utils.do_cmd(infdb, ["docker", "rm", "-f", _PGOSM_CONTAINER])
+        utils.do_cmd(infdb, ["docker", "rm", "-f", pgosm_container])
 
 
 # ------------------------------------------------------------------------------------

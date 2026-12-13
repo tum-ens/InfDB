@@ -59,7 +59,15 @@ def load(infdb: InfDB) -> None:
         for i, (download_file, _flt) in enumerate(selected_files):
             log.info("Basemap: importing %s into schema %s", download_file, schema)
             utils.import_layers(
-                download_file, layers, schema, infdb, prefix=prefix, layer_names=layer_names, overwrite=(i == 0)
+                download_file,
+                layers,
+                schema,
+                infdb,
+                prefix=prefix,
+                layer_names=layer_names,
+                overwrite=(i == 0),
+                fid_column="ogc_fid",
+                unset_fid=True,
             )
 
         with infdb.connect() as db:
