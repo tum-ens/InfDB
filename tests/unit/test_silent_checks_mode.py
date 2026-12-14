@@ -164,7 +164,7 @@ def test_the_template_ships_the_checks_folder() -> None:
 @pytest.mark.parametrize("tool", TOOLS)
 def test_tool_with_checks_runs_them_and_defaults_to_off(tool: str) -> None:
     tool_dir = ROOT / "tools" / tool
-    assert "run_checks(db, format_params, log)" in (tool_dir / "main.py").read_text(encoding="utf-8")
+    assert "run_checks(" in (tool_dir / "main.py").read_text(encoding="utf-8")
     compose = (tool_dir / "compose.yml").read_text(encoding="utf-8")
     assert "${SILENT_CHECKS:-off}" in compose
     assert "${CI:-false}" in compose

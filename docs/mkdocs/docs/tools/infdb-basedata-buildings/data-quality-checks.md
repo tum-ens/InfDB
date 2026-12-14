@@ -11,6 +11,7 @@ This page is generated from the check files under `checks/sql`; do not edit it b
 | Check | Severity | Threshold | Owner | Description |
 |-------|----------|-----------|-------|-------------|
 | `area_plausibility` | error | 0 | kadir | Building footprint area must be physically plausible (0 < area <= 100000 m²), and every building must have a surface record with a positive area. |
+| `building_count` | error | 0 | simon | The municipality has at least one building. |
 | `building_geometry_implausible_shape` | warn | 0 | simon | Valid footprints still look like buildings: not a sliver (compactness 4*pi*area/perimeter^2 below 0.05) and not parts scattered far apart (convex hull more than 5 times the area). Heuristic hint for manual review (#136). |
 | `building_geometry_invalid` | warn | 0 | simon | Every building has a non-empty, valid footprint and centroid (#136). |
 | `building_geometry_srid` | warn | 0 | simon | Building footprints and centroids use the configured EPSG; a mismatch (e.g. table created under an older EPSG setting) breaks distances and areas (#136). |
@@ -70,6 +71,31 @@ JOIN {output_schema}.building_surface_area s
   ON s.building_objectid = b.objectid
 WHERE b.gemeindeschluessel = '{ags}'
   AND (s.area IS NULL OR s.area <= 0);
+```
+
+## `building_count`
+
+- **Tool:** `infdb-basedata-buildings`
+- **Severity:** error
+- **Threshold:** 0
+- **Owner:** simon
+- **Source:** `checks/sql/building_count.sql`
+
+The municipality has at least one building.
+
+```sql
+-- name: building_count
+-- tool: infdb-basedata-buildings
+-- severity: error
+-- description: The municipality has at least one building.
+-- threshold: 0
+-- owner: simon
+SELECT '{ags}' AS gemeindeschluessel, 'no_buildings' AS problem
+WHERE NOT EXISTS (
+    SELECT 1
+    FROM {output_schema}.buildings
+    WHERE gemeindeschluessel = '{ags}'
+);
 ```
 
 ## `building_geometry_implausible_shape`
