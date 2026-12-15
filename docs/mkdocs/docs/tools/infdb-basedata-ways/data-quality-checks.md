@@ -1,6 +1,6 @@
 # Data Quality Checks
 
-This page lists the data-quality checks for the `infdb-basedata-ways` tool. Each check is a read-only, AGS-scoped SQL statement that runs after the tool's pipeline has finished and returns the rows that violate an expectation. A check passes when the number of returned rows is at most its `threshold`.
+This page lists the data-quality checks for the `infdb-basedata-ways` tool. Each check is a read-only, AGS-scoped SQL statement that runs after the tool's pipeline has finished and returns the rows that violate an expectation. `Threshold` is the share of violations still accepted, in percent: with 0 % any returned row fails the check.
 
 The checks run only when the environment variable `SILENT_CHECKS` is `on` (default `off`); the weekly CI pipeline sets it. A check with severity `warn` is only logged. If a check with severity `error` is not passed, or a check cannot be executed, the tool run fails. In a CI job such a run also writes a JUnit XML report, which GitLab shows in the pipeline's test results.
 
@@ -10,20 +10,20 @@ This page is generated from the check files under `checks/sql`; do not edit it b
 
 | Check | Severity | Threshold | Owner | Description |
 |-------|----------|-----------|-------|-------------|
-| `buildings_without_connection_line` | warn | 0 | kadir | Every building should have a connection line to its assigned way. |
-| `duplicate_connection_lines` | warn | 0 | kadir | Every building should have exactly one connection line. A line belongs to a building when it starts at the building centroid. |
-| `isolated_ways_remaining` | warn | 0 | kadir | When apply_isolated_filter is enabled, every way must have another way within 10 m of one of its end points (the snap tolerance of the filter). The check is skipped when the filter is disabled. |
-| `loops_remaining` | warn | 0 | kadir | When apply_loop_filter is enabled, no way whose start point equals its end point may remain in the output. The check is skipped when the filter is disabled. |
-| `nodes_way_ids_consistency` | warn | 0 | kadir | Every way id referenced by a node must exist in the matching ways table, every way must be referenced by at least one node, and no node may have an empty way_ids list. |
-| `unsplit_intersections` | warn | 0 | kadir | After segmentation no two ways should cross each other without being split at the crossing. Legitimate bridges and underpasses also appear here because the way data carries no level information. |
-| `way_geometry_integrity` | warn | 0 | kadir | Ways must have a valid, non-empty geometry and no two ways may share the same geometry. |
-| `ways_below_min_length` | warn | 0 | kadir | When apply_length_filter is enabled, no way shorter than min_length_meter may remain, except loops and short bridges whose two end points both lie on other ways (the same exemptions as the filter). The check is skipped when the filter is disabled. |
+| `buildings_without_connection_line` | warn | 0 % | kadir | Every building should have a connection line to its assigned way. |
+| `duplicate_connection_lines` | warn | 0 % | kadir | Every building should have exactly one connection line. A line belongs to a building when it starts at the building centroid. |
+| `isolated_ways_remaining` | warn | 0 % | kadir | When apply_isolated_filter is enabled, every way must have another way within 10 m of one of its end points (the snap tolerance of the filter). The check is skipped when the filter is disabled. |
+| `loops_remaining` | warn | 0 % | kadir | When apply_loop_filter is enabled, no way whose start point equals its end point may remain in the output. The check is skipped when the filter is disabled. |
+| `nodes_way_ids_consistency` | warn | 0 % | kadir | Every way id referenced by a node must exist in the matching ways table, every way must be referenced by at least one node, and no node may have an empty way_ids list. |
+| `unsplit_intersections` | warn | 0 % | kadir | After segmentation no two ways should cross each other without being split at the crossing. Legitimate bridges and underpasses also appear here because the way data carries no level information. |
+| `way_geometry_integrity` | warn | 0 % | kadir | Ways must have a valid, non-empty geometry and no two ways may share the same geometry. |
+| `ways_below_min_length` | warn | 0 % | kadir | When apply_length_filter is enabled, no way shorter than min_length_meter may remain, except loops and short bridges whose two end points both lie on other ways (the same exemptions as the filter). The check is skipped when the filter is disabled. |
 
 ## `buildings_without_connection_line`
 
 - **Tool:** `infdb-basedata-ways`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/buildings_without_connection_line.sql`
 
@@ -54,7 +54,7 @@ WHERE b.gemeindeschluessel = '{ags}'
 
 - **Tool:** `infdb-basedata-ways`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/duplicate_connection_lines.sql`
 
@@ -85,7 +85,7 @@ HAVING COUNT(*) > 1;
 
 - **Tool:** `infdb-basedata-ways`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/isolated_ways_remaining.sql`
 
@@ -120,7 +120,7 @@ WHERE w.ags = '{ags}'
 
 - **Tool:** `infdb-basedata-ways`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/loops_remaining.sql`
 
@@ -148,7 +148,7 @@ WHERE w.ags = '{ags}'
 
 - **Tool:** `infdb-basedata-ways`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/nodes_way_ids_consistency.sql`
 
@@ -240,7 +240,7 @@ WHERE n.ags = '{ags}'
 
 - **Tool:** `infdb-basedata-ways`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/unsplit_intersections.sql`
 
@@ -271,7 +271,7 @@ WHERE a.ags = '{ags}'
 
 - **Tool:** `infdb-basedata-ways`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/way_geometry_integrity.sql`
 
@@ -321,7 +321,7 @@ WHERE a.ags = '{ags}'
 
 - **Tool:** `infdb-basedata-ways`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/ways_below_min_length.sql`
 

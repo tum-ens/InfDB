@@ -29,8 +29,9 @@ def _render(tool: str, checks: List[Check]) -> str:
         "This page lists the data-quality checks for the "
         f"`{tool}` tool. Each check is a read-only, "
         "AGS-scoped SQL statement that runs after the tool's pipeline has "
-        "finished and returns the rows that violate an expectation. A check "
-        "passes when the number of returned rows is at most its `threshold`."
+        "finished and returns the rows that violate an expectation. `Threshold` is "
+        "the share of violations still accepted, in percent: with 0 % any returned "
+        "row fails the check."
     )
     lines.append("")
     lines.append(
@@ -59,7 +60,7 @@ def _render(tool: str, checks: List[Check]) -> str:
     lines.append("|-------|----------|-----------|-------|-------------|")
     for check in checks:
         lines.append(
-            f"| `{check.name}` | {check.severity} | {check.threshold} | {check.owner or '—'} | {check.description} |"
+            f"| `{check.name}` | {check.severity} | {check.threshold} % | {check.owner or '—'} | {check.description} |"
         )
     lines.append("")
 
@@ -68,7 +69,7 @@ def _render(tool: str, checks: List[Check]) -> str:
         lines.append("")
         lines.append(f"- **Tool:** `{check.tool}`")
         lines.append(f"- **Severity:** {check.severity}")
-        lines.append(f"- **Threshold:** {check.threshold}")
+        lines.append(f"- **Threshold:** {check.threshold} %")
         lines.append(f"- **Owner:** {check.owner or '—'}")
         lines.append(f"- **Source:** `checks/sql/{check.file_name}`")
         lines.append("")

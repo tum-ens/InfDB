@@ -2,8 +2,11 @@
 
 The checks are read-only, AGS-scoped SELECT statements (a tool's ``checks/sql``).
 They run after the tool's SQL pipeline has finished for an AGS. Each check
-returns the rows that violate an expectation; a check passes when the number
-of returned rows is at most its declared ``threshold``.
+returns the rows that violate an expectation. ``threshold`` is the share of
+violations still accepted, in percent. With ``0`` (default) any returned row
+fails the check. Above ``0`` every returned row also carries a column ``total``,
+the number of checked items, and the check fails when the returned rows are
+more than ``threshold`` percent of it.
 
 Nothing is written to the database: results go to the log. In a CI job
 (``CI=true``, set by GitLab) they are also written to a JUnit XML report
@@ -58,6 +61,15 @@ class CheckResult:
     check: Check
     violations: int
     passed: bool
+    total: Optional[int] = None  # checked items; only known for a threshold above 0 with violations
+
+    @property
+    def summary(self) -> str:
+        """Measured violations and the allowed share, for the log and the report."""
+        measured = f"violations={self.violations}"
+        if self.total:
+            measured += f" total={self.total} share={100 * self.violations / self.total:.2f}%"
+        return f"{measured} threshold={self.check.threshold}%"
 
 
 def _run_one(db: Any, check: Check, format_params: Dict[str, Any], log: logging.Logger) -> CheckResult:
@@ -65,8 +77,17 @@ def _run_one(db: Any, check: Check, format_params: Dict[str, Any], log: logging.
     sql = check.sql.format(**format_params)
     rows = db.execute_query(sql)
     violations = len(rows)
-    passed = violations <= check.threshold
-    return CheckResult(check=check, violations=violations, passed=passed)
+    if not violations or check.threshold == 0:
+        return CheckResult(check=check, violations=violations, passed=not violations)
+
+    columns = [column[0] for column in db.cur.description]
+    if "total" not in columns:
+        raise ValueError(f"threshold {check.threshold} needs a column 'total' with the number of checked items")
+    total = int(rows[0][columns.index("total")])
+    if total < violations:
+        raise ValueError(f"total={total} is smaller than the {violations} returned rows")
+    passed = violations * 100 <= check.threshold * total  # exact: threshold is a Decimal
+    return CheckResult(check=check, violations=violations, passed=passed, total=total)
 
 
 def _run_and_log(
@@ -83,26 +104,18 @@ def _run_and_log(
     results.append(result)
 
     if result.passed:
-        log.info(
-            "%s PASS name=%s ags=%s violations=%d threshold=%d",
-            _LOG_PREFIX,
-            check.name,
-            ags,
-            result.violations,
-            check.threshold,
-        )
+        log.info("%s PASS name=%s ags=%s %s", _LOG_PREFIX, check.name, ags, result.summary)
     else:
         level = logging.ERROR if check.is_error else logging.WARNING
         status = "FAIL" if check.is_error else "WARN"
         log.log(
             level,
-            "%s %s name=%s ags=%s violations=%d threshold=%d severity=%s -- %s",
+            "%s %s name=%s ags=%s %s severity=%s -- %s",
             _LOG_PREFIX,
             status,
             check.name,
             ags,
-            result.violations,
-            check.threshold,
+            result.summary,
             check.severity,
             check.description,
         )
@@ -135,6 +148,8 @@ def run_checks(
         checks = load_checks(sql_dir)
     except FileNotFoundError as exc:
         raise SilentCheckError(f"check directory not found: {os.path.abspath(sql_dir)}") from exc
+    except ValueError as exc:
+        raise SilentCheckError(f"invalid check header: {exc}") from exc
 
     if not checks:
         log.info("%s No checks found; skipping.", _LOG_PREFIX)
@@ -156,7 +171,7 @@ def run_checks(
     finally:
         # Only GitLab reads the report; a local run has the log.
         if os.environ.get("CI") == "true":
-            write_report(report_path, f"{tool}.{ags}", [(r.check, r.violations, r.passed) for r in results], broken)
+            write_report(report_path, f"{tool}.{ags}", [(r.check, r.summary, r.passed) for r in results], broken)
             log.info("%s Report written to %s", _LOG_PREFIX, report_path)
 
     failed = [r for r in results if not r.passed]

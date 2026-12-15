@@ -9,7 +9,9 @@ the check definition and its documentation never drift apart.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Dict, List
 
 # Recognised header keys and their defaults. Unknown keys are ignored.
@@ -31,7 +33,7 @@ class Check:
     tool: str
     severity: str
     description: str
-    threshold: int
+    threshold: Decimal  # allowed share of violations in percent
     owner: str
     sql: str
     file_name: str
@@ -65,6 +67,16 @@ def _parse_header(sql_text: str) -> Dict[str, str]:
     return meta
 
 
+def _parse_threshold(raw: str, file_name: str) -> Decimal:
+    """Reads the allowed share of violations in percent, a number from 0 to 100 (e.g. ``10`` or ``0.2``).
+
+    Anything else raises, so a typo cannot silently change how strict a check is.
+    """
+    if not re.fullmatch(r"\d+(\.\d+)?", raw) or Decimal(raw) > 100:
+        raise ValueError(f"{file_name}: threshold must be a number from 0 to 100 (percent), got {raw!r}")
+    return Decimal(raw)
+
+
 def load_checks(sql_dir: str) -> List[Check]:
     """Loads and parses every check in ``sql_dir``, sorted by file name.
 
@@ -78,10 +90,7 @@ def load_checks(sql_dir: str) -> List[Check]:
             sql_text = handle.read()
 
         meta = _parse_header(sql_text)
-        try:
-            threshold = int(meta["threshold"])
-        except (TypeError, ValueError):
-            threshold = 0
+        threshold = _parse_threshold(meta["threshold"], file_name)
 
         checks.append(
             Check(

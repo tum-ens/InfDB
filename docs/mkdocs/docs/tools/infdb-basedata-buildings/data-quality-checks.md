@@ -1,6 +1,6 @@
 # Data Quality Checks
 
-This page lists the data-quality checks for the `infdb-basedata-buildings` tool. Each check is a read-only, AGS-scoped SQL statement that runs after the tool's pipeline has finished and returns the rows that violate an expectation. A check passes when the number of returned rows is at most its `threshold`.
+This page lists the data-quality checks for the `infdb-basedata-buildings` tool. Each check is a read-only, AGS-scoped SQL statement that runs after the tool's pipeline has finished and returns the rows that violate an expectation. `Threshold` is the share of violations still accepted, in percent: with 0 % any returned row fails the check.
 
 The checks run only when the environment variable `SILENT_CHECKS` is `on` (default `off`); the weekly CI pipeline sets it. A check with severity `warn` is only logged. If a check with severity `error` is not passed, or a check cannot be executed, the tool run fails. In a CI job such a run also writes a JUnit XML report, which GitLab shows in the pipeline's test results.
 
@@ -10,19 +10,19 @@ This page is generated from the check files under `checks/sql`; do not edit it b
 
 | Check | Severity | Threshold | Owner | Description |
 |-------|----------|-----------|-------|-------------|
-| `area_plausibility` | error | 0 | kadir | Building footprint area must be physically plausible (0 < area <= 100000 m²), and every building must have a surface record with a positive area. |
-| `building_count` | error | 0 | simon | The municipality has at least one building. |
-| `building_geometry_implausible_shape` | warn | 0 | simon | Valid footprints still look like buildings: not a sliver (compactness 4*pi*area/perimeter^2 below 0.05) and not parts scattered far apart (convex hull more than 5 times the area). Heuristic hint for manual review (#136). |
-| `building_geometry_invalid` | warn | 0 | simon | Every building has a non-empty, valid footprint and centroid (#136). |
-| `building_geometry_srid` | warn | 0 | simon | Building footprints and centroids use the configured EPSG; a mismatch (e.g. table created under an older EPSG setting) breaks distances and areas (#136). |
-| `building_use_vs_floor_area` | warn | 0 | kadir | The residential and non-residential floor area of a building must match its building_use. Mixed buildings have both components and a mix_rule, Residential buildings have no non-residential area, and every other use has no residential area. |
-| `mixed_residential_share_range` | warn | 0 | kadir | The residential share of a Mixed building's floor area must lie within the configured band (min_residential_share to max_residential_share). |
+| `area_plausibility` | error | 0 % | kadir | Building footprint area must be physically plausible (0 < area <= 100000 m²), and every building must have a surface record with a positive area. |
+| `building_count` | error | 0 % | simon | The municipality has at least one building. |
+| `building_geometry_implausible_shape` | warn | 0 % | simon | Valid footprints still look like buildings: not a sliver (compactness 4*pi*area/perimeter^2 below 0.05) and not parts scattered far apart (convex hull more than 5 times the area). Heuristic hint for manual review (#136). |
+| `building_geometry_invalid` | warn | 0 % | simon | Every building has a non-empty, valid footprint and centroid (#136). |
+| `building_geometry_srid` | warn | 0 % | simon | Building footprints and centroids use the configured EPSG; a mismatch (e.g. table created under an older EPSG setting) breaks distances and areas (#136). |
+| `building_use_vs_floor_area` | warn | 0 % | kadir | The residential and non-residential floor area of a building must match its building_use. Mixed buildings have both components and a mix_rule, Residential buildings have no non-residential area, and every other use has no residential area. |
+| `mixed_residential_share_range` | warn | 0 % | kadir | The residential share of a Mixed building's floor area must lie within the configured band (min_residential_share to max_residential_share). |
 
 ## `area_plausibility`
 
 - **Tool:** `infdb-basedata-buildings`
 - **Severity:** error
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/area_plausibility.sql`
 
@@ -77,7 +77,7 @@ WHERE b.gemeindeschluessel = '{ags}'
 
 - **Tool:** `infdb-basedata-buildings`
 - **Severity:** error
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** simon
 - **Source:** `checks/sql/building_count.sql`
 
@@ -102,7 +102,7 @@ WHERE NOT EXISTS (
 
 - **Tool:** `infdb-basedata-buildings`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** simon
 - **Source:** `checks/sql/building_geometry_implausible_shape.sql`
 
@@ -143,7 +143,7 @@ WHERE compactness < 0.05 OR hull_ratio > 5;
 
 - **Tool:** `infdb-basedata-buildings`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** simon
 - **Source:** `checks/sql/building_geometry_invalid.sql`
 
@@ -177,7 +177,7 @@ WHERE b.gemeindeschluessel = '{ags}'
 
 - **Tool:** `infdb-basedata-buildings`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** simon
 - **Source:** `checks/sql/building_geometry_srid.sql`
 
@@ -205,7 +205,7 @@ WHERE b.gemeindeschluessel = '{ags}'
 
 - **Tool:** `infdb-basedata-buildings`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/building_use_vs_floor_area.sql`
 
@@ -243,7 +243,7 @@ WHERE b.gemeindeschluessel = '{ags}'
 
 - **Tool:** `infdb-basedata-buildings`
 - **Severity:** warn
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** kadir
 - **Source:** `checks/sql/mixed_residential_share_range.sql`
 

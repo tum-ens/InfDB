@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import logging
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from pyinfdb.checks import SilentCheckError, run_checks
+from pyinfdb.checks import SilentCheckError, load_checks, run_checks
 
 ROOT = Path(__file__).resolve().parents[2]
 # Every tool (and the tool template) that ships checks.
@@ -155,6 +157,82 @@ def test_weekend_job_publishes_the_reports() -> None:
     assert cleanup.index("checks/reports/*.xml") < cleanup.index("remove_instances central")
     ci = (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")
     assert "junit: silent-checks-reports/*.xml" in ci
+
+
+class RowsDb:
+    """Returns ``violations`` rows that carry ``total`` in a column of that name."""
+
+    def __init__(self, violations: int, total: int, column: str = "total") -> None:
+        self.rows = [(i, total) for i in range(violations)]
+        self.cur = SimpleNamespace(description=[("id",), (column,)])
+
+    def execute_query(self, sql: str) -> list[tuple[int, int]]:
+        return self.rows
+
+
+def write_check(directory: Path, threshold: str) -> str:
+    (directory / "share.sql").write_text(
+        f"-- name: share\n-- tool: demo\n-- severity: error\n-- threshold: {threshold}\nSELECT 1\n",
+        encoding="utf-8",
+    )
+    return str(directory)
+
+
+@pytest.mark.parametrize("violations", [0, 1, 10])
+def test_threshold_accepts_violations_up_to_that_percentage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, violations: int
+) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    [result] = run_checks(RowsDb(violations, 100), PARAMS, LOG, write_check(tmp_path, "10"))
+    assert result.passed
+
+
+@pytest.mark.parametrize(("violations", "passed"), [(2, True), (3, False)])
+def test_threshold_accepts_decimals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, violations: int, passed: bool
+) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    directory = write_check(tmp_path, "0.2")
+    if passed:
+        assert run_checks(RowsDb(violations, 1000), PARAMS, LOG, directory)[0].passed
+    else:
+        with pytest.raises(SilentCheckError, match="share"):
+            run_checks(RowsDb(violations, 1000), PARAMS, LOG, directory)
+
+
+def test_threshold_fails_above_that_percentage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    with pytest.raises(SilentCheckError, match="share"):
+        run_checks(RowsDb(11, 100), PARAMS, LOG, write_check(tmp_path, "10"))
+
+
+@pytest.mark.parametrize(("column", "total"), [("other", 100), ("total", 3)])
+def test_threshold_needs_a_plausible_total(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, column: str, total: int
+) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    with pytest.raises(SilentCheckError, match="could not run"):
+        run_checks(RowsDb(5, total, column), PARAMS, LOG, write_check(tmp_path, "10"))
+
+
+@pytest.mark.parametrize("threshold", ["100.5", "101", "-1", "ten", "", ".5", "1,5"])
+def test_invalid_threshold_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threshold: str) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    with pytest.raises(SilentCheckError, match="threshold must be a number from 0 to 100"):
+        run_checks(FakeDb({}), PARAMS, LOG, write_check(tmp_path, threshold))
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_check_headers_of_every_tool_are_valid(tool: str) -> None:
+    load_checks(str(ROOT / "tools" / tool / "checks" / "sql"))
+
+
+def test_all_tools_ship_the_same_template() -> None:
+    bodies = {
+        re.sub(r"^-- tool: .*$", "", path.read_text(encoding="utf-8"), flags=re.M)
+        for path in (ROOT / "tools").glob("*/checks/sql/00_silent_check_template.sql")
+    }
+    assert len(bodies) == 1
 
 
 def test_the_template_ships_the_checks_folder() -> None:

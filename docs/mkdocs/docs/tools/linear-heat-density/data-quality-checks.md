@@ -1,6 +1,6 @@
 # Data Quality Checks
 
-This page lists the data-quality checks for the `linear-heat-density` tool. Each check is a read-only, AGS-scoped SQL statement that runs after the tool's pipeline has finished and returns the rows that violate an expectation. A check passes when the number of returned rows is at most its `threshold`.
+This page lists the data-quality checks for the `linear-heat-density` tool. Each check is a read-only, AGS-scoped SQL statement that runs after the tool's pipeline has finished and returns the rows that violate an expectation. `Threshold` is the share of violations still accepted, in percent: with 0 % any returned row fails the check.
 
 The checks run only when the environment variable `SILENT_CHECKS` is `on` (default `off`); the weekly CI pipeline sets it. A check with severity `warn` is only logged. If a check with severity `error` is not passed, or a check cannot be executed, the tool run fails. In a CI job such a run also writes a JUnit XML report, which GitLab shows in the pipeline's test results.
 
@@ -10,16 +10,16 @@ This page is generated from the check files under `checks/sql`; do not edit it b
 
 | Check | Severity | Threshold | Owner | Description |
 |-------|----------|-----------|-------|-------------|
-| `median_linear_heat_density_range` | error | 0 | simon | The median linear heat density of the municipality is between 1 and 100000 kWh/(m*a). |
-| `segment_count` | error | 0 | simon | The municipality has at least one street segment with a linear heat density. |
-| `segment_values_valid` | error | 0 | simon | No segment has a missing, negative or not finite heat demand or density, or a length that is not positive. |
-| `total_heat_demand_positive` | error | 0 | simon | The total heat demand of all segments is positive and finite. |
+| `median_linear_heat_density_range` | error | 0 % | simon | The median linear heat density of the municipality is between 1 and 100000 kWh/(m*a). |
+| `segment_count` | error | 0 % | simon | The municipality has at least one street segment with a linear heat density. |
+| `segment_values_valid` | error | 0 % | simon | No segment has a missing, negative or not finite heat demand or density, or a length that is not positive. |
+| `total_heat_demand_positive` | error | 0 % | simon | The total heat demand of all segments is positive and finite. |
 
 ## `median_linear_heat_density_range`
 
 - **Tool:** `linear-heat-density`
 - **Severity:** error
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** simon
 - **Source:** `checks/sql/median_linear_heat_density_range.sql`
 
@@ -51,7 +51,7 @@ WHERE NOT (median_kwh_m_a BETWEEN 1 AND 100000);
 
 - **Tool:** `linear-heat-density`
 - **Severity:** error
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** simon
 - **Source:** `checks/sql/segment_count.sql`
 
@@ -76,7 +76,7 @@ WHERE NOT EXISTS (
 
 - **Tool:** `linear-heat-density`
 - **Severity:** error
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** simon
 - **Source:** `checks/sql/segment_values_valid.sql`
 
@@ -110,7 +110,7 @@ WHERE gemeindeschluessel = '{ags}'
 
 - **Tool:** `linear-heat-density`
 - **Severity:** error
-- **Threshold:** 0
+- **Threshold:** 0 %
 - **Owner:** simon
 - **Source:** `checks/sql/total_heat_demand_positive.sql`
 
