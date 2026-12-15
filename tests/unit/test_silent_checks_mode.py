@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from defusedxml.ElementTree import parse
 from pyinfdb.checks import SilentCheckError, load_checks, run_checks
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -56,7 +57,9 @@ def sql_dir(tmp_path: Path) -> str:
 
 
 def read_report(sql_dir: str) -> ET.Element:
-    return ET.parse(Path(sql_dir).parent / "reports" / "demo_09780139.xml").getroot()
+    root = parse(Path(sql_dir).parent / "reports" / "demo_09780139.xml").getroot()
+    assert root is not None
+    return root
 
 
 def outcomes(report: ET.Element) -> dict[str, list[str]]:
