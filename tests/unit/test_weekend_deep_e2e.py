@@ -6,6 +6,7 @@ import dataclasses
 import importlib.util
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -113,14 +114,29 @@ def test_evaluate_ags_metrics_accepts_plausible_and_catches_violations() -> None
     loss_errors = mod.evaluate_ags_metrics(partial_loss)
     assert any("demand coverage ratio" in err for err in loss_errors)
 
+    # ro-heat only models buildings with building_type IS NOT NULL (auxiliary/untyped buildings are skipped).
+    with_untyped = dataclasses.replace(good, building_count=13970, typed_building_count=7357, demand_row_count=7357)
+    assert mod.evaluate_ags_metrics(with_untyped) == []
+
+    typed_loss = dataclasses.replace(with_untyped, demand_row_count=100)
+    assert any("demand coverage ratio" in err for err in mod.evaluate_ags_metrics(typed_loss))
+
+    zero_typed = dataclasses.replace(with_untyped, typed_building_count=0, demand_row_count=0)
+    assert any("typed buildings" in err for err in mod.evaluate_ags_metrics(zero_typed))
+
+    # Anti-false-green: severe upstream loss of building_type classification must fail
+    # even if 100% of remaining typed buildings have demand.
+    collapsed_typing = dataclasses.replace(with_untyped, typed_building_count=10, demand_row_count=10)
+    assert any("typed building ratio" in err for err in mod.evaluate_ags_metrics(collapsed_typing))
+
 
 def test_query_ags_metrics_uses_real_ro_heat_schema_and_floor_number() -> None:
     mod = _load_validator()
     executed_sql: list[str] = []
     responses = [
-        (100, 0),
+        (100, 0, 60),
         (0,),
-        (100, 0, 140.0),
+        (60, 0, 140.0),
         (50, 0, 500_000.0, 650.0),
     ]
 
@@ -144,8 +160,26 @@ def test_query_ags_metrics_uses_real_ro_heat_schema_and_floor_number() -> None:
 
     metrics = mod.query_ags_metrics(FakeConn(), "09185149")
     assert metrics.building_count == 100
+    assert metrics.typed_building_count == 60
+    assert metrics.demand_row_count == 60
     assert metrics.median_specific_heat_kwh_m2_a == 140.0
 
+    assert len(executed_sql) == 4
+    # Query 0: basedata.buildings (no table alias)
+    assert "FROM basedata.buildings" in executed_sql[0]
+    assert "count(*)::bigint" in executed_sql[0]
+    assert "building_type IS NOT NULL" in executed_sql[0]
+    assert not any(alias in executed_sql[0] for alias in ("b.", "s.", "d."))
+    # Query 1: ro_heat.buildings_refurbished_status s JOIN basedata.buildings b
+    assert "FROM ro_heat.buildings_refurbished_status s" in executed_sql[1]
+    assert "d." not in executed_sql[1]
+    # Query 2: ro_heat.annual_heating_demand d JOIN s JOIN b
+    assert "FROM ro_heat.annual_heating_demand d" in executed_sql[2]
+    assert "count(DISTINCT d.building_objectid)" in executed_sql[2]
+    # Query 3: linear_heat_density.linear_heat_density (no table alias)
+    assert "FROM linear_heat_density.linear_heat_density" in executed_sql[3]
+    assert "count(*)::bigint" in executed_sql[3]
+    assert not any(alias in executed_sql[3] for alias in ("b.", "s.", "d."))
     combined_sql = "\n".join(executed_sql)
     assert "building_objectid" in combined_sql
     assert "b.objectid = s.building_objectid" in combined_sql
@@ -353,7 +387,8 @@ exit 0
             "CI_WEEKEND_E2E_REPORT": str(report),
         }
 
-        # 1. Simulate a failed removal of import-data: owner file MUST stay so after_script can retry.
+        # 1. Simulate a failed removal of import-data (without CI=true):
+        #    owner file MUST stay so after_script can retry, and daemon-wide network prune must NOT run locally.
         proc1 = subprocess.run(
             ["bash", str(REPO_ROOT / "tests/ci/weekend_deep_e2e.sh"), "--cleanup-only"],
             env={**base_env, "FAIL_RM_VOL": f"infdb-ci-{run_id}-weekend-import-data"},
@@ -367,11 +402,15 @@ exit 0
         assert (state_dir / f"infdb-ci-{run_id}-weekend-pgosm-data").exists()
         # Owned uv-cache was removed.
         assert not (state_dir / f"infdb-ci-{run_id}-weekend-uv-cache").exists()
+        log_after_local = log_file.read_text(encoding="utf-8")
+        assert f"label=com.docker.compose.project=ci-{run_id}-consumer-fdw" in log_after_local
+        assert "network prune -f" not in log_after_local
 
-        # 2. Retry succeeds and removes both owned import-data and workdir, while keeping manual override untouched.
+        # 2. Retry under CI=true succeeds, removes owned import-data & workdir, prunes unused networks,
+        #    and keeps manual override untouched.
         proc2 = subprocess.run(
             ["bash", str(REPO_ROOT / "tests/ci/weekend_deep_e2e.sh"), "--cleanup-only"],
-            env=base_env,
+            env={**base_env, "CI": "true"},
             capture_output=True,
             text=True,
             check=False,
@@ -384,6 +423,52 @@ exit 0
         log_text = log_file.read_text(encoding="utf-8")
         assert f"volume rm -f infdb-ci-{run_id}-weekend-import-data" in log_text
         assert "volume rm -f infdb-ci-manual-shared" not in log_text
+        assert "network prune -f" in log_text
     finally:
         if work.exists():
             shutil.rmtree(work, ignore_errors=True)
+
+
+def test_weekend_script_scopes_fdw_setup_project_and_prunes_unused_networks() -> None:
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    assert 'if [ "${CI:-}" = "true" ]; then' in text
+    assert "docker network prune -f" in text
+    assert text.count("prune_unused_ci_networks") >= 3
+    assert 'fdw_proj="${BASE_NAME}-fdw"' in text
+    expected_run = (
+        'docker compose -p "${fdw_proj}" -f services/infdb-import/compose.yml '
+        "--profile fdw-setup run --rm infdb-fdw-setup"
+    )
+    assert expected_run in text
+    assert "--profile fdw-setup down --remove-orphans" in text
+
+
+def test_weekend_script_provides_docker_psql_fallback_for_stage_scripts() -> None:
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    assert "ensure_host_psql()" in text
+    assert (
+        'exec docker run --rm -i --network host -e PGPASSWORD -e PGSSLMODE -e PGOPTIONS "${pg_image}" psql "\\$@"'
+        in text
+    )
+    assert text.index("ensure_host_psql\n") < text.index("scripts/prepare_ags_stage.py")
+
+
+def test_weekend_script_updated_builds_query_is_single_statement() -> None:
+    text = SCRIPT_PATH.read_text(encoding="utf-8")
+    start = text.index('updated_builds=$(psql_instance consumer "')
+    end = text.index('")', start)
+    captured_sql = text[start:end]
+    assert "INSERT INTO infdb_metadata.linear_stage_validations" not in captured_sql
+    assert "SELECT count(*) FROM upd;" in captured_sql
+
+
+def test_tools_sql_temp_tables_use_temp_keyword() -> None:
+    block_comments = re.compile(r"/\*.*?\*/", re.DOTALL)
+    line_comments = re.compile(r"--[^\n]*")
+    pattern = re.compile(r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(temp_[a-zA-Z0-9_]+)", re.IGNORECASE)
+    offenders: list[str] = []
+    for sql_file in sorted((REPO_ROOT / "tools").rglob("*.sql")):
+        cleaned = line_comments.sub("", block_comments.sub("", sql_file.read_text(encoding="utf-8")))
+        for match in pattern.finditer(cleaned):
+            offenders.append(f"{sql_file.relative_to(REPO_ROOT)}: {match.group(0)}")
+    assert offenders == [], "Intermediate temp_* tables must use CREATE TEMP TABLE:\n" + "\n".join(offenders)

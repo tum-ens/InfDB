@@ -59,8 +59,8 @@ FROM temp_buildings_grid_{census_building_type_resolution_label} g
 WHERE ST_Contains(g.geom, centroid);
 
 -- Step 2: Calculate current counts and target counts per grid for adjusting MFH
-DROP TABLE IF EXISTS temp_grid_current;
-CREATE TABLE temp_grid_current AS
+DROP TABLE IF EXISTS pg_temp.temp_grid_current;
+CREATE TEMP TABLE temp_grid_current AS
 WITH grid_current AS (
     SELECT
         g.id as grid_id,
@@ -75,8 +75,8 @@ WITH grid_current AS (
 SELECT * FROM grid_current;
 
 -- Census target counts per grid cell being compared against
-DROP TABLE IF EXISTS temp_grid_target;
-CREATE TABLE temp_grid_target AS (
+DROP TABLE IF EXISTS pg_temp.temp_grid_target;
+CREATE TEMP TABLE temp_grid_target AS (
     SELECT
         id as grid_id,
         -- Calculate target counts from reference data
@@ -112,8 +112,8 @@ CREATE TABLE temp_grid_target AS (
 );
 
 -- Calculate needed adjustments for MFH
-DROP TABLE IF EXISTS temp_grid_comparisonab;
-CREATE TABLE temp_grid_comparisonab AS
+DROP TABLE IF EXISTS pg_temp.temp_grid_comparisonab;
+CREATE TEMP TABLE temp_grid_comparisonab AS
 WITH grid_comparison AS (
     SELECT
         gc.grid_id,
@@ -133,8 +133,8 @@ WITH grid_comparison AS (
 SELECT * FROM grid_comparison;
 
 -- -- Step 3: Create conversion plan from  AB to MFH, and from MFH and TH to AB based on adjustment numbers
-DROP TABLE IF EXISTS temp_building_rankings;
-CREATE TABLE temp_building_rankings AS
+DROP TABLE IF EXISTS pg_temp.temp_building_rankings;
+CREATE TEMP TABLE temp_building_rankings AS
 WITH ab_to_mfh AS (
     SELECT
         b.id,
@@ -228,8 +228,8 @@ UNION ALL
 SELECT * FROM mfh_to_ab;
 
 -- -- Create the conversion decisions for AB table with a single join
-DROP TABLE IF EXISTS temp_conversion_decisions;
-CREATE TABLE temp_conversion_decisions AS (
+DROP TABLE IF EXISTS pg_temp.temp_conversion_decisions;
+CREATE TEMP TABLE temp_conversion_decisions AS (
     SELECT
         br.id,
         br.building_type as original_type,
@@ -269,8 +269,8 @@ CREATE TABLE temp_conversion_decisions AS (
 );
 
 
-DROP TABLE IF EXISTS temp_conversion_plan;
-CREATE TABLE temp_conversion_plan AS
+DROP TABLE IF EXISTS pg_temp.temp_conversion_plan;
+CREATE TEMP TABLE temp_conversion_plan AS
 (
     SELECT
         id,
@@ -293,8 +293,8 @@ FROM temp_conversion_plan cp
 WHERE temp_buildings.id = cp.id;
 
 -- Repeat for MFH
-DROP TABLE IF EXISTS temp_grid_current;
-CREATE TABLE temp_grid_current AS
+DROP TABLE IF EXISTS pg_temp.temp_grid_current;
+CREATE TEMP TABLE temp_grid_current AS
 WITH grid_current AS (
     SELECT
         g.id as grid_id,
@@ -308,8 +308,8 @@ WITH grid_current AS (
 )
 SELECT * FROM grid_current;
 
-DROP TABLE IF EXISTS temp_grid_comparisonmfh;
-CREATE TABLE temp_grid_comparisonmfh AS
+DROP TABLE IF EXISTS pg_temp.temp_grid_comparisonmfh;
+CREATE TEMP TABLE temp_grid_comparisonmfh AS
 WITH grid_comparison AS (
     SELECT
         gc.grid_id,
@@ -326,8 +326,8 @@ WITH grid_comparison AS (
 )
 SELECT * FROM grid_comparison;
 
-DROP TABLE IF EXISTS temp_building_rankings;
-CREATE TABLE temp_building_rankings AS
+DROP TABLE IF EXISTS pg_temp.temp_building_rankings;
+CREATE TEMP TABLE temp_building_rankings AS
 WITH TH_to_MFH AS (
     SELECT
         b.id,
@@ -414,8 +414,8 @@ SELECT * FROM TH_to_MFH
 UNION ALL
 SELECT * FROM MFH_to_TH;
 
-DROP TABLE IF EXISTS temp_conversion_decisions;
-CREATE TABLE temp_conversion_decisions AS (
+DROP TABLE IF EXISTS pg_temp.temp_conversion_decisions;
+CREATE TEMP TABLE temp_conversion_decisions AS (
     SELECT
         br.id,
         br.building_type as original_type,
@@ -449,8 +449,8 @@ CREATE TABLE temp_conversion_decisions AS (
     JOIN temp_grid_comparisonmfh gc ON br.grid_id = gc.grid_id
 );
 
-DROP TABLE IF EXISTS temp_conversion_plan;
-CREATE TABLE temp_conversion_plan AS
+DROP TABLE IF EXISTS pg_temp.temp_conversion_plan;
+CREATE TEMP TABLE temp_conversion_plan AS
 (
     SELECT
         id,
@@ -472,8 +472,8 @@ FROM temp_conversion_plan cp
 WHERE temp_buildings.id = cp.id;
 
 -- Repeat for THs
-DROP TABLE IF EXISTS temp_grid_current;
-CREATE TABLE temp_grid_current AS
+DROP TABLE IF EXISTS pg_temp.temp_grid_current;
+CREATE TEMP TABLE temp_grid_current AS
 WITH grid_current AS (
     SELECT
         g.id as grid_id,
@@ -486,8 +486,8 @@ WITH grid_current AS (
 )
 SELECT * FROM grid_current;
 
-DROP TABLE IF EXISTS temp_grid_comparisonth;
-CREATE TABLE temp_grid_comparisonth AS
+DROP TABLE IF EXISTS pg_temp.temp_grid_comparisonth;
+CREATE TEMP TABLE temp_grid_comparisonth AS
 WITH grid_comparison AS (
     SELECT
         gc.grid_id,
@@ -504,8 +504,8 @@ WITH grid_comparison AS (
 
 SELECT * FROM grid_comparison;
 
-DROP TABLE IF EXISTS temp_building_rankings;
-CREATE TABLE temp_building_rankings AS
+DROP TABLE IF EXISTS pg_temp.temp_building_rankings;
+CREATE TEMP TABLE temp_building_rankings AS
 WITH SFH_to_TH AS (
     SELECT
         b.id,
@@ -562,8 +562,8 @@ SELECT * FROM SFH_to_TH
 UNION ALL
 SELECT * FROM TH_to_SFH;
 
-DROP TABLE IF EXISTS temp_conversion_decisions;
-CREATE TABLE temp_conversion_decisions AS (
+DROP TABLE IF EXISTS pg_temp.temp_conversion_decisions;
+CREATE TEMP TABLE temp_conversion_decisions AS (
     SELECT
         br.id,
         br.building_type as original_type,
@@ -593,8 +593,8 @@ CREATE TABLE temp_conversion_decisions AS (
     JOIN temp_grid_comparisonth gc ON br.grid_id = gc.grid_id
 );
 
-DROP TABLE IF EXISTS temp_conversion_plan;
-CREATE TABLE temp_conversion_plan AS
+DROP TABLE IF EXISTS pg_temp.temp_conversion_plan;
+CREATE TEMP TABLE temp_conversion_plan AS
 (
     SELECT
         id,
@@ -618,11 +618,11 @@ WHERE temp_buildings.id = cp.id;
 ALTER TABLE temp_buildings DROP COLUMN IF EXISTS grid_id;
 
 -- Drop TEMP tables
-DROP TABLE IF EXISTS temp_grid_current;
-DROP TABLE IF EXISTS temp_grid_target;
-DROP TABLE IF EXISTS temp_grid_comparisonab;
-DROP TABLE IF EXISTS temp_grid_comparisonmfh;
-DROP TABLE IF EXISTS temp_grid_comparisonth;
-DROP TABLE IF EXISTS temp_building_rankings;
-DROP TABLE IF EXISTS temp_conversion_decisions;
-DROP TABLE IF EXISTS temp_conversion_plan;
+DROP TABLE IF EXISTS pg_temp.temp_grid_current;
+DROP TABLE IF EXISTS pg_temp.temp_grid_target;
+DROP TABLE IF EXISTS pg_temp.temp_grid_comparisonab;
+DROP TABLE IF EXISTS pg_temp.temp_grid_comparisonmfh;
+DROP TABLE IF EXISTS pg_temp.temp_grid_comparisonth;
+DROP TABLE IF EXISTS pg_temp.temp_building_rankings;
+DROP TABLE IF EXISTS pg_temp.temp_conversion_decisions;
+DROP TABLE IF EXISTS pg_temp.temp_conversion_plan;
