@@ -165,13 +165,22 @@ def test_query_ags_metrics_uses_real_ro_heat_schema_and_floor_number() -> None:
     assert metrics.median_specific_heat_kwh_m2_a == 140.0
 
     assert len(executed_sql) == 4
-    combined_sql = "\n".join(executed_sql)
-    assert "building_type IS NOT NULL" in combined_sql
+    # Query 0: basedata.buildings (no table alias)
+    assert "FROM basedata.buildings" in executed_sql[0]
+    assert "count(*)::bigint" in executed_sql[0]
+    assert "building_type IS NOT NULL" in executed_sql[0]
+    assert not any(alias in executed_sql[0] for alias in ("b.", "s.", "d."))
+    # Query 1: ro_heat.buildings_refurbished_status s JOIN basedata.buildings b
+    assert "FROM ro_heat.buildings_refurbished_status s" in executed_sql[1]
+    assert "d." not in executed_sql[1]
+    # Query 2: ro_heat.annual_heating_demand d JOIN s JOIN b
     assert "FROM ro_heat.annual_heating_demand d" in executed_sql[2]
     assert "count(DISTINCT d.building_objectid)" in executed_sql[2]
+    # Query 3: linear_heat_density.linear_heat_density (no table alias)
     assert "FROM linear_heat_density.linear_heat_density" in executed_sql[3]
     assert "count(*)::bigint" in executed_sql[3]
-    assert "d." not in executed_sql[3]
+    assert not any(alias in executed_sql[3] for alias in ("b.", "s.", "d."))
+    combined_sql = "\n".join(executed_sql)
     assert "building_objectid" in combined_sql
     assert "b.objectid = s.building_objectid" in combined_sql
     assert "s.floor_area * s.floor_number" in combined_sql

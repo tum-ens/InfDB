@@ -154,7 +154,7 @@ def query_ags_metrics(conn: Any, ags: str) -> AgsMetrics:
         cur.execute(
             """
             SELECT
-                count(DISTINCT d.building_objectid)::bigint,
+                count(*)::bigint,
                 count(*) FILTER (WHERE geom IS NULL OR NOT ST_IsValid(geom))::bigint,
                 count(*) FILTER (WHERE building_type IS NOT NULL)::bigint
             FROM basedata.buildings
