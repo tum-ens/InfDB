@@ -164,9 +164,14 @@ def test_query_ags_metrics_uses_real_ro_heat_schema_and_floor_number() -> None:
     assert metrics.demand_row_count == 60
     assert metrics.median_specific_heat_kwh_m2_a == 140.0
 
+    assert len(executed_sql) == 4
     combined_sql = "\n".join(executed_sql)
     assert "building_type IS NOT NULL" in combined_sql
-    assert "count(DISTINCT d.building_objectid)" in combined_sql
+    assert "FROM ro_heat.annual_heating_demand d" in executed_sql[2]
+    assert "count(DISTINCT d.building_objectid)" in executed_sql[2]
+    assert "FROM linear_heat_density.linear_heat_density" in executed_sql[3]
+    assert "count(*)::bigint" in executed_sql[3]
+    assert "d." not in executed_sql[3]
     assert "building_objectid" in combined_sql
     assert "b.objectid = s.building_objectid" in combined_sql
     assert "s.floor_area * s.floor_number" in combined_sql

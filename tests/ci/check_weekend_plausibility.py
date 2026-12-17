@@ -224,7 +224,7 @@ def query_ags_metrics(conn: Any, ags: str) -> AgsMetrics:
         cur.execute(
             """
             SELECT
-                count(DISTINCT d.building_objectid)::bigint,
+                count(*)::bigint,
                 count(*) FILTER (
                     WHERE total_heat_demand IS NULL
                        OR total_heat_demand < 0
