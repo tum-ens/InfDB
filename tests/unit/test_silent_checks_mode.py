@@ -20,7 +20,14 @@ LOG = logging.getLogger("silent-checks-test")
 PARAMS = {"ags": "09780139", "output_schema": "basedata"}
 
 
-class FakeDb:
+class Formatting:
+    """Fills the placeholders as InfdbClient.format_sql does for a single input schema."""
+
+    def format_sql(self, sql: str, format_params: dict[str, object]) -> str:
+        return sql.format(**format_params)
+
+
+class FakeDb(Formatting):
     """Returns ``rows_by_marker[marker]`` rows for the query that contains ``marker``."""
 
     def __init__(self, rows_by_marker: dict[str, int], broken: str | None = None) -> None:
@@ -162,7 +169,7 @@ def test_weekend_job_publishes_the_reports() -> None:
     assert "junit: silent-checks-reports/*.xml" in ci
 
 
-class RowsDb:
+class RowsDb(Formatting):
     """Returns ``violations`` rows that carry ``total`` in a column of that name."""
 
     def __init__(self, violations: int, total: int, column: str = "total") -> None:
@@ -173,9 +180,9 @@ class RowsDb:
         return self.rows
 
 
-def write_check(directory: Path, threshold: str) -> str:
+def write_check(directory: Path, threshold: str, severity: str = "error") -> str:
     (directory / "share.sql").write_text(
-        f"-- name: share\n-- tool: demo\n-- severity: error\n-- threshold: {threshold}\nSELECT 1\n",
+        f"-- name: share\n-- tool: demo\n-- severity: {severity}\n-- threshold: {threshold}\nSELECT 1\n",
         encoding="utf-8",
     )
     return str(directory)
@@ -216,6 +223,39 @@ def test_threshold_needs_a_plausible_total(
     monkeypatch.setenv("SILENT_CHECKS", "on")
     with pytest.raises(SilentCheckError, match="could not run"):
         run_checks(RowsDb(5, total, column), PARAMS, LOG, write_check(tmp_path, "10"))
+
+
+def test_the_first_violating_rows_are_logged_and_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    monkeypatch.setenv("CI", "true")
+    directory = write_check(tmp_path, "1")
+    with caplog.at_level(logging.WARNING, logger=LOG.name), pytest.raises(SilentCheckError):
+        run_checks(RowsDb(8, 100), PARAMS, LOG, directory)
+    # five of the eight rows, with their column names
+    assert caplog.text.count("violating row:") == 5
+    assert "violating row: id=0, total=100" in caplog.text and "id=5" not in caplog.text
+    failure = read_report(directory).find("./testcase/failure")
+    assert failure is not None and failure.text is not None
+    assert failure.text.splitlines()[0] == "id=0, total=100" and len(failure.text.splitlines()) == 5
+
+
+def test_threshold_needs_the_total_column_also_without_a_violation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    with pytest.raises(SilentCheckError, match="needs a column 'total'"):
+        run_checks(RowsDb(0, 0, column="other"), PARAMS, LOG, write_check(tmp_path, "10"))
+    [result] = run_checks(RowsDb(0, 0), PARAMS, LOG, write_check(tmp_path, "10"))
+    assert result.passed and result.violations == 0
+
+
+@pytest.mark.parametrize("severity", ["err", "warning", "errors", "fatal", ""])
+def test_unknown_severity_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, severity: str) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    with pytest.raises(SilentCheckError, match="severity must be one of"):
+        run_checks(FakeDb({}), PARAMS, LOG, write_check(tmp_path, "0", severity))
 
 
 @pytest.mark.parametrize("threshold", ["100.5", "101", "-1", "ten", "", ".5", "1,5"])

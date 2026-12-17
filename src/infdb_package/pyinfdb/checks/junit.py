@@ -25,7 +25,7 @@ def _clean(text: str) -> str:
 def write_report(
     path: str,
     suite: str,
-    outcomes: Sequence[Tuple[Check, str, bool]],
+    outcomes: Sequence[Tuple[Check, str, bool, Sequence[str]]],
     broken: Optional[Tuple[Check, str]] = None,
 ) -> None:
     """Writes one test suite to ``path``.
@@ -33,17 +33,18 @@ def write_report(
     Args:
         path: Target file; its directory is created if needed.
         suite: Unique suite name, ``<tool>.<ags>``.
-        outcomes: ``(check, summary, passed)`` for every check that ran.
+        outcomes: ``(check, summary, passed, sample)`` for every check that ran; ``sample`` are the first
+            violating rows, written into the body of the failure.
         broken: ``(check, message)`` of the check that could not run, if any.
     """
-    cases: List[Check] = [check for check, _, _ in outcomes]
+    cases: List[Check] = [check for check, _, _, _ in outcomes]
     if broken:
         cases.append(broken[0])
     root = ET.Element(
         "testsuite",
         name=f"silent-checks.{suite}",
         tests=str(len(cases)),
-        failures=str(sum(not passed for _, _, passed in outcomes)),
+        failures=str(sum(not passed for _, _, passed, _ in outcomes)),
         errors="1" if broken else "0",
     )
 
@@ -51,11 +52,12 @@ def write_report(
         severity = "error" if check.is_error else "warn"
         return ET.SubElement(root, "testcase", classname=suite, name=f"[{severity}] {check.name}")
 
-    for check, summary, passed in outcomes:
+    for check, summary, passed, sample in outcomes:
         case = testcase(check)
         if not passed:
             message = f"{summary}: {check.description}"
-            ET.SubElement(case, "failure", message=_clean(message))
+            failure = ET.SubElement(case, "failure", message=_clean(message))
+            failure.text = _clean("\n".join(sample))
     if broken:
         ET.SubElement(testcase(broken[0]), "error", message=_clean(f"check could not run: {broken[1]}"))
 

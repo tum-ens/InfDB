@@ -9,6 +9,7 @@ COPY pyproject.toml pyproject.toml
 # Copy the source code into the container
 COPY src src
 COPY sql sql
+COPY checks checks
 COPY main.py main.py
 
 # Run main.py with uv and environment defined in pyproject.toml

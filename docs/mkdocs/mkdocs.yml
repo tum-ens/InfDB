@@ -92,6 +92,7 @@ nav:
       - tools/dev-container/index.md
       - Structure: tools/dev-container/structure.md
       - Workflow: tools/dev-container/workflow.md
+      - Data-Quality Checks: tools/dev-container/checks.md
       - Data Pipeline: tools/dev-container/data-pipeline.md
     - infdb-basedata-ways:
       - tools/infdb-basedata-ways/index.md

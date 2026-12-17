@@ -4,9 +4,9 @@ The checks are read-only, AGS-scoped SELECT statements (a tool's ``checks/sql``)
 They run after the tool's SQL pipeline has finished for an AGS. Each check
 returns the rows that violate an expectation. ``threshold`` is the share of
 violations still accepted, in percent. With ``0`` (default) any returned row
-fails the check. Above ``0`` every returned row also carries a column ``total``,
-the number of checked items, and the check fails when the returned rows are
-more than ``threshold`` percent of it.
+fails the check. Above ``0`` the query must have a column ``total``, the number
+of checked items (also when it returns no row), and the check fails when the
+returned rows are more than ``threshold`` percent of it.
 
 Nothing is written to the database: results go to the log. In a CI job
 (``CI=true``, set by GitLab) they are also written to a JUnit XML report
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from .junit import write_report
@@ -32,6 +32,8 @@ from .metadata import Check, load_checks
 
 _LOG_PREFIX = "[data-quality]"
 _ENV_VAR = "SILENT_CHECKS"
+_SAMPLE_ROWS = 5  # violating rows shown in the log and the report
+_SAMPLE_VALUE_LENGTH = 60
 
 # Relative to the tool directory, which is the working directory of a tool run.
 DEFAULT_SQL_DIR = os.path.join("checks", "sql")
@@ -62,6 +64,7 @@ class CheckResult:
     violations: int
     passed: bool
     total: Optional[int] = None  # checked items; only known for a threshold above 0 with violations
+    sample: List[str] = field(default_factory=list)  # the first violating rows, as ``column=value`` text
 
     @property
     def summary(self) -> str:
@@ -72,22 +75,42 @@ class CheckResult:
         return f"{measured} threshold={self.check.threshold}%"
 
 
+def _columns(db: Any) -> List[str]:
+    """Column names of the last query, empty when the client does not expose them."""
+    description = getattr(getattr(db, "cur", None), "description", None)
+    return [column[0] for column in description] if description else []
+
+
+def _describe(columns: List[str], row: Tuple[Any, ...]) -> str:
+    """One violating row as ``column=value`` text; long values (geometries) are cut."""
+    names = columns if len(columns) == len(row) else [str(i) for i in range(len(row))]
+    values = [str(value) for value in row]
+    return ", ".join(
+        f"{name}={value if len(value) <= _SAMPLE_VALUE_LENGTH else value[:_SAMPLE_VALUE_LENGTH] + '...'}"
+        for name, value in zip(names, values, strict=True)
+    )
+
+
 def _run_one(db: Any, check: Check, format_params: Dict[str, Any], log: logging.Logger) -> CheckResult:
     """Executes one check and returns how many rows violated it."""
-    sql = check.sql.format(**format_params)
+    sql = db.format_sql(check.sql, format_params)
     rows = db.execute_query(sql)
     violations = len(rows)
-    if not violations or check.threshold == 0:
-        return CheckResult(check=check, violations=violations, passed=not violations)
+    columns = _columns(db)
+    sample = [_describe(columns, row) for row in rows[:_SAMPLE_ROWS]]
+    if check.threshold == 0:
+        return CheckResult(check=check, violations=violations, passed=not violations, sample=sample)
 
-    columns = [column[0] for column in db.cur.description]
+    # also without a violation, so a missing column does not show up only on the day the first row appears
     if "total" not in columns:
         raise ValueError(f"threshold {check.threshold} needs a column 'total' with the number of checked items")
+    if not violations:
+        return CheckResult(check=check, violations=0, passed=True)
     total = int(rows[0][columns.index("total")])
     if total < violations:
         raise ValueError(f"total={total} is smaller than the {violations} returned rows")
     passed = violations * 100 <= check.threshold * total  # exact: threshold is a Decimal
-    return CheckResult(check=check, violations=violations, passed=passed, total=total)
+    return CheckResult(check=check, violations=violations, passed=passed, total=total, sample=sample)
 
 
 def _run_and_log(
@@ -119,6 +142,8 @@ def _run_and_log(
             check.severity,
             check.description,
         )
+        for line in result.sample:
+            log.log(level, "%s   violating row: %s", _LOG_PREFIX, line)
 
 
 def run_checks(
@@ -171,7 +196,9 @@ def run_checks(
     finally:
         # Only GitLab reads the report; a local run has the log.
         if os.environ.get("CI") == "true":
-            write_report(report_path, f"{tool}.{ags}", [(r.check, r.summary, r.passed) for r in results], broken)
+            write_report(
+                report_path, f"{tool}.{ags}", [(r.check, r.summary, r.passed, r.sample) for r in results], broken
+            )
             log.info("%s Report written to %s", _LOG_PREFIX, report_path)
 
     failed = [r for r in results if not r.passed]

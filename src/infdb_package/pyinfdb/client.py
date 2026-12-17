@@ -148,6 +148,10 @@ class InfdbClient:
         pattern = re.compile(re.escape(f"{marker}.{relation}") + r"(?![A-Za-z0-9_])")
         return pattern.sub(lambda _: replacement, sql)
 
+    def format_sql(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> str:
+        """Fills the placeholders of ``sql`` like ``execute_sql_files`` does, incl. the schemas of all providers."""
+        return self._format_sql(sql, format_params)
+
     def _format_sql(self, sql: str, format_params: Optional[Dict[str, Any]] = None) -> str:
         params = dict(format_params or {})
         input_schemas = params.pop("input_schemas", None)

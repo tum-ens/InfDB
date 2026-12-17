@@ -10,7 +10,7 @@ This page is generated from the check files under `checks/sql`; do not edit it b
 
 | Check | Severity | Threshold | Owner | Description |
 |-------|----------|-----------|-------|-------------|
-| `buildings_without_connection_line` | warn | 0 % | kadir | Every building should have a connection line to its assigned way. |
+| `buildings_without_connection_line` | warn | 0 % | kadir | Every building should have a connection line to its assigned way. A line belongs to a building when it starts at the building centroid. |
 | `duplicate_connection_lines` | warn | 0 % | kadir | Every building should have exactly one connection line. A line belongs to a building when it starts at the building centroid. |
 | `isolated_ways_remaining` | warn | 0 % | kadir | When apply_isolated_filter is enabled, every way must have another way within 10 m of one of its end points (the snap tolerance of the filter). The check is skipped when the filter is disabled. |
 | `loops_remaining` | warn | 0 % | kadir | When apply_loop_filter is enabled, no way whose start point equals its end point may remain in the output. The check is skipped when the filter is disabled. |
@@ -27,13 +27,13 @@ This page is generated from the check files under `checks/sql`; do not edit it b
 - **Owner:** kadir
 - **Source:** `checks/sql/buildings_without_connection_line.sql`
 
-Every building should have a connection line to its assigned way.
+Every building should have a connection line to its assigned way. A line belongs to a building when it starts at the building centroid.
 
 ```sql
 -- name: buildings_without_connection_line
 -- tool: infdb-basedata-ways
 -- severity: warn
--- description: Every building should have a connection line to its assigned way.
+-- description: Every building should have a connection line to its assigned way. A line belongs to a building when it starts at the building centroid.
 -- threshold: 0
 -- owner: kadir
 SELECT
@@ -42,11 +42,16 @@ SELECT
     b.assigned_way_id
 FROM {output_schema}.buildings b
 WHERE b.gemeindeschluessel = '{ags}'
-  AND NOT EXISTS (
-      SELECT 1
-      FROM {output_schema}.connection_lines cl
-      WHERE cl.ags = b.gemeindeschluessel
-        AND cl.connected_way_id = b.assigned_way_id
+  AND (
+      b.assigned_way_id IS NULL
+      OR b.centroid IS NULL
+      OR NOT EXISTS (
+          SELECT 1
+          FROM {output_schema}.connection_lines cl
+          WHERE cl.ags = b.gemeindeschluessel
+            AND cl.geom && ST_Expand(b.centroid, 0.01)
+            AND ST_DWithin(b.centroid, ST_StartPoint(cl.geom), 0.01)
+      )
   );
 ```
 

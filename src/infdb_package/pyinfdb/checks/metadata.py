@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Dict, List
 
+_SEVERITIES = {"warn", "error"}
+
 # Recognised header keys and their defaults. Unknown keys are ignored.
 _DEFAULTS: Dict[str, str] = {
     "name": "",
@@ -91,12 +93,15 @@ def load_checks(sql_dir: str) -> List[Check]:
 
         meta = _parse_header(sql_text)
         threshold = _parse_threshold(meta["threshold"], file_name)
+        severity = meta["severity"].strip().lower()
+        if severity not in _SEVERITIES:
+            raise ValueError(f"{file_name}: severity must be one of {sorted(_SEVERITIES)}, got {meta['severity']!r}")
 
         checks.append(
             Check(
                 name=meta["name"] or os.path.splitext(file_name)[0],
                 tool=meta["tool"],
-                severity=meta["severity"],
+                severity=severity,
                 description=meta["description"],
                 threshold=threshold,
                 owner=meta["owner"],

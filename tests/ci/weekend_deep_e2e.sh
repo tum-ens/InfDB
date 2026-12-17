@@ -923,14 +923,13 @@ if phase_enabled 5; then
     # Run the data-quality checks inside the tools (off by default, so the daily runs skip them).
     export SILENT_CHECKS=on
 
-    if [ "$PRIMARY_LINEAR_DONE" -ne 1 ]; then
-        echo "  phase5: running linear profile for primary AGS=${PRIMARY_AGS} (Phase 1 was skipped)..."
-        build_linear_images central "$PRIMARY_AGS"
-        INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
-        INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
-            run_tools_linear central "$PRIMARY_AGS" "phase5_primary_ags_linear.log"
-        PRIMARY_LINEAR_DONE=1
-    fi
+    # Always run the primary AGS here, also when Phase 1 did: its run had the checks off.
+    echo "  phase5: running linear profile for primary AGS=${PRIMARY_AGS} with the data-quality checks on..."
+    build_linear_images central "$PRIMARY_AGS"
+    INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
+    INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
+        run_tools_linear central "$PRIMARY_AGS" "phase5_primary_ags_linear.log"
+    PRIMARY_LINEAR_DONE=1
 
     AGS_ARGS=("--ags" "$PRIMARY_AGS")
     if [ -n "$EXTRA_AGS" ] && [ "$EXTRA_AGS" != "$PRIMARY_AGS" ]; then
