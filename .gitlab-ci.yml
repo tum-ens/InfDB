@@ -227,12 +227,15 @@ readme-demo-e2e:
     - bash tests/ci/readme_demo_e2e.sh --cleanup-only || true
 
 # Weekend Deep Soak / Release-Qualification E2E suite (5 phases: restricted tool_user + roles,
-# 2-instance FDW + stage promotion, synthetic rerun, PG17->PG18 TOC restore drill, multi-AGS plausibility).
+# 2-instance FDW + stage promotion, synthetic rerun, PG17->PG18 TOC restore drill, multi-AGS run with data-quality checks).
 # Triggered by a weekly GitLab Pipeline Schedule with WEEKEND_DEEP_E2E=1 (or manually on any MR/branch).
 weekend-deep-e2e:
   stage: test
   resource_group: infdb-docker-e2e
   interruptible: false
+  # Exit code 42 means "passed, but a warn-level data-quality check flagged rows": shown orange, not red.
+  allow_failure:
+    exit_codes: 42
   timeout: 6h
   variables:
     RUNNER_SCRIPT_TIMEOUT: "5h30m"

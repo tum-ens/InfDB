@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import re
 import xml.etree.ElementTree as ET
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Sequence, Tuple
 
 from .metadata import Check
 
@@ -26,7 +26,7 @@ def write_report(
     path: str,
     suite: str,
     outcomes: Sequence[Tuple[Check, str, bool, Sequence[str]]],
-    broken: Optional[Tuple[Check, str]] = None,
+    broken: Sequence[Tuple[Check, str]] = (),
 ) -> None:
     """Writes one test suite to ``path``.
 
@@ -35,17 +35,15 @@ def write_report(
         suite: Unique suite name, ``<tool>.<ags>``.
         outcomes: ``(check, summary, passed, sample)`` for every check that ran; ``sample`` are the first
             violating rows, written into the body of the failure.
-        broken: ``(check, message)`` of the check that could not run, if any.
+        broken: ``(check, message)`` of every check that could not run.
     """
-    cases: List[Check] = [check for check, _, _, _ in outcomes]
-    if broken:
-        cases.append(broken[0])
+    cases: List[Check] = [check for check, _, _, _ in outcomes] + [check for check, _ in broken]
     root = ET.Element(
         "testsuite",
         name=f"silent-checks.{suite}",
         tests=str(len(cases)),
         failures=str(sum(not passed for _, _, passed, _ in outcomes)),
-        errors="1" if broken else "0",
+        errors=str(len(broken)),
     )
 
     def testcase(check: Check) -> ET.Element:
@@ -58,8 +56,8 @@ def write_report(
             message = f"{summary}: {check.description}"
             failure = ET.SubElement(case, "failure", message=_clean(message))
             failure.text = _clean("\n".join(sample))
-    if broken:
-        ET.SubElement(testcase(broken[0]), "error", message=_clean(f"check could not run: {broken[1]}"))
+    for check, message in broken:
+        ET.SubElement(testcase(check), "error", message=_clean(f"check could not run: {message}"))
 
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)

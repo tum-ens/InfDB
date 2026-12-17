@@ -114,15 +114,24 @@ def _run_one(db: Any, check: Check, format_params: Dict[str, Any], log: logging.
 
 
 def _run_and_log(
-    db: Any, check: Check, format_params: Dict[str, Any], log: logging.Logger, results: List[CheckResult]
+    db: Any,
+    check: Check,
+    format_params: Dict[str, Any],
+    log: logging.Logger,
+    results: List[CheckResult],
+    broken: List[Tuple[Check, str]],
 ) -> None:
-    """Runs one check, logs its outcome and appends it to ``results``."""
+    """Runs one check, logs its outcome and appends it to ``results``.
+
+    A check that cannot run is logged and appended to ``broken`` instead, so the remaining checks still run.
+    """
     ags = format_params.get("ags")
     try:
         result = _run_one(db, check, format_params, log)
     except Exception as exc:  # a check that cannot run is a failure, never a pass
         log.error("%s ERROR name=%s ags=%s (%s)", _LOG_PREFIX, check.name, ags, exc)
-        raise SilentCheckError(f"check {check.name} could not run for AGS {ags}: {exc}") from exc
+        broken.append((check, str(exc)))
+        return
 
     results.append(result)
 
@@ -151,8 +160,9 @@ def run_checks(
 ) -> List[CheckResult]:
     """Runs all checks for the given AGS and logs the outcome of each.
 
-    Does nothing unless ``SILENT_CHECKS=on``. Raises ``SilentCheckError`` when a
-    check cannot run, ``sql_dir`` is missing or an ``error`` check is not passed.
+    Does nothing unless ``SILENT_CHECKS=on``. Runs every check, also after one that cannot run, and
+    raises ``SilentCheckError`` at the end when a check could not run or an ``error`` check is not
+    passed. Also raises when ``sql_dir`` is missing.
 
     Args:
         db: Connected InfDB client exposing ``execute_query``.
@@ -186,13 +196,10 @@ def run_checks(
     report_path = os.path.join(os.path.dirname(os.path.normpath(sql_dir)), "reports", f"{tool}_{ags}.xml")
 
     results: List[CheckResult] = []
-    broken: Optional[Tuple[Check, str]] = None
+    broken: List[Tuple[Check, str]] = []
     try:
         for check in checks:
-            _run_and_log(db, check, format_params, log, results)
-    except SilentCheckError as exc:
-        broken = (checks[len(results)], str(exc.__cause__))
-        raise
+            _run_and_log(db, check, format_params, log, results, broken)
     finally:
         # Only GitLab reads the report; a local run has the log.
         if os.environ.get("CI") == "true":
@@ -203,14 +210,19 @@ def run_checks(
 
     failed = [r for r in results if not r.passed]
     log.info(
-        "%s Finished for AGS %s: %d passed, %d flagged",
+        "%s Finished for AGS %s: %d passed, %d flagged, %d could not run",
         _LOG_PREFIX,
         ags,
         len(results) - len(failed),
         len(failed),
+        len(broken),
     )
 
+    # All checks have run and are reported by now; only here does the tool fail.
+    problems = [f"check {check.name} could not run for AGS {ags}: {message}" for check, message in broken]
     failed_errors = [r.check.name for r in failed if r.check.is_error]
     if failed_errors:
-        raise SilentCheckError(f"error check(s) failed for AGS {ags}: {', '.join(failed_errors)}")
+        problems.append(f"error check(s) failed for AGS {ags}: {', '.join(failed_errors)}")
+    if problems:
+        raise SilentCheckError("; ".join(problems))
     return results

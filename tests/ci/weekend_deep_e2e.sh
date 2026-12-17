@@ -2,7 +2,7 @@
 # Weekend Deep Soak / Release-Qualification E2E Suite (2-6h budget on self-hosted runner).
 #
 # Modular 5-phase suite exercising cross-service integration, security boundaries,
-# upgrade/restore workflows, and physical plausibility bands:
+# upgrade/restore workflows, and multi-AGS runs with the data-quality checks on:
 #   Phase 1: Fresh PG18 + SERVICES_POSTGRES_ROLES_ENABLED=true + INFDB_IMPORT_ON_START=true
 #            + restricted tool_user execution of linear profile + TCP ACL checks (SQLSTATE 42501)
 #   Phase 2: 2-instance FDW (read_only=true as fdw_user) + prepare_ags_stage.py +
@@ -12,7 +12,7 @@
 #   Phase 4: Real PostgreSQL 17 -> PostgreSQL 18 selective TOC backup/restore drill
 #            following docs/mkdocs/docs/usage/services/infdb-db.md
 #   Phase 5: Multi-AGS scale run (WEEKEND_PRIMARY_AGS + optional WEEKEND_EXTRA_AGS)
-#            + golden-reference physical plausibility bands & evidence report
+#            with the data-quality checks switched on & evidence report
 #
 # Serialized with readme-install-e2e and readme-demo-e2e via `resource_group: infdb-docker-e2e`.
 # Usage:
@@ -53,7 +53,7 @@ if [ "${1:-}" = "--list-phases" ]; then
 2: Two-instance FDW (read_only=true as fdw_user) + stage preparation + promotion + --use-active-stage
 3: Synthetic building import (--synthetic-only) + synthetic construction-year rerun + changelog monotonicity
 4: Real PostgreSQL 17 -> PostgreSQL 18 selective TOC pg_dump/pg_restore drill (infdb-db.md)
-5: Multi-AGS scale run (WEEKEND_PRIMARY_AGS + optional WEEKEND_EXTRA_AGS) + golden-reference plausibility bands
+5: Multi-AGS scale run (WEEKEND_PRIMARY_AGS + optional WEEKEND_EXTRA_AGS) with the data-quality checks on
 EOF
     exit 0
 fi
@@ -207,6 +207,12 @@ run_tools_linear() {  # instance_name ags log_name [extra args...]
     run_tools_cmd "$name" "$ags" "$log_name" -p linear -a "$ags" -n 1 "$@"
 }
 
+run_tools_linear_keep_going() {  # same arguments as run_tools_linear; returns 1 instead of stopping the suite
+    # run_tools_cmd ends with `fail` (exit); in a subshell that only ends the subshell.
+    # The failure stays in the log and the caller reports it at the end, so the other AGS still run.
+    ( run_tools_linear "$@" )
+}
+
 EVIDENCE_FILE="${WORK}/evidence.jsonl"
 CHECKS_FILE="${WORK}/checks.jsonl"
 COMPLETED_PHASES=()
@@ -240,7 +246,7 @@ PY
 write_final_report() {  # status
     local overall_status=$1
     [ -d "$WORK" ] || return 0
-    "$PYTHON_BIN" - "$REPORT_PATH" "$RUN_ID" "$overall_status" "$SELECTED_PHASES" "$EVIDENCE_FILE" "$CHECKS_FILE" "${WORK}/weekend_plausibility_report.json" "${CI_COMMIT_SHA:-local}" "${DB_IMAGE_ID:-}" "${IMPORT_IMAGE_ID:-}" "$VOLUME" "$IMPORT_VOLUME_DISPOSABLE" "$PGOSM_VOLUME" "${CI_PIPELINE_SOURCE:-local}" <<'PY'
+    "$PYTHON_BIN" - "$REPORT_PATH" "$RUN_ID" "$overall_status" "$SELECTED_PHASES" "$EVIDENCE_FILE" "$CHECKS_FILE" "${CI_COMMIT_SHA:-local}" "${DB_IMAGE_ID:-}" "${IMPORT_IMAGE_ID:-}" "$VOLUME" "$IMPORT_VOLUME_DISPOSABLE" "$PGOSM_VOLUME" "${CI_PIPELINE_SOURCE:-local}" <<'PY'
 import json, sys
 from pathlib import Path
 
@@ -251,7 +257,6 @@ from pathlib import Path
     selected_raw,
     evidence_path,
     checks_path,
-    plaus_path,
     commit_sha,
     db_image_id,
     import_image_id,
@@ -259,7 +264,7 @@ from pathlib import Path
     import_volume_disposable,
     pgosm_volume,
     pipeline_source,
-) = sys.argv[1:15]
+) = sys.argv[1:14]
 selected = [int(x) for x in selected_raw.split() if x.strip()]
 phases = []
 ev = Path(evidence_path)
@@ -274,10 +279,6 @@ if ch.exists():
         if line.strip():
             checks.append(json.loads(line))
 completed = [p["phase"] for p in phases if p.get("status") == "pass"]
-plausibility = None
-pl = Path(plaus_path)
-if pl.exists():
-    plausibility = json.loads(pl.read_text(encoding="utf-8"))
 report = {
     "run_id": run_id,
     "commit_sha": commit_sha,
@@ -292,7 +293,6 @@ report = {
     "completed_phases": completed,
     "checks": checks,
     "phases": phases,
-    "plausibility": plausibility,
 }
 Path(report_path).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 PY
@@ -336,6 +336,22 @@ EOF
     echo "  psql-shim: installed Docker fallback (${pg_image}) at ${WORK}/bin/psql"
 }
 
+# Exit code for "everything passed, but a warn-level data-quality check flagged rows".
+# .gitlab-ci.yml lists it under allow_failure:exit_codes, so GitLab shows the job orange instead of green.
+WARN_EXIT_CODE=42
+
+count_warn_findings() {
+    # Count warn-level data-quality checks that flagged rows in the given JUnit reports.
+    "$PYTHON_BIN" -I - "$@" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+flagged = re.compile(r'<testcase [^>]*name="\[warn\][^"]*">\s*<failure')
+print(sum(len(flagged.findall(Path(p).read_text(encoding="utf-8"))) for p in sys.argv[1:]))
+PY
+}
+
 cleanup() {
     set +e
     echo "=== Cleaning up Weekend Deep E2E resources (RUN_ID=${RUN_ID}) ==="
@@ -369,9 +385,11 @@ cleanup() {
 
     # Keep the data-quality reports for CI; the instance copies they are written to are removed below.
     local reports=("$WORK"/*/tools/*/checks/reports/*.xml)
+    local warn_findings=0
     if [ -e "${reports[0]}" ]; then
         mkdir -p "$REPO/silent-checks-reports"
         cp "${reports[@]}" "$REPO/silent-checks-reports/"
+        warn_findings=$(count_warn_findings "${reports[@]}" 2>/dev/null || echo 0)
     fi
 
     remove_instances central consumer restore
@@ -395,6 +413,11 @@ cleanup() {
     if [ "$cleanup_failed" -ne 0 ] && [ "${SUITE_PASSED}" -eq 1 ]; then
         exit 1
     fi
+    # Only a clean run can end orange: a real failure keeps its own exit code.
+    if [ "${SUITE_PASSED}" -eq 1 ] && [ "${warn_findings}" -gt 0 ]; then
+        echo "WARN: ${warn_findings} warn-level data-quality check(s) flagged rows; exiting ${WARN_EXIT_CODE} (job shows a warning)"
+        exit "${WARN_EXIT_CODE}"
+    fi
     return "$cleanup_failed"
 }
 
@@ -406,7 +429,7 @@ if [ "${1:-}" = "--cleanup-only" ]; then
     exit $?
 fi
 
-SELECTED_PHASES=$("$PYTHON_BIN" "$REPO/tests/ci/check_weekend_plausibility.py" --parse-phases "$PHASES_RAW")
+SELECTED_PHASES=$("$PYTHON_BIN" "$REPO/tests/ci/weekend_phases.py" --parse-phases "$PHASES_RAW")
 
 # Validate AGS identifiers strictly to prevent SQL injection or misconfigured lists.
 [[ "$PRIMARY_AGS" =~ ^[0-9]{8}$ ]] || fail "WEEKEND_PRIMARY_AGS must be an 8-digit AGS, got '${PRIMARY_AGS}'"
@@ -974,14 +997,19 @@ if phase_enabled 5; then
     export SILENT_CHECKS=on
 
     # Always run the primary AGS here, also when Phase 1 did: its run had the checks off.
+    # An AGS that fails (a failed error check, a broken tool) must not stop the other AGS:
+    # remember it, run the other AGS too and fail once at the end.
+    PHASE5_PROBLEMS=()
+
     echo "  phase5: running linear profile for primary AGS=${PRIMARY_AGS} with the data-quality checks on..."
     build_linear_images central "$PRIMARY_AGS"
-    INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
-    INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
-        run_tools_linear central "$PRIMARY_AGS" "phase5_primary_ags_linear.log"
+    if ! INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
+        INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
+        run_tools_linear_keep_going central "$PRIMARY_AGS" "phase5_primary_ags_linear.log"; then
+        PHASE5_PROBLEMS+=("tools failed for AGS ${PRIMARY_AGS}")
+    fi
     PRIMARY_LINEAR_DONE=1
 
-    AGS_ARGS=("--ags" "$PRIMARY_AGS")
     if [ -n "$EXTRA_AGS" ] && [ "$EXTRA_AGS" != "$PRIMARY_AGS" ]; then
         echo "  phase5: importing & running extra public Bavaria AGS=${EXTRA_AGS}..."
         "$PYTHON_BIN" "$REPO/tests/ci/configure_ci_import.py" \
@@ -996,24 +1024,18 @@ if phase_enabled 5; then
         instance central bash infdb.sh import
         wait_healthy central
         build_linear_images central "$EXTRA_AGS"
-        INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
-        INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
-            run_tools_linear central "$EXTRA_AGS" "phase5_extra_ags_linear.log"
-        AGS_ARGS+=("--ags" "$EXTRA_AGS")
+        if ! INFDB_BENCHMARK_DB_USER="$TOOL_USER" \
+            INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS" \
+            run_tools_linear_keep_going central "$EXTRA_AGS" "phase5_extra_ags_linear.log"; then
+            PHASE5_PROBLEMS+=("tools failed for AGS ${EXTRA_AGS}")
+        fi
     fi
 
-    CENTRAL_PORT=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_EXPOSED_PORT)
-    CENTRAL_DB=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_DB)
-    CENTRAL_USER=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_USER)
-    CENTRAL_PASS=$(env_get "$WORK/central/.env" SERVICES_POSTGRES_PASSWORD)
+    if [ "${#PHASE5_PROBLEMS[@]}" -gt 0 ]; then
+        fail "Phase 5 finished with problems: $(IFS='; '; echo "${PHASE5_PROBLEMS[*]}")"
+    fi
 
-    PGPASSWORD="$CENTRAL_PASS" \
-    INFDB_WEEKEND_DSN="host=127.0.0.1 port=${CENTRAL_PORT} dbname=${CENTRAL_DB} user=${CENTRAL_USER}" \
-        "$PYTHON_BIN" "$REPO/tests/ci/check_weekend_plausibility.py" \
-        "${AGS_ARGS[@]}" \
-        --report-json "${WORK}/weekend_plausibility_report.json"
-
-    record_check "p5.plausibility_and_coverage" 5
+    record_check "p5.linear_tools_with_data_quality_checks" 5
     t5_dur=$(( $(date +%s) - t5_start ))
     record_phase_evidence 5 "$t5_dur" \
         "{\"primary_ags\": \"${PRIMARY_AGS}\", \"extra_ags\": \"${EXTRA_AGS}\"}"
@@ -1035,7 +1057,7 @@ REQUIRED_CHECKS_BY_PHASE = {
     2: {"p2.fdw_readonly_55000", "p2.unvalidated_promote_rejected", "p2.active_stage_promoted", "p2.consumer_lhd_output"},
     3: {"p3.synthetic_prob_readable", "p3.changelog_immutable_hash", "p3.synthetic_assignments_positive"},
     4: {"p4.pg17_to_pg18_majors", "p4.validated_fks_and_23503", "p4.roles_rerun_acl", "p4.exact_sequence_26"},
-    5: {"p5.plausibility_and_coverage"},
+    5: {"p5.linear_tools_with_data_quality_checks"},
 }
 
 report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))

@@ -148,6 +148,28 @@ def test_report_is_written_when_a_check_cannot_run(sql_dir: str, monkeypatch: py
     assert outcomes(report) == {"[warn] a_warn": [], "[error] b_error": ["error"]}
 
 
+def test_the_remaining_checks_still_run_after_a_check_cannot_run(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    monkeypatch.setenv("CI", "true")
+    db = FakeDb({"b_error": 1}, broken="a_warn")
+    with pytest.raises(SilentCheckError) as raised:
+        run_checks(db, PARAMS, LOG, sql_dir)
+    assert len(db.queries) == 2  # a_warn is broken, b_error ran anyway
+    assert "a_warn could not run" in str(raised.value)
+    assert "error check(s) failed for AGS 09780139: b_error" in str(raised.value)
+    assert outcomes(read_report(sql_dir)) == {"[warn] a_warn": ["error"], "[error] b_error": ["failure"]}
+
+
+def test_every_check_that_cannot_run_is_reported(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SILENT_CHECKS", "on")
+    monkeypatch.setenv("CI", "true")
+    with pytest.raises(SilentCheckError):
+        run_checks(FakeDb({}, broken="WHERE"), PARAMS, LOG, sql_dir)
+    report = read_report(sql_dir)
+    assert (report.attrib["tests"], report.attrib["errors"]) == ("2", "2")
+    assert outcomes(report) == {"[warn] a_warn": ["error"], "[error] b_error": ["error"]}
+
+
 def test_no_report_when_off(sql_dir: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SILENT_CHECKS", "off")
     monkeypatch.setenv("CI", "true")
