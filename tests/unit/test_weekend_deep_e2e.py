@@ -114,14 +114,29 @@ def test_evaluate_ags_metrics_accepts_plausible_and_catches_violations() -> None
     loss_errors = mod.evaluate_ags_metrics(partial_loss)
     assert any("demand coverage ratio" in err for err in loss_errors)
 
+    # ro-heat only models buildings with building_type IS NOT NULL (auxiliary/untyped buildings are skipped).
+    with_untyped = dataclasses.replace(good, building_count=13970, typed_building_count=7357, demand_row_count=7357)
+    assert mod.evaluate_ags_metrics(with_untyped) == []
+
+    typed_loss = dataclasses.replace(with_untyped, demand_row_count=100)
+    assert any("demand coverage ratio" in err for err in mod.evaluate_ags_metrics(typed_loss))
+
+    zero_typed = dataclasses.replace(with_untyped, typed_building_count=0, demand_row_count=0)
+    assert any("typed buildings" in err for err in mod.evaluate_ags_metrics(zero_typed))
+
+    # Anti-false-green: severe upstream loss of building_type classification must fail
+    # even if 100% of remaining typed buildings have demand.
+    collapsed_typing = dataclasses.replace(with_untyped, typed_building_count=10, demand_row_count=10)
+    assert any("typed building ratio" in err for err in mod.evaluate_ags_metrics(collapsed_typing))
+
 
 def test_query_ags_metrics_uses_real_ro_heat_schema_and_floor_number() -> None:
     mod = _load_validator()
     executed_sql: list[str] = []
     responses = [
-        (100, 0),
+        (100, 0, 60),
         (0,),
-        (100, 0, 140.0),
+        (60, 0, 140.0),
         (50, 0, 500_000.0, 650.0),
     ]
 
@@ -145,9 +160,13 @@ def test_query_ags_metrics_uses_real_ro_heat_schema_and_floor_number() -> None:
 
     metrics = mod.query_ags_metrics(FakeConn(), "09185149")
     assert metrics.building_count == 100
+    assert metrics.typed_building_count == 60
+    assert metrics.demand_row_count == 60
     assert metrics.median_specific_heat_kwh_m2_a == 140.0
 
     combined_sql = "\n".join(executed_sql)
+    assert "building_type IS NOT NULL" in combined_sql
+    assert "count(DISTINCT d.building_objectid)" in combined_sql
     assert "building_objectid" in combined_sql
     assert "b.objectid = s.building_objectid" in combined_sql
     assert "s.floor_area * s.floor_number" in combined_sql

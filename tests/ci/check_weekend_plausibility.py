@@ -21,6 +21,7 @@ class PlausibilityBounds:
 
     min_buildings: int = 1
     min_street_segments: int = 1
+    min_typed_building_ratio: float = 0.25
     min_demand_coverage_ratio: float = 0.9
     min_specific_heat_kwh_m2_a: float = 20.0
     max_specific_heat_kwh_m2_a: float = 500.0
@@ -46,6 +47,7 @@ class AgsMetrics:
     invalid_lhd_rows: int
     total_heat_demand_kwh_a: float
     median_lhd_kwh_m_a: float
+    typed_building_count: int | None = None
 
 
 def parse_phases(raw: str) -> list[int]:
@@ -84,17 +86,33 @@ def evaluate_ags_metrics(
 
     if metrics.building_count < bounds.min_buildings:
         errors.append(f"{prefix}: expected >= {bounds.min_buildings} buildings, got {metrics.building_count}")
+    if metrics.typed_building_count is not None and metrics.typed_building_count < bounds.min_buildings:
+        errors.append(
+            f"{prefix}: expected >= {bounds.min_buildings} typed buildings (building_type IS NOT NULL), "
+            f"got {metrics.typed_building_count}"
+        )
+    if metrics.typed_building_count is not None and metrics.building_count > 0:
+        typed_ratio = metrics.typed_building_count / metrics.building_count
+        if typed_ratio < bounds.min_typed_building_ratio:
+            errors.append(
+                f"{prefix}: typed building ratio {typed_ratio:.3f} "
+                f"({metrics.typed_building_count}/{metrics.building_count}) "
+                f"below minimum {bounds.min_typed_building_ratio:.2f}"
+            )
     if metrics.invalid_building_geoms != 0:
         errors.append(f"{prefix}: found {metrics.invalid_building_geoms} invalid building geometries")
     if metrics.nonpositive_floor_area_rows != 0:
         errors.append(f"{prefix}: found {metrics.nonpositive_floor_area_rows} buildings with non-positive floor area")
     if metrics.demand_row_count < bounds.min_buildings:
         errors.append(f"{prefix}: expected >= {bounds.min_buildings} demand rows, got {metrics.demand_row_count}")
-    if metrics.building_count > 0:
-        coverage = metrics.demand_row_count / metrics.building_count
+    eligible_buildings = (
+        metrics.building_count if metrics.typed_building_count is None else metrics.typed_building_count
+    )
+    if eligible_buildings > 0:
+        coverage = metrics.demand_row_count / eligible_buildings
         if coverage < bounds.min_demand_coverage_ratio:
             errors.append(
-                f"{prefix}: demand coverage ratio {coverage:.3f} ({metrics.demand_row_count}/{metrics.building_count}) "
+                f"{prefix}: demand coverage ratio {coverage:.3f} ({metrics.demand_row_count}/{eligible_buildings}) "
                 f"below minimum {bounds.min_demand_coverage_ratio:.2f}"
             )
     if metrics.invalid_demand_rows != 0:
@@ -136,14 +154,15 @@ def query_ags_metrics(conn: Any, ags: str) -> AgsMetrics:
         cur.execute(
             """
             SELECT
-                count(*)::bigint,
-                count(*) FILTER (WHERE geom IS NULL OR NOT ST_IsValid(geom))::bigint
+                count(DISTINCT d.building_objectid)::bigint,
+                count(*) FILTER (WHERE geom IS NULL OR NOT ST_IsValid(geom))::bigint,
+                count(*) FILTER (WHERE building_type IS NOT NULL)::bigint
             FROM basedata.buildings
             WHERE gemeindeschluessel = %s;
             """,
             (ags,),
         )
-        building_count, invalid_geoms = cur.fetchone()
+        building_count, invalid_geoms, typed_building_count = cur.fetchone()
 
         cur.execute(
             """
@@ -168,7 +187,7 @@ def query_ags_metrics(conn: Any, ags: str) -> AgsMetrics:
         cur.execute(
             """
             SELECT
-                count(*)::bigint,
+                count(DISTINCT d.building_objectid)::bigint,
                 count(*) FILTER (
                     WHERE d."heating:demand[kWh]" IS NULL
                        OR d."heating:demand[kWh]" < 0
@@ -195,7 +214,8 @@ def query_ags_metrics(conn: Any, ags: str) -> AgsMetrics:
               ON s.building_objectid = d.building_objectid
             JOIN basedata.buildings b
               ON b.objectid = s.building_objectid
-            WHERE b.gemeindeschluessel = %s;
+            WHERE b.gemeindeschluessel = %s
+              AND b.building_type IS NOT NULL;
             """,
             (ags,),
         )
@@ -204,7 +224,7 @@ def query_ags_metrics(conn: Any, ags: str) -> AgsMetrics:
         cur.execute(
             """
             SELECT
-                count(*)::bigint,
+                count(DISTINCT d.building_objectid)::bigint,
                 count(*) FILTER (
                     WHERE total_heat_demand IS NULL
                        OR total_heat_demand < 0
@@ -244,6 +264,7 @@ def query_ags_metrics(conn: Any, ags: str) -> AgsMetrics:
         invalid_lhd_rows=int(invalid_lhd),
         total_heat_demand_kwh_a=float(total_heat),
         median_lhd_kwh_m_a=float(median_lhd),
+        typed_building_count=int(typed_building_count),
     )
 
 
@@ -287,6 +308,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 status = "PASS" if not errors else "FAIL"
                 print(
                     f"  [{status}] AGS {metrics.ags}: buildings={metrics.building_count}, "
+                    f"typed_buildings={metrics.typed_building_count}, "
+                    f"demand_rows={metrics.demand_row_count}, "
                     f"median_spec_heat={metrics.median_specific_heat_kwh_m2_a:.1f} kWh/(m2*a), "
                     f"lhd_segments={metrics.lhd_segment_count}, "
                     f"median_lhd={metrics.median_lhd_kwh_m_a:.1f} kWh/(m*a), "
