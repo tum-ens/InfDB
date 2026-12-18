@@ -7,6 +7,7 @@ Handles InfDB initialization, database connection, logging, and demo execution.
 import os
 
 from pyinfdb import InfDB, provider_resolver
+from pyinfdb.checks import run_checks
 
 
 def _select_basemap_schema(db, input_schemas, default_schema: str, scope=None) -> str:
@@ -177,6 +178,10 @@ def main():
             db.execute_sql_files(SQL_DIR, format_params=format_params)
             # refresh coverage metadata (skipped cleanly for restricted roles)
             provider_resolver.try_refresh_coverage_metadata(db, input_schemas, log)
+
+            # Run read-only data-quality checks for this AGS and log the outcome.
+            # Read-only; runs only with SILENT_CHECKS=on and then fails the run on an error check.
+            run_checks(db, format_params, log)
 
         # ===========================================================
         # Demonstrate database querying - remove or comment out if not needed

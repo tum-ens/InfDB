@@ -3,6 +3,7 @@ import time
 from typing import Any, Dict
 
 from pyinfdb import InfDB
+from pyinfdb.checks import run_checks
 from src.construction_year import prepare_predictions, resolve_settings
 
 
@@ -114,6 +115,10 @@ def main() -> None:
         from pyinfdb import provider_resolver
 
         provider_resolver.try_refresh_coverage_metadata(db, input_schemas, log)
+
+        # Run read-only data-quality checks for this AGS and log the outcome.
+        # Read-only; runs only with SILENT_CHECKS=on and then fails the run on an error check.
+        run_checks(db, format_params, log)
 
     log.info("Successfully finished %s tool", infdb.get_toolname())
     infdb.stop_logger()

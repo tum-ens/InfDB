@@ -4,10 +4,10 @@ import shlex
 import subprocess
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET  # nosec B405
 from pathlib import Path
 
 import yaml
+from defusedxml import ElementTree as ET
 
 SUNPOT_DIR = Path(__file__).resolve().parents[2] / "tools" / "sunpot"
 
@@ -24,7 +24,7 @@ class SunpotComposeTest(unittest.TestCase):
     def test_mounted_configuration_is_a_parseable_file(self):
         config_path = SUNPOT_DIR / self.config_mount()["source"]
         self.assertTrue(config_path.is_file(), f"Missing configuration file: {config_path}")
-        root = ET.parse(config_path).getroot()  # nosec B314
+        root = ET.parse(config_path).getroot()
         self.assertEqual(root.tag, "{http://sunpot.de/}SunPotConfig")
 
     def test_missing_source_is_not_created_as_a_directory(self):

@@ -7,6 +7,7 @@ Handles InfDB initialization, database connection, logging, and demo execution.
 import os
 
 from pyinfdb import InfDB
+from pyinfdb.checks import run_checks
 
 
 def main():
@@ -89,7 +90,11 @@ def main():
             "process_id": os.getpid(),
         }
         SQL_DIR = os.path.join("sql")  # add subfolders here if needed ("sql/subfolder")
-        infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)
+        db = infdb.connect()
+        db.execute_sql_files(SQL_DIR, format_params=format_params)
+
+        # Read-only data-quality checks, only when SILENT_CHECKS=on
+        run_checks(db, format_params, log)
         infdb.stop_logger()
 
     except Exception as e:

@@ -524,6 +524,7 @@ lint = [
     { name = "pandas-stubs" },
     { name = "psycopg", extra = ["binary"] },
     { name = "ruff" },
+    { name = "types-defusedxml" },
     { name = "types-psycopg2" },
     { name = "types-pyyaml" },
     { name = "types-shapely" },
@@ -539,6 +540,7 @@ security-lint = [
 ]
 test = [
     { name = "bandit" },
+    { name = "defusedxml" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "mike" },
@@ -555,6 +557,7 @@ test = [
     { name = "pytest-cov" },
     { name = "requests" },
     { name = "ruff" },
+    { name = "types-defusedxml" },
     { name = "types-psycopg2" },
     { name = "types-pyyaml" },
     { name = "types-shapely" },
@@ -585,6 +588,7 @@ lint = [
     { name = "pandas-stubs", specifier = ">=2.3.3" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2,<4" },
     { name = "ruff", specifier = ">=0.14.9" },
+    { name = "types-defusedxml", specifier = ">=0.7" },
     { name = "types-psycopg2", specifier = ">=2.9.21" },
     { name = "types-pyyaml", specifier = ">=6.0.12" },
     { name = "types-shapely", specifier = ">=2.1.0" },
@@ -598,6 +602,7 @@ security-lint = [
 ]
 test = [
     { name = "bandit", specifier = ">=1.9.2" },
+    { name = "defusedxml", specifier = ">=0.7" },
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "httpx", specifier = ">=0.27" },
     { name = "mike" },
@@ -615,6 +620,7 @@ test = [
     { name = "pytest-cov", specifier = ">=6.0" },
     { name = "requests", specifier = ">=2.32,<3" },
     { name = "ruff", specifier = ">=0.14.9" },
+    { name = "types-defusedxml", specifier = ">=0.7" },
     { name = "types-psycopg2", specifier = ">=2.9.21" },
     { name = "types-pyyaml", specifier = ">=6.0.12" },
     { name = "types-shapely", specifier = ">=2.1.0" },
@@ -1698,6 +1704,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/19/75/241269d1da26b624c0d5e110e8149093c759b7a286138f4efd61a60e75fe/tomli_w-1.2.0.tar.gz", hash = "sha256:2dd14fac5a47c27be9cd4c976af5a12d87fb1f0b4512f81d69cce3b35ae25021", size = 7184, upload-time = "2025-01-15T12:07:24.262Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c7/18/c86eb8e0202e32dd3df50d43d7ff9854f8e0603945ff398974c1d91ac1ef/tomli_w-1.2.0-py3-none-any.whl", hash = "sha256:188306098d013b691fcadc011abd66727d3c414c571bb01b1a174ba8c983cf90", size = 6675, upload-time = "2025-01-15T12:07:22.074Z" },
+]
+
+[[package]]
+name = "types-defusedxml"
+version = "0.7.0.20260504"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/da/d2/4553c8fa9cdebfe1e84b950cf790a4d2376a97fa016e43f7c65323fa6c7d/types_defusedxml-0.7.0.20260504.tar.gz", hash = "sha256:2ab2828a3f97111ba1c16cee273ad4124a831fc9198c41bf8368ff6ea48ad300", size = 10729, upload-time = "2026-05-04T05:22:50.192Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bf/2d/8a4b5ba1d732b8bc691f0efbb1c6f77cb5f6f473b2afe181d83d910773c5/types_defusedxml-0.7.0.20260504-py3-none-any.whl", hash = "sha256:a959e3a0a43b93e464bd625d91ec9193a2703ddc10443bdd627792485fae0b10", size = 13467, upload-time = "2026-05-04T05:22:49.319Z" },
 ]
 
 [[package]]

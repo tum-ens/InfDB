@@ -92,17 +92,24 @@ nav:
       - tools/dev-container/index.md
       - Structure: tools/dev-container/structure.md
       - Workflow: tools/dev-container/workflow.md
+      - Data-Quality Checks: tools/dev-container/checks.md
       - Data Pipeline: tools/dev-container/data-pipeline.md
     - infdb-basedata-ways:
       - tools/infdb-basedata-ways/index.md
       - Usage: tools/infdb-basedata-ways/usage.md
       - Architecture: tools/infdb-basedata-ways/architecture.md
       - Data Pipeline: tools/infdb-basedata-ways/data-pipeline.md
+      - Data Quality Checks: tools/infdb-basedata-ways/data-quality-checks.md
     - infdb-basedata-buildings:
       - tools/infdb-basedata-buildings/index.md
       - Usage: tools/infdb-basedata-buildings/usage.md
       - Architecture: tools/infdb-basedata-buildings/architecture.md
       - Data Pipeline: tools/infdb-basedata-buildings/data-pipeline.md
+      - Data Quality Checks: tools/infdb-basedata-buildings/data-quality-checks.md
+    - ro-heat:
+      - Data Quality Checks: tools/ro-heat/data-quality-checks.md
+    - linear-heat-density:
+      - Data Quality Checks: tools/linear-heat-density/data-quality-checks.md
     - Synthetic Building Import: tools/synthetic-building-import.md
     - pylovo-generation: tools/pylovo-generation.md
   - Linear Heat Density:

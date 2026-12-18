@@ -29,3 +29,7 @@ Whenever modifying `services/infdb-db/`, SQL schemas, extensions, or roles, veri
 - Never rename or drop columns in `basedata.*`, `ro_heat.*`, `linear_heat_density.*`, `opendata.*`, or `public.changelog` without updating all downstream SQLs and `tests/unit/test_schema_contracts.py`.
 - Keep `services/infdb-import/src/infdb_fdw_setup.py` (`DEFAULT_REQUIRED_TABLES`) synchronized with `scripts/prepare_ags_stage.py`.
 - Never commit secrets, tokens, local absolute paths, or internal hostnames/IPs. Use RFC 5737 (`192.0.2.0/24`) for example IPs in docs and tests.
+
+## 5. Data-Quality Checks
+- When you fix a bug in or add a feature to a tool in the `tools/` folder, add a data-quality check to `tools/<tool>/checks/sql/`.
+- Follow `docs/mkdocs/docs/tools/dev-container/checks.md` when you write a check.

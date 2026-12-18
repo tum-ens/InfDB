@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import dataclasses
 import importlib.util
-import math
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -18,15 +17,15 @@ import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-VALIDATOR_PATH = REPO_ROOT / "tests" / "ci" / "check_weekend_plausibility.py"
+PHASES_PATH = REPO_ROOT / "tests" / "ci" / "weekend_phases.py"
 SCRIPT_PATH = REPO_ROOT / "tests" / "ci" / "weekend_deep_e2e.sh"
 TOOLS_SH_PATH = REPO_ROOT / "tools" / "tools.sh"
 
 _NON_JOB_KEYS = {"workflow", "variables", "default", "cache", "stages", "include", "image", "services"}
 
 
-def _load_validator():
-    spec = importlib.util.spec_from_file_location("check_weekend_plausibility", VALIDATOR_PATH)
+def _load_phases():
+    spec = importlib.util.spec_from_file_location("weekend_phases", PHASES_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -65,7 +64,7 @@ def _evaluate_job_when(rules: list[dict[str, Any]] | None, env: dict[str, str]) 
 
 
 def test_parse_phases_handles_all_subsets_and_rejects_invalid() -> None:
-    mod = _load_validator()
+    mod = _load_phases()
     assert mod.parse_phases("all") == [1, 2, 3, 4, 5]
     assert mod.parse_phases("") == [1, 2, 3, 4, 5]
     assert mod.parse_phases("4, 1, 4, 2") == [1, 2, 4]
@@ -76,117 +75,17 @@ def test_parse_phases_handles_all_subsets_and_rejects_invalid() -> None:
         mod.parse_phases("one")
 
 
-def test_evaluate_ags_metrics_accepts_plausible_and_catches_violations() -> None:
-    mod = _load_validator()
-    good = mod.AgsMetrics(
-        ags="09185149",
-        building_count=4200,
-        invalid_building_geoms=0,
-        nonpositive_floor_area_rows=0,
-        demand_row_count=4200,
-        invalid_demand_rows=0,
-        median_specific_heat_kwh_m2_a=135.5,
-        lhd_segment_count=650,
-        invalid_lhd_rows=0,
-        total_heat_demand_kwh_a=120_000_000.0,
-        median_lhd_kwh_m_a=820.0,
+def test_parse_phases_command_line_is_what_the_weekend_script_calls() -> None:
+    ok = subprocess.run(
+        [sys.executable, str(PHASES_PATH), "--parse-phases", "4, 1, 4"], capture_output=True, text=True, check=True
     )
-    assert mod.evaluate_ags_metrics(good) == []
-
-    bad = mod.AgsMetrics(
-        ags="09185149",
-        building_count=0,
-        invalid_building_geoms=3,
-        nonpositive_floor_area_rows=2,
-        demand_row_count=0,
-        invalid_demand_rows=1,
-        median_specific_heat_kwh_m2_a=math.nan,
-        lhd_segment_count=0,
-        invalid_lhd_rows=4,
-        total_heat_demand_kwh_a=-5.0,
-        median_lhd_kwh_m_a=0.1,
+    assert ok.stdout.strip() == "1 4"
+    bad = subprocess.run(
+        [sys.executable, str(PHASES_PATH), "--parse-phases", "1,6"], capture_output=True, text=True, check=False
     )
-    errors = mod.evaluate_ags_metrics(bad)
-    assert len(errors) == 10
-
-    # Anti-false-green: severe downstream output loss (100/4200 buildings) must fail even with plausible medians.
-    partial_loss = dataclasses.replace(good, demand_row_count=100)
-    loss_errors = mod.evaluate_ags_metrics(partial_loss)
-    assert any("demand coverage ratio" in err for err in loss_errors)
-
-    # ro-heat only models buildings with building_type IS NOT NULL (auxiliary/untyped buildings are skipped).
-    with_untyped = dataclasses.replace(good, building_count=13970, typed_building_count=7357, demand_row_count=7357)
-    assert mod.evaluate_ags_metrics(with_untyped) == []
-
-    typed_loss = dataclasses.replace(with_untyped, demand_row_count=100)
-    assert any("demand coverage ratio" in err for err in mod.evaluate_ags_metrics(typed_loss))
-
-    zero_typed = dataclasses.replace(with_untyped, typed_building_count=0, demand_row_count=0)
-    assert any("typed buildings" in err for err in mod.evaluate_ags_metrics(zero_typed))
-
-    # Anti-false-green: severe upstream loss of building_type classification must fail
-    # even if 100% of remaining typed buildings have demand.
-    collapsed_typing = dataclasses.replace(with_untyped, typed_building_count=10, demand_row_count=10)
-    assert any("typed building ratio" in err for err in mod.evaluate_ags_metrics(collapsed_typing))
-
-
-def test_query_ags_metrics_uses_real_ro_heat_schema_and_floor_number() -> None:
-    mod = _load_validator()
-    executed_sql: list[str] = []
-    responses = [
-        (100, 0, 60),
-        (0,),
-        (60, 0, 140.0),
-        (50, 0, 500_000.0, 650.0),
-    ]
-
-    class FakeCursor:
-        def __enter__(self) -> FakeCursor:
-            return self
-
-        def __exit__(self, *args: object) -> None:
-            return None
-
-        def execute(self, sql: str, params: tuple[Any, ...]) -> None:
-            assert params == ("09185149",)
-            executed_sql.append(sql)
-
-        def fetchone(self) -> tuple[Any, ...]:
-            return responses.pop(0)
-
-    class FakeConn:
-        def cursor(self) -> FakeCursor:
-            return FakeCursor()
-
-    metrics = mod.query_ags_metrics(FakeConn(), "09185149")
-    assert metrics.building_count == 100
-    assert metrics.typed_building_count == 60
-    assert metrics.demand_row_count == 60
-    assert metrics.median_specific_heat_kwh_m2_a == 140.0
-
-    assert len(executed_sql) == 4
-    # Query 0: basedata.buildings (no table alias)
-    assert "FROM basedata.buildings" in executed_sql[0]
-    assert "count(*)::bigint" in executed_sql[0]
-    assert "building_type IS NOT NULL" in executed_sql[0]
-    assert not any(alias in executed_sql[0] for alias in ("b.", "s.", "d."))
-    # Query 1: ro_heat.buildings_refurbished_status s JOIN basedata.buildings b
-    assert "FROM ro_heat.buildings_refurbished_status s" in executed_sql[1]
-    assert "d." not in executed_sql[1]
-    # Query 2: ro_heat.annual_heating_demand d JOIN s JOIN b
-    assert "FROM ro_heat.annual_heating_demand d" in executed_sql[2]
-    assert "count(DISTINCT d.building_objectid)" in executed_sql[2]
-    # Query 3: linear_heat_density.linear_heat_density (no table alias)
-    assert "FROM linear_heat_density.linear_heat_density" in executed_sql[3]
-    assert "count(*)::bigint" in executed_sql[3]
-    assert not any(alias in executed_sql[3] for alias in ("b.", "s.", "d."))
-    combined_sql = "\n".join(executed_sql)
-    assert "building_objectid" in combined_sql
-    assert "b.objectid = s.building_objectid" in combined_sql
-    assert "s.floor_area * s.floor_number" in combined_sql
-    assert "'NaN'::double precision" in combined_sql
-    assert "s.building_id" not in combined_sql
-    assert "s.gemeindeschluessel" not in combined_sql
+    assert bad.returncode == 2
+    assert "Unknown weekend phase" in bad.stderr
+    assert "tests/ci/weekend_phases.py" in SCRIPT_PATH.read_text(encoding="utf-8")
 
 
 def test_weekend_script_syntax_phase_catalogue_and_empty_extra_ags() -> None:
@@ -281,9 +180,119 @@ def test_gitlab_ci_weekend_job_configuration() -> None:
     assert job["stage"] == "test"
     assert job["resource_group"] == "infdb-docker-e2e"
     assert job["interruptible"] is False
-    assert job["timeout"] == "6h"
+    assert job["timeout"] == "60h"
     assert any("weekend_deep_e2e.sh --cleanup-only" in line for line in job["after_script"])
     assert "weekend-e2e-report.json" in job["artifacts"]["paths"]
+
+
+def test_gitlab_ci_weekend_warning_exit_code_matches_script() -> None:
+    ci = yaml.safe_load((REPO_ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+    script = SCRIPT_PATH.read_text(encoding="utf-8")
+    match = re.search(r"^WARN_EXIT_CODE=(\d+)$", script, re.MULTILINE)
+    assert match is not None
+    assert ci["weekend-deep-e2e"]["allow_failure"] == {"exit_codes": int(match.group(1))}
+
+
+def _count_warn_findings(report_dir: Path) -> int:
+    """Run the script's count_warn_findings function on the XML reports in report_dir."""
+    script = SCRIPT_PATH.read_text(encoding="utf-8")
+    function = re.search(r"^count_warn_findings\(\) \{.*?^\}$", script, re.MULTILINE | re.DOTALL)
+    assert function is not None
+    reports = sorted(str(path) for path in report_dir.glob("*.xml"))
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'PYTHON_BIN="{sys.executable}"\n{function.group(0)}\ncount_warn_findings "$@"',
+            "bash",
+            *reports,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return int(result.stdout.strip())
+
+
+def _write_report(path: Path, outcomes: list[tuple[str, str, bool]]) -> None:
+    from pyinfdb.checks.junit import write_report
+    from pyinfdb.checks.metadata import Check
+
+    checks = [
+        (
+            Check(
+                name=name,
+                tool="demo",
+                severity=severity,
+                description="demo check",
+                threshold=Decimal(0),
+                owner="test",
+                sql="SELECT 1",
+                file_name=f"{name}.sql",
+            ),
+            "1 row",
+            passed,
+            ["id=1"],
+        )
+        for name, severity, passed in outcomes
+    ]
+    write_report(str(path), "demo.00000000", checks)
+
+
+def test_weekend_script_counts_only_flagged_warn_checks(tmp_path: Path) -> None:
+    _write_report(
+        tmp_path / "a.xml",
+        [("warn_flagged", "warn", False), ("warn_ok", "warn", True), ("error_ok", "error", True)],
+    )
+    _write_report(tmp_path / "b.xml", [("warn_flagged_too", "warn", False)])
+    assert _count_warn_findings(tmp_path) == 2
+
+
+def test_weekend_script_counts_no_warn_findings_in_clean_reports(tmp_path: Path) -> None:
+    _write_report(tmp_path / "a.xml", [("warn_ok", "warn", True), ("error_ok", "error", True)])
+    assert _count_warn_findings(tmp_path) == 0
+
+
+def test_weekend_phase_5_goes_on_after_a_failed_ags() -> None:
+    script = SCRIPT_PATH.read_text(encoding="utf-8")
+    function = re.search(r"^run_tools_linear_keep_going\(\) \{.*?^\}$", script, re.MULTILINE | re.DOTALL)
+    assert function is not None
+    # the stub ends the way run_tools_cmd does on a failure: `fail` calls `exit 1`
+    snippet = f"""set -euo pipefail
+fail() {{ echo "FAIL: $*" >&2; exit 1; }}
+run_tools_linear() {{ fail "tools failed for $2"; }}
+{function.group(0)}
+if run_tools_linear_keep_going central 09185149 log; then echo ok; else echo failed; fi
+echo still-running
+"""
+    result = subprocess.run(["bash", "-c", snippet], capture_output=True, text=True, check=True)
+    assert result.stdout.split() == ["failed", "still-running"]
+    assert "FAIL: tools failed for 09185149" in result.stderr
+
+
+def test_weekend_phase_5_runs_both_ags_through_the_keep_going_wrapper() -> None:
+    script = SCRIPT_PATH.read_text(encoding="utf-8")
+    phase_5 = script[script.index("if phase_enabled 5; then") :]
+    assert 'run_tools_linear_keep_going central "$PRIMARY_AGS"' in phase_5
+    assert 'run_tools_linear_keep_going central "$EXTRA_AGS"' in phase_5
+    assert "run_tools_linear central" not in phase_5
+
+
+def test_weekend_phase_5_runs_the_whole_state_by_default() -> None:
+    script = SCRIPT_PATH.read_text(encoding="utf-8")
+    state_line = next(line for line in script.splitlines() if line.startswith("STATE_PREFIX="))
+    for env, expected in (({}, "09"), ({"WEEKEND_STATE": ""}, ""), ({"WEEKEND_STATE": "05"}, "05")):
+        out = subprocess.run(
+            ["bash", "-c", f'{state_line}; printf "%s" "$STATE_PREFIX"'],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert out.stdout == expected
+    phase_5 = script[script.index("if phase_enabled 5; then") :]
+    assert '--scope "${STATE_PREFIX}%"' in phase_5
+    assert '-p linear -s "$STATE_PREFIX"' in phase_5
 
 
 def test_weekend_script_uses_disposable_import_volume_by_default() -> None:

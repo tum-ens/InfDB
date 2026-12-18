@@ -22,6 +22,10 @@ services:
             # a run rebuilds the venv from the shared package cache instead of downloading again
             UV_CACHE_DIR: /opt/uv-cache
             UV_LINK_MODE: copy
+            # data-quality checks run only when set to 'on' (the weekly CI run); off for normal and daily runs
+            SILENT_CHECKS: ${SILENT_CHECKS:-off}
+            # set by GitLab; the checks then also write a JUnit report
+            CI: ${CI:-false}
             INFDB_BUILDINGS_SCHEMA: ${INFDB_BUILDINGS_SCHEMA:-}
             INFDB_BUILDINGS_TO_STREETS_SCHEMA: ${INFDB_BUILDINGS_TO_STREETS_SCHEMA:-}
             INFDB_HEAT_DEMAND_SCHEMA: ${INFDB_HEAT_DEMAND_SCHEMA:-}

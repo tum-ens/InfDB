@@ -7,6 +7,7 @@ Handles InfDB initialization, database connection, logging, and demo execution.
 import os
 
 from pyinfdb import InfDB
+from pyinfdb.checks import run_checks
 
 from src import choose_a_name, demo
 
@@ -38,11 +39,19 @@ def main():
         # ===========================================================
         log.info("Running SQL scripts ...")
         format_params = {
+            "ags": ags,
             "input_schema": infdb.get_config_value([infdb.get_toolname(), "data", "input_schema"]),
             "output_schema": infdb.get_config_value([infdb.get_toolname(), "data", "output_schema"]),
         }
         SQL_DIR = os.path.join("sql")  # add subfolders here if needed ("sql/subfolder")
-        infdb.connect().execute_sql_files(SQL_DIR, format_params=format_params)
+        db = infdb.connect()
+        db.execute_sql_files(SQL_DIR, format_params=format_params)
+
+        # ===========================================================
+        # Add your data-quality checks in folder "checks/sql"
+        # Read-only; runs only with SILENT_CHECKS=on and then fails the run on an error check.
+        # ===========================================================
+        run_checks(db, format_params, log)
 
         # ===========================================================
         # Demonstrate database querying - remove or comment out if not needed

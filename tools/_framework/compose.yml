@@ -22,3 +22,7 @@ services:
             # a run rebuilds the venv from the shared package cache instead of downloading again
             - UV_CACHE_DIR=/opt/uv-cache
             - UV_LINK_MODE=copy
+            # on: run the data-quality checks and fail the run on an error check (off by default)
+            - SILENT_CHECKS=${SILENT_CHECKS:-off}
+            # set by GitLab; the checks then also write a JUnit report
+            - CI=${CI:-false}

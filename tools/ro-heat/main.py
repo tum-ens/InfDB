@@ -7,6 +7,7 @@ import pandas as pd
 from entise.core.generator import Generator  # type: ignore
 from entise.io.storage import PostgresTimescaleStorage, StorageConfig  # type: ignore
 from pyinfdb import InfDB
+from pyinfdb.checks import run_checks
 
 from src import heating_season, refurbishment, tabula_handling, timedata, ventilation_gains
 
@@ -72,6 +73,8 @@ def main():
     internal_gains = infdbhandler.get_config_value(["ro-heat", "data", "input", "internal_gains"])
     rng = np.random.default_rng(seed=random_seed)
 
+    check_params = {"ags": ags, "input_schema": input_schema, "output_schema": output_schema}
+
     try:
         # Create shared schema, tables and views (coordinated across parallel AGS workers)
         infdbclient_citydb.execute_sql_file(
@@ -99,6 +102,8 @@ def main():
 
         if len(buildings) == 0:
             infdblog.warning(f"No buildings found for AGS {ags}. Returning without result")
+            # No result is itself a data-quality problem, so the checks still run.
+            run_checks(infdbclient_citydb, check_params, infdblog)
             return
 
         infdblog.info(f"Loaded {len(buildings)} buildings from the database.")
@@ -306,6 +311,9 @@ def main():
         infdbclient_citydb.execute_sql_file(
             os.path.join("sql", "04_output_views.sql"), {"output_schema": output_schema}
         )
+
+        # Read-only data-quality checks, only when SILENT_CHECKS=on
+        run_checks(infdbclient_citydb, check_params, infdblog)
 
     except Exception as e:
         infdblog.exception("Error while running ro-heat tool")
