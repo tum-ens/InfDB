@@ -66,7 +66,7 @@ To catch README or demo breakages automatically on every new commit without slow
 
 ### Weekend Deep Soak & Release-Qualification Suite (`weekend-deep-e2e`)
 
-For longer multi-hour integration checks that exceed nightly time budgets, `.gitlab-ci.yml` defines **`weekend-deep-e2e`** (`tests/ci/weekend_deep_e2e.sh`, `timeout: 24h`, serialized via `resource_group: infdb-docker-e2e`, manual on branches/MRs or automatic when `WEEKEND_DEEP_E2E=1`):
+For longer multi-hour integration checks that exceed nightly time budgets, `.gitlab-ci.yml` defines **`weekend-deep-e2e`** (`tests/ci/weekend_deep_e2e.sh`, `timeout: 60h`, serialized via `resource_group: infdb-docker-e2e`, manual on branches/MRs or automatic when `WEEKEND_DEEP_E2E=1`):
 
 1. **Phase 1 — Restricted roles & startup import:** fresh PostgreSQL 18 instance with `SERVICES_POSTGRES_ROLES_ENABLED=true`, `INFDB_IMPORT_ON_START=true`, `SERVICES_POSTGRES_FDW_SCHEMAS=basedata`, running `tools/tools.py -p linear` as the restricted `tool_user` plus negative ACL verification for `tool_user` and `fdw_user`.
 2. **Phase 2 — Two-instance FDW & stage promotion:** `infdb-fdw-setup` (`read_only: true` as `fdw_user`) → `scripts/prepare_ags_stage.py` → `scripts/linear_stage_promotion.py promote` → `tools/tools.py -p linear --use-active-stage`.

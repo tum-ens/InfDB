@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Weekend Deep Soak / Release-Qualification E2E Suite (up to 24h with the whole-state Phase 5, on self-hosted runner).
+# Weekend Deep Soak / Release-Qualification E2E Suite (up to 60h with the whole-state Phase 5, on self-hosted runner).
 #
 # Modular 5-phase suite exercising cross-service integration, security boundaries,
 # upgrade/restore workflows, and multi-AGS runs with the data-quality checks on:

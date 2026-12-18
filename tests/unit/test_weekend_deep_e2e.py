@@ -180,7 +180,7 @@ def test_gitlab_ci_weekend_job_configuration() -> None:
     assert job["stage"] == "test"
     assert job["resource_group"] == "infdb-docker-e2e"
     assert job["interruptible"] is False
-    assert job["timeout"] == "24h"
+    assert job["timeout"] == "60h"
     assert any("weekend_deep_e2e.sh --cleanup-only" in line for line in job["after_script"])
     assert "weekend-e2e-report.json" in job["artifacts"]["paths"]
 

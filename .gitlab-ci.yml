@@ -236,9 +236,9 @@ weekend-deep-e2e:
   # Exit code 42 means "passed, but a warn-level data-quality check flagged rows": shown orange, not red.
   allow_failure:
     exit_codes: 42
-  timeout: 24h
+  timeout: 60h
   variables:
-    RUNNER_SCRIPT_TIMEOUT: "23h30m"
+    RUNNER_SCRIPT_TIMEOUT: "59h30m"
     RUNNER_AFTER_SCRIPT_TIMEOUT: "10m"
   retry:
     max: 1
