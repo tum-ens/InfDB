@@ -294,6 +294,16 @@ def test_gitlab_ci_and_default_import_template_contracts() -> None:
     assert "services/**/*" in changes_cfg["paths"]
     assert "tools/**/*" in changes_cfg["paths"]
 
+    # gitleaks must run on full history (no shallow-root diffs on long-lived branch merges)
+    # and emit redacted verbose findings so failures show rule/file/commit.
+    gitleaks_job = ci["gitleaks"]
+    assert str(gitleaks_job.get("variables", {}).get("GIT_DEPTH")) == "0"
+    gitleaks_script = "\n".join(gitleaks_job["script"])
+    assert "--redact=100" in gitleaks_script
+    assert "--verbose" in gitleaks_script
+    assert "git cat-file -e" in gitleaks_script
+    assert "CI_MERGE_REQUEST_DIFF_BASE_SHA" in gitleaks_script
+
     # Default import template must not enable internal NEED-cloud DWD source by default.
     tpl = yaml.safe_load((REPO_ROOT / "configs" / "config-infdb-import.yml.template").read_text(encoding="utf-8"))
     assert tpl["infdb-import"]["sources"]["dwd"]["status"] == "not-active"
