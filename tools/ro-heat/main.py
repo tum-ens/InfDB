@@ -168,10 +168,8 @@ def main():
         tabula_structure = tabula_handling.create_tabula_structure(tabula_elements)
         infdblog.debug("Tabula structure created")
 
-        harmonized_df[["resistance", "capacitance"]] = harmonized_df.apply(
-            lambda row: tabula_handling.calculate_rc_values(tabula_structure, row, heated_area_ratio),
-            axis=1,
-            result_type="expand",
+        harmonized_df[["resistance", "capacitance"]] = tabula_handling.calculate_rc_values_df(
+            tabula_structure, harmonized_df, heated_area_ratio
         )
         infdblog.debug("Done with construction of building elements")
 
