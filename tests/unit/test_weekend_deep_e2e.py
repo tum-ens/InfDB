@@ -180,7 +180,7 @@ def test_gitlab_ci_weekend_job_configuration() -> None:
     assert job["stage"] == "test"
     assert job["resource_group"] == "infdb-docker-e2e"
     assert job["interruptible"] is False
-    assert job["timeout"] == "6h"
+    assert job["timeout"] == "24h"
     assert any("weekend_deep_e2e.sh --cleanup-only" in line for line in job["after_script"])
     assert "weekend-e2e-report.json" in job["artifacts"]["paths"]
 
@@ -276,6 +276,23 @@ def test_weekend_phase_5_runs_both_ags_through_the_keep_going_wrapper() -> None:
     assert 'run_tools_linear_keep_going central "$PRIMARY_AGS"' in phase_5
     assert 'run_tools_linear_keep_going central "$EXTRA_AGS"' in phase_5
     assert "run_tools_linear central" not in phase_5
+
+
+def test_weekend_phase_5_runs_the_whole_state_by_default() -> None:
+    script = SCRIPT_PATH.read_text(encoding="utf-8")
+    state_line = next(line for line in script.splitlines() if line.startswith("STATE_PREFIX="))
+    for env, expected in (({}, "09"), ({"WEEKEND_STATE": ""}, ""), ({"WEEKEND_STATE": "05"}, "05")):
+        out = subprocess.run(
+            ["bash", "-c", f'{state_line}; printf "%s" "$STATE_PREFIX"'],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert out.stdout == expected
+    phase_5 = script[script.index("if phase_enabled 5; then") :]
+    assert '--scope "${STATE_PREFIX}%"' in phase_5
+    assert '-p linear -s "$STATE_PREFIX"' in phase_5
 
 
 def test_weekend_script_uses_disposable_import_volume_by_default() -> None:

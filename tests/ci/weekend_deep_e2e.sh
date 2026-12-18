@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Weekend Deep Soak / Release-Qualification E2E Suite (2-6h budget on self-hosted runner).
+# Weekend Deep Soak / Release-Qualification E2E Suite (up to 24h with the whole-state Phase 5, on self-hosted runner).
 #
 # Modular 5-phase suite exercising cross-service integration, security boundaries,
 # upgrade/restore workflows, and multi-AGS runs with the data-quality checks on:
@@ -11,14 +11,15 @@
 #            + non-destructive public.changelog monotonicity & sentinel survival verification
 #   Phase 4: Real PostgreSQL 17 -> PostgreSQL 18 selective TOC backup/restore drill
 #            following docs/mkdocs/docs/usage/services/infdb-db.md
-#   Phase 5: Multi-AGS scale run (WEEKEND_PRIMARY_AGS + optional WEEKEND_EXTRA_AGS)
+#   Phase 5: Multi-AGS scale run (all AGS of WEEKEND_STATE, default 09 = Bavaria; with WEEKEND_STATE=""
+#            WEEKEND_PRIMARY_AGS + optional WEEKEND_EXTRA_AGS)
 #            with the data-quality checks switched on & evidence report
 #
 # Serialized with readme-install-e2e and readme-demo-e2e via `resource_group: infdb-docker-e2e`.
 # Usage:
 #   bash tests/ci/weekend_deep_e2e.sh                    # run all 5 phases
 #   WEEKEND_PHASES=1,4 bash tests/ci/weekend_deep_e2e.sh # run selected phases
-#   WEEKEND_EXTRA_AGS="" bash tests/ci/weekend_deep_e2e.sh # skip extra AGS in Phase 5
+#   WEEKEND_STATE="" bash tests/ci/weekend_deep_e2e.sh   # Phase 5: only PRIMARY/EXTRA AGS, not the whole state
 #   CI_DEMO_IMPORT_VOLUME=infdb-ci-my-cache bash tests/ci/weekend_deep_e2e.sh # manual cache override (disallowed on schedule)
 #   bash tests/ci/weekend_deep_e2e.sh --list-phases      # print phase catalogue and exit
 #   bash tests/ci/weekend_deep_e2e.sh --cleanup-only     # after_script cleanup
@@ -29,6 +30,9 @@ RUN_ID="${CI_JOB_ID:-local$$}"
 PRIMARY_AGS="${WEEKEND_PRIMARY_AGS:-09185149}"
 # Preserve an explicitly empty WEEKEND_EXTRA_AGS="" opt-out (do not use `:-`).
 EXTRA_AGS="${WEEKEND_EXTRA_AGS-09780139}"
+# Phase 5 runs every AGS of this federal state (09 = Bavaria). Set WEEKEND_STATE="" to run only
+# PRIMARY_AGS + EXTRA_AGS instead (much faster).
+STATE_PREFIX="${WEEKEND_STATE-09}"
 PHASES_RAW="${WEEKEND_PHASES:-all}"
 PG17_IMAGE="${WEEKEND_PG17_IMAGE:-postgis/postgis:17-3.5}"
 if [ -n "${CI_DEMO_IMPORT_VOLUME:-}" ]; then
@@ -53,7 +57,7 @@ if [ "${1:-}" = "--list-phases" ]; then
 2: Two-instance FDW (read_only=true as fdw_user) + stage preparation + promotion + --use-active-stage
 3: Synthetic building import (--synthetic-only) + synthetic construction-year rerun + changelog monotonicity
 4: Real PostgreSQL 17 -> PostgreSQL 18 selective TOC pg_dump/pg_restore drill (infdb-db.md)
-5: Multi-AGS scale run (WEEKEND_PRIMARY_AGS + optional WEEKEND_EXTRA_AGS) with the data-quality checks on
+5: Multi-AGS scale run (all AGS of WEEKEND_STATE, default 09 = Bavaria; or PRIMARY/EXTRA AGS) with the data-quality checks on
 EOF
     exit 0
 fi
@@ -437,11 +441,15 @@ if [ -n "$EXTRA_AGS" ]; then
     [[ "$EXTRA_AGS" =~ ^[0-9]{8}$ ]] || fail "WEEKEND_EXTRA_AGS must be an 8-digit AGS or empty, got '${EXTRA_AGS}'"
 fi
 
-# Scheduled release-qualification runs MUST execute all 5 phases and 2 distinct municipalities.
+if [ -n "$STATE_PREFIX" ]; then
+    [[ "$STATE_PREFIX" =~ ^[0-9]{2}$ ]] || fail "WEEKEND_STATE must be a 2-digit federal-state prefix or empty, got '${STATE_PREFIX}'"
+fi
+
+# Scheduled release-qualification runs MUST execute all 5 phases and a whole state (or 2 distinct municipalities).
 if [ "${CI_PIPELINE_SOURCE:-}" = "schedule" ]; then
     [ "$SELECTED_PHASES" = "1 2 3 4 5" ] \
         || fail "Scheduled weekend qualification requires all phases (1 2 3 4 5), got '${SELECTED_PHASES}'"
-    [ -n "$EXTRA_AGS" ] && [ "$EXTRA_AGS" != "$PRIMARY_AGS" ] \
+    [ -n "$STATE_PREFIX" ] || { [ -n "$EXTRA_AGS" ] && [ "$EXTRA_AGS" != "$PRIMARY_AGS" ]; } \
         || fail "Scheduled weekend qualification requires two distinct AGSs (PRIMARY=${PRIMARY_AGS}, EXTRA=${EXTRA_AGS:-empty})"
     [ "$IMPORT_VOLUME_DISPOSABLE" -eq 1 ] \
         || fail "Scheduled weekend qualification requires a fresh disposable import volume (unset CI_DEMO_IMPORT_VOLUME)"
@@ -1010,7 +1018,28 @@ if phase_enabled 5; then
     fi
     PRIMARY_LINEAR_DONE=1
 
-    if [ -n "$EXTRA_AGS" ] && [ "$EXTRA_AGS" != "$PRIMARY_AGS" ]; then
+    if [ -n "$STATE_PREFIX" ]; then
+        echo "  phase5: importing & running all AGS of state ${STATE_PREFIX}..."
+        "$PYTHON_BIN" "$REPO/tests/ci/configure_ci_import.py" \
+            --configs "$WORK/central/configs" \
+            --scope "${STATE_PREFIX}%" \
+            --sources "bkg,plz,basemap,lod2,osm,tabula,zensus_2022,openmeteo" \
+            --openmeteo-start "2023-01-01" \
+            --openmeteo-end "2023-12-31" \
+            --openmeteo-vars "temperature_2m" \
+            --uv-cache-volume "$UV_CACHE_VOLUME" \
+            --instance central
+        instance central bash infdb.sh import
+        wait_healthy central
+        build_linear_images central "$PRIMARY_AGS"
+        # A subshell, like run_tools_linear_keep_going: a failing run must not stop the suite here.
+        if ! (
+            export INFDB_BENCHMARK_DB_USER="$TOOL_USER" INFDB_BENCHMARK_DB_PASSWORD="$TOOL_PASS"
+            run_tools_cmd central "$STATE_PREFIX" "phase5_state_linear.log" -p linear -s "$STATE_PREFIX" -n 1
+        ); then
+            PHASE5_PROBLEMS+=("tools failed for state ${STATE_PREFIX}")
+        fi
+    elif [ -n "$EXTRA_AGS" ] && [ "$EXTRA_AGS" != "$PRIMARY_AGS" ]; then
         echo "  phase5: importing & running extra public Bavaria AGS=${EXTRA_AGS}..."
         "$PYTHON_BIN" "$REPO/tests/ci/configure_ci_import.py" \
             --configs "$WORK/central/configs" \
@@ -1038,13 +1067,14 @@ if phase_enabled 5; then
     record_check "p5.linear_tools_with_data_quality_checks" 5
     t5_dur=$(( $(date +%s) - t5_start ))
     record_phase_evidence 5 "$t5_dur" \
-        "{\"primary_ags\": \"${PRIMARY_AGS}\", \"extra_ags\": \"${EXTRA_AGS}\"}"
+        "{\"primary_ags\": \"${PRIMARY_AGS}\", \"extra_ags\": \"${EXTRA_AGS}\", \"state_prefix\": \"${STATE_PREFIX}\"}"
     echo "  PASS Phase 5 (${t5_dur}s)"
 fi
 
 # Anti-false-green completeness & check-ID manifest gate on the published artifact.
 FINAL_STATUS="pass"
-if [ "$SELECTED_PHASES" != "1 2 3 4 5" ] || [ -z "$EXTRA_AGS" ] || [ "$EXTRA_AGS" = "$PRIMARY_AGS" ]; then
+if [ "$SELECTED_PHASES" != "1 2 3 4 5" ] \
+    || { [ -z "$STATE_PREFIX" ] && { [ -z "$EXTRA_AGS" ] || [ "$EXTRA_AGS" = "$PRIMARY_AGS" ]; }; }; then
     FINAL_STATUS="partial"
 fi
 write_final_report "$FINAL_STATUS"
