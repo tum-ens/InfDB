@@ -373,21 +373,30 @@ security:
       exit "$result"
 
 # Blocking secret-scanner check on pushed Git history using pinned gitleaks image (no cache pollution).
+# GIT_DEPTH=0 avoids shallow-root diffs when merging long-lived feature branches (>20 commits behind develop).
 gitleaks:
   stage: lint
   needs: []
   rules: *normal_pipeline_rules
   cache: []
+  variables:
+    GIT_DEPTH: "0"
   before_script: []
   script:
     - |
-      if [ -n "${CI_COMMIT_BEFORE_SHA:-}" ] && [ "$CI_COMMIT_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]; then
+      if [ -n "${CI_COMMIT_BEFORE_SHA:-}" ] \
+        && [ "$CI_COMMIT_BEFORE_SHA" != "0000000000000000000000000000000000000000" ] \
+        && git cat-file -e "${CI_COMMIT_BEFORE_SHA}^{commit}" 2>/dev/null; then
         LOG_OPTS="${CI_COMMIT_BEFORE_SHA}..${CI_COMMIT_SHA}"
+      elif [ -n "${CI_MERGE_REQUEST_DIFF_BASE_SHA:-}" ] \
+        && [ "$CI_MERGE_REQUEST_DIFF_BASE_SHA" != "0000000000000000000000000000000000000000" ] \
+        && git cat-file -e "${CI_MERGE_REQUEST_DIFF_BASE_SHA}^{commit}" 2>/dev/null; then
+        LOG_OPTS="${CI_MERGE_REQUEST_DIFF_BASE_SHA}..${CI_COMMIT_SHA}"
       else
         LOG_OPTS="-n 20 ${CI_COMMIT_SHA:-HEAD}"
       fi
       docker run --rm -v "$CI_PROJECT_DIR:/repo:ro" zricethezav/gitleaks:v8.24.2 \
-        git /repo --log-opts="$LOG_OPTS" --no-banner --redact --exit-code 1
+        git /repo --log-opts="$LOG_OPTS" --no-banner --redact=100 --verbose --exit-code 1
 
 # Verify MkDocs build on non-default branches/MRs without overwriting GitLab Pages.
 docs-build:
