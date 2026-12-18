@@ -109,7 +109,141 @@ def create_tabula_structure(tabula_rows: DataFrame) -> DataFrame:
     return constructions
 
 
+_R_COMPONENTS = frozenset({"OuterWall", "GroundFloor", "Rooftop", "Window"})
+_STANDARD_COMPONENTS = frozenset({"Ceiling", "Floor", "InnerWall"})
+_REFURB_YEAR_COLUMN = {
+    "GroundFloor": "construction_year",
+    "Ceiling": "construction_year",
+    "Floor": "construction_year",
+    "InnerWall": "construction_year",
+    "Rooftop": "rooftop",
+    "OuterWall": "outer_wall",
+    "Window": "window",
+}
+
+
+def _build_tabula_index(
+    tabula: DataFrame,
+) -> dict[tuple[str, str, str], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
+    """Pre-index TABULA constructions by (element_name, building_type, construction_data) preserving row order."""
+    index: dict[tuple[str, str, str], tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+    for key, grp in tabula.groupby(["element_name", "building_type", "construction_data"], sort=False, observed=True):
+        el, bt, cd = cast(tuple[Any, Any, Any], key)
+        index[(str(el), str(bt), str(cd))] = (
+            grp["start_year"].to_numpy(dtype=float, na_value=np.nan),
+            grp["end_year"].to_numpy(dtype=float, na_value=np.nan),
+            grp["R"].to_numpy(dtype=float, na_value=np.nan),
+            grp["C"].to_numpy(dtype=float, na_value=np.nan),
+        )
+    return index
+
+
+def _resolve_rc_for_year(
+    entry: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    refurb_year: float,
+) -> tuple[float, float]:
+    """Match the first containing TABULA interval, or fall back to the closest (tie-break by start_year)."""
+    start_years, end_years, r_vals, c_vals = entry
+    direct = (start_years <= refurb_year) & (end_years >= refurb_year)
+    if direct.any():
+        idx = int(np.argmax(direct))
+    else:
+        dist = np.where(refurb_year < start_years, start_years - refurb_year, refurb_year - end_years)
+        idx = int(np.lexsort((start_years, dist))[0])
+    return float(r_vals[idx]), float(c_vals[idx])
+
+
+def calculate_rc_values_df(tabula: DataFrame, buildings: DataFrame, area_ratio: float = 1.0) -> DataFrame:
+    """Vectorized batch equivalent of :func:`calculate_rc_values` over all buildings in a DataFrame."""
+    if buildings.empty:
+        return DataFrame(columns=["resistance", "capacitance"], index=buildings.index, dtype=float)
+
+    n = len(buildings)
+    overall_inv_r = np.zeros(n, dtype=float)
+    overall_c = np.zeros(n, dtype=float)
+
+    index = _build_tabula_index(tabula)
+    components = [str(c) for c in tabula["element_name"].unique()]
+    if not any(c in _R_COMPONENTS for c in components):
+        raise ZeroDivisionError("TABULA structure contains no resistance-contributing components")
+
+    construction_years = buildings["construction_year"].to_numpy(dtype=float, na_value=np.nan)
+    building_types = buildings["building_type"].astype(str).to_numpy()
+    floor_area = buildings["floor_area"].to_numpy(dtype=float, na_value=np.nan)
+    floor_factor = np.maximum(buildings["floor_number"].to_numpy(dtype=float, na_value=np.nan) - 1.0, 1.0)
+
+    for component in components:
+        refurb_col = _REFURB_YEAR_COLUMN.get(component)
+        if refurb_col is None:
+            raise ValueError(f"Unknown construction type: {component}")
+
+        if component in ("Ceiling", "Floor"):
+            area = floor_area * floor_factor
+        elif component == "InnerWall":
+            area = floor_area * floor_factor * 2.5
+        elif component == "Rooftop":
+            area = buildings["roof_area"].to_numpy(dtype=float, na_value=np.nan)
+        elif component == "OuterWall":
+            area = buildings["wall_area"].to_numpy(dtype=float, na_value=np.nan)
+        elif component == "Window":
+            area = buildings["window_area"].to_numpy(dtype=float, na_value=np.nan)
+        elif component == "GroundFloor":
+            area = floor_area
+        else:  # pragma: no cover - unreachable given _REFURB_YEAR_COLUMN check
+            raise ValueError(f"Unknown component: {component}")
+
+        refurb_years = (
+            construction_years
+            if refurb_col == "construction_year"
+            else buildings[refurb_col].to_numpy(dtype=float, na_value=np.nan)
+        )
+        r_comp = np.empty(n, dtype=float)
+        c_comp = np.empty(n, dtype=float)
+        cache: dict[tuple[str, str, float | None], tuple[float, float]] = {}
+
+        if component in _STANDARD_COMPONENTS:
+            entry = index.get((component, "standard", "tabula_de_standard"))
+            if entry is None:
+                raise ValueError(f"No TABULA construction found for component={component}, building_type=standard")
+            for i in range(n):
+                ry = float(refurb_years[i])
+                ry_key: float | None = None if np.isnan(ry) else ry
+                ckey = ("standard", "tabula_de_standard", ry_key)
+                rc = cache.get(ckey)
+                if rc is None:
+                    rc = _resolve_rc_for_year(entry, ry)
+                    cache[ckey] = rc
+                r_comp[i], c_comp[i] = rc
+        else:
+            for i in range(n):
+                bt = building_types[i]
+                ry = float(refurb_years[i])
+                ry_key = None if np.isnan(ry) else ry
+                cd = f"tabula_de_standard_1_{bt}" if ry == construction_years[i] else f"tabula_de_retrofit_1_{bt}"
+                ckey = (bt, cd, ry_key)
+                rc = cache.get(ckey)
+                if rc is None:
+                    entry = index.get((component, bt, cd))
+                    if entry is None:
+                        raise ValueError(
+                            f"No TABULA construction found for component={component}, building_type={bt}, "
+                            f"construction_data={cd}"
+                        )
+                    rc = _resolve_rc_for_year(entry, ry)
+                    cache[ckey] = rc
+                r_comp[i], c_comp[i] = rc
+
+        if component in _R_COMPONENTS:
+            overall_inv_r += (area * area_ratio) / r_comp
+        overall_c += (c_comp * area) * area_ratio
+
+    with np.errstate(divide="ignore"):
+        resistance = 1.0 / overall_inv_r
+    return DataFrame({"resistance": resistance, "capacitance": overall_c}, index=buildings.index)
+
+
 def calculate_rc_values(tabula: DataFrame, row: Series, area_ratio: float = 1.0) -> tuple[float, float]:
+    """Scalar reference implementation (retained for backwards compatibility and unit test parity checks)."""
     overall_r = 0.0
     overall_c = 0.0
     components = tabula["element_name"].unique()
